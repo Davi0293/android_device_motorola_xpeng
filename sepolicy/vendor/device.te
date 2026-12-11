@@ -1,0 +1,2 @@
+# /dev/ntsync (Linux 6.6 ntsync.ko, mainline backport): NT synchronization primitives
+type ntsync_device, dev_type, mlstrustedobject;

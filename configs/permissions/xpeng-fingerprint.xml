@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- xpeng: placeholder. While the last fingerprint detection found no working
+     sensor (persist.vendor.hardware.fingerprint=none), /odm/etc/init/init.xpeng.fingerprint.rc
+     bind-mounts /odm/etc/xpeng-fingerprint-unavailable.xml over this file. -->
+<permissions/>

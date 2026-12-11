@@ -1,0 +1,2 @@
+# the QTI USB HAL lists /sys/class/udc for the controller name
+allow vendor_hal_usb_qti sysfs_udc:dir { search read open getattr };

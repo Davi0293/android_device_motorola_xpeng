@@ -1,0 +1,202 @@
+# xpeng (moto g200, lahaina) on Linux 6.6: board init on top of the vendor init scripts.
+# Sources: the 6.6 port's odm init scripts (init.xpeng.rc of the 5.10 port, init.xpeng66*.rc), moved to the vendor
+# partition; port notes in the xpeng workspace (6.6/port-notes).
+
+# ---- CPU governor
+# walt from early-init, as Moto's 5.10 vendor: the kernel boots with performance, and until the post-boot script
+# switched governors the Power HAL (class hal) failed every write to the policies' walt/* tunables. sched-walt is a
+# first-stage module.
+on early-init
+    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor walt
+    write /sys/devices/system/cpu/cpu4/cpufreq/scaling_governor walt
+    write /sys/devices/system/cpu/cpu7/cpufreq/scaling_governor walt
+
+# ---- Modules
+# GKI module loading as QTI's 5.10 vendors: the first-stage modules come from vendor_boot's modules.load, the rest
+# from /vendor_dlkm/lib/modules/modules.load, loaded in parallel by vendor_modprobe.sh. Started on post-fs (some
+# read firmware at probe from /vendor/firmware_mnt, mounted by mount_all on fs) and waited for there, before the DSPs
+# boot (early-boot).
+service vendor.modprobe /vendor/bin/vendor_modprobe.sh
+    class main
+    user root
+    group root system
+    disabled
+    stdio_to_kmsg
+    seclabel u:r:vendor_modprobe:s0
+    oneshot
+
+on post-fs
+    start vendor.modprobe
+    wait_for_prop vendor.all.modules.ready 1
+    # LiveDisplay aborts unless it can open dsi-display-primary/hbm as system; msm_drm is a module loaded just above
+    chown system system /sys/devices/platform/soc/soc:qcom,dsi-display-primary/acl
+    chown system system /sys/devices/platform/soc/soc:qcom,dsi-display-primary/cabc
+    chown system system /sys/devices/platform/soc/soc:qcom,dsi-display-primary/dc
+    chown system system /sys/devices/platform/soc/soc:qcom,dsi-display-primary/hbm
+
+# Moto charger stack on QTI's qti_battery_charger (mmi_charger: policy, force_charging_disable for charging control;
+# qti_glink_charger: OEM pmic_glink channel; bm_adsp_ulog; qpnp_adaptive_charge). Not in modules.load: a load there
+# waits on the ADSP charger and hung the boot on the logo. Background from early-boot, after the DSPs start.
+on early-boot
+    exec_background u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -a -d /vendor_dlkm/lib/modules bm_adsp_ulog mmi_charger qti_glink_charger qpnp_adaptive_charge
+
+on property:sys.boot_completed=1
+    chmod 0664 /sys/class/power_supply/battery/device/force_charging_disable
+    chown system system /sys/class/power_supply/battery/device/force_charging_disable
+
+# Wi-Fi: cnss2 + wlan are modules.extra of vendor_dlkm (they wait for the ADSP). cnss2 first (its probe creates
+# fs_ready; the vendor init.target.rc write at post-fs-data runs before this and finds no node), then cold boot
+# calibration, then the host driver in the background (it waits for PCIe enumeration and the calibration).
+on post-fs-data
+    exec u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -a -d /vendor_dlkm/lib/modules cnss2
+    wait /sys/devices/platform/soc/b0000000.qcom,cnss-qca6490/fs_ready 5
+    write /sys/devices/platform/soc/b0000000.qcom,cnss-qca6490/fs_ready 1
+    exec_background u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -a -d /vendor_dlkm/lib/modules wlan
+
+# Audio: the LPASS SLIMbus NGD (BT SCO / A2DP offload codec) and the PM8350B haptics (its SoundWire slave supply is
+# in the sound card's codec list) wait on the ADSP: loaded here in the background.
+on post-fs-data
+    exec_background u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -a -d /vendor_dlkm/lib/modules slim-qcom-ngd-ctrl qcom-hv-haptics
+
+# Off-mode charging: the vendor boots the ADSP for charger mode on init through /sys/kernel/boot_adsp/boot, which
+# xpeng_rproc_boot (vendor_dlkm) provides only later. Boot it once the modules are in, load the charger stack
+# (normally loaded on early-boot, which charger mode does not run), and restart the charger UI when the battery
+# appears (the health HAL scans power_supply only at start).
+on property:vendor.all.modules.ready=1 && property:ro.boot.mode=charger
+    write /sys/kernel/boot_adsp/boot 1
+    exec_background u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -a -d /vendor_dlkm/lib/modules bm_adsp_ulog mmi_charger qti_glink_charger qpnp_adaptive_charge
+    wait /sys/class/power_supply/battery/capacity 20
+    restart vendor.charger
+
+# ---- Subsystem restart
+# QTI's qcom_q6v5_pas probes with recovery disabled, and a crash of a DSP or the modem would panic the phone. The
+# 5.4 vendor asks for RELATED (restart only that subsystem); this is the remoteproc form. The four indices are
+# adsp/cdsp/slpi/mss in whatever order they probed.
+on early-boot
+    write /sys/class/remoteproc/remoteproc0/recovery enabled
+    write /sys/class/remoteproc/remoteproc1/recovery enabled
+    write /sys/class/remoteproc/remoteproc2/recovery enabled
+    write /sys/class/remoteproc/remoteproc3/recovery enabled
+
+# ---- CPU, power and games
+#
+# 1) cpufreq governor. The GKI cmdline sets cpufreq.default_governor=performance (applies to
+#    every policy at creation); early-init below switches the 3
+#    policies to "walt" on early-init. "walt" registers only at the end of sched-walt's
+#    walt_init work (first stage, ~0.8 s), which needs /soc/walt/qcom,cycle-cntr
+#    (DT6 qcom/lahaina-xpeng66-cpu.dtsi). Re-written here on boot as a fallback in case
+#    walt_init finished after early-init (writing the current governor again is a no-op).
+on boot
+    write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor walt
+    write /sys/devices/system/cpu/cpufreq/policy4/scaling_governor walt
+    write /sys/devices/system/cpu/cpufreq/policy7/scaling_governor walt
+
+# 2) LPM. qcom_lpm.ko (vendor_dlkm) makes "qcom-cpu-lpm" the cpuidle governor and starts with
+#    sleep_disabled=1 (WFI only, K6 drivers/cpuidle/governors/qcom-lpm.c), as QCOM's post_boot
+#    expects to clear it ("echo N > .../qcom_lpm/parameters/sleep_disabled"). The vendor's
+#    init.kernel.post_boot.sh (5.10 era) does not, so clear it here once boot completes, as
+#    QCOM does. Without qcom_lpm.ko the write just fails (menu governor keeps C4 + cluster).
+on property:sys.boot_completed=1
+    write /sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled N
+
+# 3) Bypass charging (Settings > Battery > Bypass charging, org.xpeng.parts; 6.6/port-notes/power/BYPASS-CHARGING-6.6.md).
+#    mmi_charger's bypass_charging node (tools/k66/patches/mmi_charger: its own charging-disable voter, a 20 %
+#    floor below which the battery charges again) follows persist.vendor.xpeng.bypass_charging, from boot completion
+#    on (the charger modules are modprobed in the background on early-boot). Unset = the module default, off.
+on property:sys.boot_completed=1 && property:persist.vendor.xpeng.bypass_charging=*
+    write /sys/class/power_supply/battery/device/bypass_charging ${persist.vendor.xpeng.bypass_charging}
+
+# 4) RT tasks' default uclamp.min (6.6/port-notes/perf/PERF-6.6.md, "RT uclamp default"). The kernel default is 1024:
+#    every RT task (HWC, audio, RenderEngine, SurfaceFlinger's helper threads) asks for the CPU's maximum frequency
+#    while runnable, because WALT applies uclamp_rq_util_with() to its frequency choice. Nothing in the ROM lowered it
+#    (Pixel devices set 0). Measured 2026-12-09 (logs/perf/uc1, uitest.sh launches + scrolls, 6 rounds): 3.88 W -> 3.07 W
+#    with 0 (the prime core 2568 -> 1123 MHz average), launch times unchanged, Settings scroll p95 5.2 -> 6.5 ms (144 Hz
+#    budget 6.9 ms). Threads with their own clamp (ADPF sessions: SurfaceFlinger's main thread, the apps' UI threads)
+#    keep theirs.
+on boot
+    write /proc/sys/kernel/sched_util_clamp_min_rt_default 0
+
+# 5) Game thread placement (6.6/port-notes/perf/PERF-6.6.md, "CPU placement for games"). While the active thermal
+#    profile is gaming or performance, xpeng-gamesched.sh puts the foreground game's engine main thread (Unity,
+#    Unreal) on the prime core through WALT's pipeline (CPUs 4-7, set by the script). Any other profile stops it and
+#    runs it once with "off" (init stops a service with SIGKILL, so the script's own cleanup may not run). The script
+#    runs in QCOM's boot-script domain (its file label, sepolicy/vendor/file_contexts), which writes the WALT nodes; init's
+#    vendor_init cannot (they are labelled proc).
+#    group readproc: /proc is mounted hidepid with that group; without it, reading another app's /proc/<pid>/task
+#    needs the ptrace capability (denied to this domain).
+service vendor.xpeng-gamesched /vendor/bin/xpeng-gamesched.sh
+    user root
+    group root readproc
+    disabled
+
+service vendor.xpeng-gamesched-off /vendor/bin/xpeng-gamesched.sh off
+    user root
+    group root
+    disabled
+    oneshot
+
+on property:vendor.boot_completed=1 && property:vendor.xpeng.thermal_active=gaming
+    start vendor.xpeng-gamesched
+
+on property:vendor.boot_completed=1 && property:vendor.xpeng.thermal_active=performance
+    start vendor.xpeng-gamesched
+
+on property:vendor.xpeng.thermal_active=balanced
+    stop vendor.xpeng-gamesched
+    start vendor.xpeng-gamesched-off
+
+on property:vendor.xpeng.thermal_active=cool
+    stop vendor.xpeng-gamesched
+    start vendor.xpeng-gamesched-off
+
+# ---- Camera
+# Moto's camera provider with the vendor_thermal group (oem_2907) added; otherwise the vendor definition
+# (/vendor/etc/init/android.hardware.camera.provider@2.4-service_64.rc) unchanged. this file is parsed after the
+# provider's, and "override" replaces the earlier definition of the service.
+# Why: camera.qcom.so registers a thermal callback (thermal_client_register_callback, libthermalclient) when a camera
+# opens. thermal-engine's client sockets are 0660 system:oem_2907 (init_thermal-engine.rc, as in the stock vendor) and
+# the provider runs as cameraserver without that group, so connect() got EACCES and the client library retried every
+# second for as long as the provider lived ("Thermal-Client-Lib: connect client socket error.", 60 log lines a minute
+# after the first camera use). SELinux already allows it (vendor policy: hal_camera connectto vendor_thermal-engine,
+# sock_file write on vendor_thermal_socket). None of our thermal profiles has a camera action, so the registered
+# callback receives nothing: camera behaviour is unchanged. 6.6/port-notes/power/THERMAL-PROFILES-6.6.md
+service vendor.camera-provider-2-4 /vendor/bin/hw/android.hardware.camera.provider@2.4-service_64
+    override
+    interface android.hardware.camera.provider@2.4::ICameraProvider legacy/0
+    class hal
+    user cameraserver
+    group audio camera input drmrpc oem_2907
+    ioprio rt 4
+    capabilities SYS_NICE
+    task_profiles CameraServiceCapacity MaxPerformance
+
+# Torch strength (6.6/port-notes/camera/TORCH-STRENGTH-6.6.md): percent of the current the camera HAL asks for a torch
+# (not the pre-flash), applied by the camera module (tools/k66/patches/camera/0002), live to a torch that is on:
+# torch_strength for the flashlight (setTorchMode; org.xpeng.parts' tiles), camera_torch_strength for FLASH_MODE_TORCH
+# in a camera session (up to 250 %; the camera app through org.xpeng.parts' provider). Unset = 100 (stock). The camera
+# module is loaded once vendor.all.modules.ready is 1.
+on property:vendor.all.modules.ready=1 && property:persist.vendor.xpeng.torch_strength=*
+    write /sys/module/camera/parameters/torch_strength ${persist.vendor.xpeng.torch_strength}
+
+on property:vendor.all.modules.ready=1 && property:persist.vendor.xpeng.camera_torch_strength=*
+    write /sys/module/camera/parameters/camera_torch_strength ${persist.vendor.xpeng.camera_torch_strength}
+
+# ---- GPU (Adreno 762.43 userspace on the A660, kgsl)
+on post-fs
+    # the 762.43 package's system.prop: no GL driver preload in zygote
+    setprop ro.zygote.disable_gl_preload 1
+    # a660 SQE microcode: linux-firmware's (0x016dc112) over the firmware partition's (0x016dc094, still the one in
+    # Qualcomm's 2025 releases); kgsl reads it at the GPU's first open through firmware_class.path
+    mount none /vendor/firmware/a660_sqe.fw /vendor/firmware_mnt/image/a660_sqe.fw bind
+
+# The driver settings: the 762.43 drivers read them only from /data/vendor/gpu, so /vendor/etc/gpu is bound over that
+# directory (read-only, labelled as vendor configuration, readable by every process):
+#  - qgl_config.txt (Vulkan: the 1.3 path the driver keeps off on A6xx, extra extensions);
+#  - esx_config.txt (GLES: astc_sliced_3d, fragment_shading_rate).
+# Off: setprop persist.debug.xpeng.gpuconfig 0 + reboot (the drivers then run with their defaults).
+on post-fs-data
+    mkdir /data/vendor/gpu 0755 system graphics
+    mount none /vendor/etc/gpu /data/vendor/gpu bind
+
+on property:persist.debug.xpeng.gpuconfig=0
+    umount /data/vendor/gpu

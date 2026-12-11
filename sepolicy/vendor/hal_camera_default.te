@@ -1,0 +1,2 @@
+# CamX walks every property area; the ones it may not read are skipped
+dontaudit hal_camera_default property_type:file { getattr map open read };

@@ -1,0 +1,2 @@
+# Wine/Proton in third-party apps: NT synchronization primitives. The per-object fds are anonymous inodes.
+allow untrusted_app_all ntsync_device:chr_file { ioctl read write getattr open };

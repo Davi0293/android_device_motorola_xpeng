@@ -26,3 +26,18 @@ install_symlink {
     installed_location: "firmware/wlan/qca_cld/qca6490/WCNSS_qcom_cfg.ini",
     symlink_target: "/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
 }
+
+// Fingerprint feature file and its stand-in: init.xpeng.fingerprint.rc binds the stand-in over the feature file when
+// no fingerprint sensor works (the framework then stops starting a HAL that cannot run)
+prebuilt_etc {
+    name: "xpeng-fingerprint.xml",
+    src: "configs/permissions/xpeng-fingerprint.xml",
+    sub_dir: "permissions",
+    device_specific: true,
+}
+
+prebuilt_etc {
+    name: "xpeng-fingerprint-unavailable.xml",
+    src: "configs/permissions/xpeng-fingerprint-unavailable.xml",
+    device_specific: true,
+}

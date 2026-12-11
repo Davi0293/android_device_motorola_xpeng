@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- xpeng: no working fingerprint sensor at the last detection
+     (/vendor/bin/init.oem.fingerprint2.sh): no fingerprint feature, so the
+     framework does not keep asking a HAL that cannot start. -->
+<permissions>
+    <unavailable-feature name="android.hardware.fingerprint" />
+</permissions>

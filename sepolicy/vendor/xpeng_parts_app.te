@@ -1,0 +1,21 @@
+# org.xpeng.parts (Settings > Battery: thermal profiles, per-app profiles, bypass charging; Quick Settings flashlight
+# and strength tiles; the NPU service). Built with the device tree, platform-signed, its own vendor app domain
+# (seapp_contexts), as QTI's vendor apps.
+type xpeng_parts_app, domain;
+app_domain(xpeng_parts_app)
+
+allow xpeng_parts_app { app_api_service surfaceflinger_service cameraserver_service }:service_manager find;
+allow xpeng_parts_app proc_meminfo:file r_file_perms;
+# GPU-rendered UI (hwui / Compose)
+binder_call(xpeng_parts_app, gpuservice)
+
+# the settings it applies through init
+set_prop(xpeng_parts_app, vendor_xpeng_thermal_prop)
+set_prop(xpeng_parts_app, vendor_xpeng_charging_prop)
+set_prop(xpeng_parts_app, vendor_xpeng_torch_prop)
+
+# NPU service (process :nn): ONNX Runtime + QNN HTP on the cDSP through the FastRPC library in its own lib dir (an
+# unsigned PD). appdomain may ioctl/read /dev/fastrpc-cdsp but not open it; the library's file listener hands the DSP
+# loader the unsigned PD shell and the DSP C++ runtime from /vendor/dsp/cdsp (adsprpcd_file).
+allow xpeng_parts_app vendor_qdsp_device:chr_file { open getattr };
+r_dir_file(xpeng_parts_app, adsprpcd_file)

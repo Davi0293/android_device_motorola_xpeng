@@ -4,3 +4,14 @@
 
 # Lights
 /(vendor|system/vendor)/bin/hw/android\.hardware\.lights-service\.(berlna|xpeng)    u:object_r:hal_light_default_exec:s0
+
+# Linux 6.6: the upstream FastRPC driver's per-DSP nodes (the downstream /dev/adsprpc-smd* are gone), with the types
+# the vendor policy gives those (qdsp: general, xdsp: the secure nodes the rpc daemons and sensors use)
+/dev/fastrpc-(adsp|cdsp|sdsp)            u:object_r:vendor_qdsp_device:s0
+/dev/fastrpc-(adsp|cdsp|sdsp)-secure     u:object_r:vendor_xdsp_device:s0
+
+# Linux 6.6: /dev/ntsync, NT synchronization primitives for Wine/Proton apps
+/dev/ntsync                              u:object_r:ntsync_device:s0
+
+# Game thread placement (init.xpeng.power.rc): runs in QCOM's boot-script domain
+/vendor/bin/xpeng-gamesched\.sh          u:object_r:vendor_qti_init_shell_exec:s0

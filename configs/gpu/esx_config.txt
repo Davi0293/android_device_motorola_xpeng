@@ -1,0 +1,18 @@
+; xpeng 6.6: settings file of the Adreno 762.43 GLES driver (libGLESv2_adreno.so), bind-mounted over
+; /data/vendor/gpu/esx_config.txt by etc/init/init.xpeng66.gpu.rc. Same format as qgl_config.txt (the Vulkan driver's):
+; 0x<hash of the setting name>=value; a GL extension's "supported" setting is keyed by the hash of its name.
+; Hidden on the A660 and tested 2026-11-25 (tools/gpu8xx/exttest with esx_config_exttest.txt):
+;   GL_KHR_texture_compression_astc_sliced_3d   PASS (2D ASTC blocks in a 3D texture, LINEAR between slices)
+;   GL_QCOM_texture_lod_bias, GL_EXT_depth_clamp: accepted but never programmed into the A6xx hardware, left hidden
+;   GL_EXT_fragment_shading_rate: works (glShadingRateEXT, gl_ShadingRateEXT; the A660 shades 1x2/2x1/2x2/4x2, 4x4 runs
+;     as 4x2) once build-odm66.sh has patched the driver's stub glGetFragmentShadingRatesEXT (tools/glpatch/gles762-fsr.py,
+;     arm64 only: 32-bit apps see an empty rate list). _attachment and _primitive: no hardware support (the Vulkan
+;     side agrees: pipeline rates only), the compiler rejects _primitive: left hidden
+;   GL_QCOM_render_shared_exponent: the A660 cannot render RGB9_E5 (Vulkan: sampled only), left hidden
+;   GL_EXT_texture_storage_compression: renders right but reports FIXED_RATE_NONE (no compression), left hidden
+;   GL_EXT_geometry_shader_point_size / tessellation_shader_point_size: driver-internal names, not the Khronos
+;   ones apps query, left hidden
+; GL_KHR_texture_compression_astc_sliced_3d
+0xad1f0238=1
+; GL_EXT_fragment_shading_rate
+0xdefc409d=1

@@ -1,0 +1,2 @@
+# Linux 6.6 upstream FastRPC: the quic/fastrpc userspace allocates from the system dma-buf heap
+allow { vendor_adsprpcd vendor_audioadsprpcd vendor_cdsprpcd vendor_sensors vendor_vppservice } dmabuf_system_heap_device:chr_file { read open ioctl getattr map };

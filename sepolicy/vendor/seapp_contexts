@@ -1,0 +1,3 @@
+# org.xpeng.parts and its NPU service process (:nn; zygote matches name= against the process name)
+user=_app seinfo=platform name=org.xpeng.parts domain=xpeng_parts_app type=app_data_file levelFrom=all
+user=_app seinfo=platform name=org.xpeng.parts:nn domain=xpeng_parts_app type=app_data_file levelFrom=all

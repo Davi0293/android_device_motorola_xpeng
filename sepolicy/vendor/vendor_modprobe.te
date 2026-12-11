@@ -1,0 +1,11 @@
+# vendor_modprobe.sh announces the end of modules.load
+set_prop(vendor_modprobe, vendor_modprobe_prop)
+# module inits that create perf events (QCOM PMU/memlat) or keys, or check CAP_NET_ADMIN, run in its context;
+# its stdio goes to the kernel log (stdio_to_kmsg)
+allow vendor_modprobe self:capability2 perfmon;
+allow vendor_modprobe self:perf_event cpu;
+allow vendor_modprobe self:key write;
+allow vendor_modprobe self:capability net_admin;
+allow vendor_modprobe kmsg_debug_device:chr_file { write ioctl };
+# a module init (around msm_drm's) checks CAP_SYS_ADMIN; QTI's own policy denies it too
+dontaudit vendor_modprobe self:capability sys_admin;

@@ -1,0 +1,23 @@
+# xpeng: with no working sensor at the last
+# detection (a broken one, or TrustZone refusing its trusted app, port-notes/fingerprint), hide the
+# fingerprint feature. Otherwise the framework keeps lazily starting the HIDL HAL, which crashes
+# without a sensor, and Android 17's BiometricScheduler then crashes system_server (soft reboots).
+#
+# The last result comes from the persist partition (survives a factory reset), read before zygote
+# starts; system_server reads the feature list later. A detection that finds no sensor while the
+# feature is shown (first run ever) hides it from the next framework start on. The boot after a
+# detection that finds a sensor again shows the feature again.
+service vendor.xpeng.fps-last /vendor/bin/init.oem.fingerprint2.sh last
+    user root
+    group system
+    oneshot
+    disabled
+
+on post-fs-data
+    exec_start vendor.xpeng.fps-last
+
+on zygote-start && property:vendor.fingerprint.last=none
+    mount none /odm/etc/xpeng-fingerprint-unavailable.xml /odm/etc/permissions/xpeng-fingerprint.xml bind
+
+on property:vendor.fingerprint.hide=1
+    mount none /odm/etc/xpeng-fingerprint-unavailable.xml /odm/etc/permissions/xpeng-fingerprint.xml bind

@@ -520,3 +520,14 @@ firmware_directories /vendor/firmware_mnt/image/
 /sys/devices/platform/soc/*.spi/spi_master/spi0/spi0.*/touchscreen/*    double_tap_pressed    0664    system  system
 /sys/devices/platform/soc/*.spi/spi_master/spi0/spi0.*/touchscreen/*    udfps_enabled         0664    system  system
 /sys/devices/platform/soc/*.spi/spi_master/spi0/spi0.*/touchscreen/*    udfps_pressed         0664    system  system
+
+# Linux 6.6: the upstream FastRPC driver's nodes (the downstream /dev/{a,s}dsprpc-smd names are gone). Daemons:
+# adsprpcd system/media, audioadsprpcd media/media, sscrpcd (vendor.sensors) system/system, cdsprpcd system/system
+/dev/fastrpc-adsp-secure   0664   system     media
+/dev/fastrpc-sdsp-secure   0660   system     system
+/dev/fastrpc-cdsp-secure   0660   system     system
+/dev/fastrpc-cdsp          0666   system     system
+# HS-UART of the QCA6490 (msm_geni_serial)
+/dev/ttyHS0                0660   bluetooth  net_bt
+# /dev/ntsync (ntsync.ko): NT synchronization primitives for Wine/Proton apps; SELinux limits it to untrusted apps
+/dev/ntsync                0666   root       root

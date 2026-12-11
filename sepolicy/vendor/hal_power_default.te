@@ -1,0 +1,5 @@
+# ADPF (powerhint_lahaina.json AdpfConfig): the power HAL sets uclamp.min on the threads of hint sessions (apps,
+# system_server, SurfaceFlinger, the composer), as Pixel's power-libperfmgr policy. App threads carry MLS categories.
+allow hal_power_default { appdomain system_server surfaceflinger hal_graphics_composer_default }:process { getsched setsched };
+allow hal_power_default self:capability sys_nice;
+typeattribute hal_power_default mlstrustedsubject;

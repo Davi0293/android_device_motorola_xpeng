@@ -1,0 +1,15 @@
+# vendor_modprobe.sh sets it when modules.load is done; init.xpeng.rc waits for it on post-fs
+vendor.all.modules.ready                     u:object_r:vendor_modprobe_prop:s0 exact bool
+
+# Thermal profiles (Settings > Battery > Thermal profile, org.xpeng.parts): the user's default and the active one
+# (an app's own profile while it is in the foreground); init_thermal-engine.rc runs the active one
+persist.vendor.xpeng.thermal_profile         u:object_r:vendor_xpeng_thermal_prop:s0 exact enum cool balanced performance gaming
+vendor.xpeng.thermal_active                  u:object_r:vendor_xpeng_thermal_prop:s0 exact enum cool balanced performance gaming
+
+# Bypass charging (Settings > Battery, org.xpeng.parts; init.xpeng.power.rc writes the mmi_charger node)
+persist.vendor.xpeng.bypass_charging         u:object_r:vendor_xpeng_charging_prop:s0 exact enum 0 1
+
+# Torch strength in percent of the camera HAL's torch current (org.xpeng.parts; init.xpeng.camera.rc writes the
+# camera module's torch_strength (flashlight) and camera_torch_strength (FLASH_MODE_TORCH in a session))
+persist.vendor.xpeng.torch_strength          u:object_r:vendor_xpeng_torch_prop:s0 exact int
+persist.vendor.xpeng.camera_torch_strength   u:object_r:vendor_xpeng_torch_prop:s0 exact int

@@ -1,0 +1,15 @@
+# the post-boot script sets read_ahead_kb
+allow vendor_qti_init_shell sysfs_devices_block:file { write open };
+
+# Game thread placement (xpeng-gamesched.sh, init.xpeng.power.rc): reads the foreground processes (cpuset top-app
+# cgroup.procs) and their threads' names; writes WALT's pipeline nodes (already allowed for the post-boot scripts) and
+# one line to the kernel log. App processes carry MLS categories, hence mlstrustedsubject.
+allow vendor_qti_init_shell cgroup:dir search;
+allow vendor_qti_init_shell cgroup:file { read open getattr };
+allow vendor_qti_init_shell appdomain:dir { search getattr read open };
+allow vendor_qti_init_shell appdomain:file { read open getattr };
+allow vendor_qti_init_shell kmsg_device:chr_file { write open getattr };
+typeattribute vendor_qti_init_shell mlstrustedsubject;
+# system_server has threads in top-app too; nothing to read there
+dontaudit vendor_qti_init_shell system_server:dir { search getattr read open };
+dontaudit vendor_qti_init_shell system_server:file { read open getattr };
