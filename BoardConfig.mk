@@ -29,7 +29,7 @@ BOARD_BOOT_HEADER_VERSION := 3
 BOARD_KERNEL_BASE := 0x00000000
 BOARD_KERNEL_CMDLINE := console=ttyMSM0,115200n8
 BOARD_KERNEL_CMDLINE += androidboot.hardware=qcom androidboot.console=ttyMSM0
-BOARD_KERNEL_CMDLINE += androidboot.memcg=1 lpm_levels.sleep_disabled=1
+BOARD_KERNEL_CMDLINE += androidboot.memcg=1
 BOARD_KERNEL_CMDLINE += service_locator.enable=1 androidboot.usbcontroller=a600000.dwc3
 BOARD_KERNEL_CMDLINE += swiotlb=0 loop.max_part=7 cgroup.memory=nokmem,nosocket
 BOARD_KERNEL_CMDLINE += pcie_ports=compat iptable_raw.raw_before_defrag=1
@@ -40,8 +40,49 @@ BOARD_KERNEL_PAGESIZE := 4096
 BOARD_KERNEL_SEPARATED_DTBO := true
 BOARD_MKBOOTIMG_ARGS += --header_version $(BOARD_BOOT_HEADER_VERSION)
 BOARD_RAMDISK_USE_LZ4 := true
-TARGET_KERNEL_SOURCE := kernel/motorola/sm7325
-TARGET_KERNEL_CONFIG := vendor/lahaina-qgki_defconfig vendor/lineage_moto-lahaina.config
+# Linux 6.6 (ACK android15-6.6 + QCOM 6.6 with the xpeng lahaina port), built from source with its device trees
+# and out-of-tree modules: kernel/motorola/xpeng{,-devicetrees,-modules}. The config is GKI + the lahaina and xpeng
+# fragments; the release fragment (kCFI, ThinLTO, no bring-up debug options) comes last.
+TARGET_KERNEL_SOURCE := kernel/motorola/xpeng
+TARGET_KERNEL_CONFIG := \
+    gki_defconfig \
+    vendor/lahaina_perf.config \
+    vendor/ext_config/moto-lahaina.config \
+    vendor/ext_config/moto-lahaina-xpeng.config \
+    vendor/ext_config/release-lahaina-xpeng.config
+# The port is built and tested with clang 18 (r510928); clang 20 (r547379) builds the same config and every module
+TARGET_KERNEL_CLANG_VERSION := r547379
+# as ACK's build.config.common (QCOM code checks it)
+TARGET_KERNEL_ADDITIONAL_FLAGS := KCFLAGS=-D__ANDROID_COMMON_KERNEL__
+# One build step per directory, in dependency order (kernel/motorola/xpeng-modules/xpeng/build/xpeng.mk)
+TARGET_KERNEL_EXT_MODULE_ROOT := kernel/motorola/xpeng-modules
+TARGET_KERNEL_EXT_MODULES := \
+    xpeng/build/01-utags \
+    xpeng/build/02-ion-compat \
+    xpeng/build/03-rproc-boot \
+    xpeng/build/04-regpd \
+    xpeng/build/05-sys-temp \
+    xpeng/build/06-data \
+    xpeng/build/07-wlan \
+    xpeng/build/08-bt \
+    xpeng/build/09-ext-display \
+    xpeng/build/10-audio \
+    xpeng/build/11-display \
+    xpeng/build/12-backlight \
+    xpeng/build/13-touch \
+    xpeng/build/14-charger \
+    xpeng/build/15-nfc \
+    xpeng/build/16-fastrpc \
+    xpeng/build/17-kgsl \
+    xpeng/build/18-securemsm \
+    xpeng/build/19-video \
+    xpeng/build/20-synx-cvp \
+    xpeng/build/21-camera \
+    xpeng/build/22-fingerprint \
+    xpeng/build/23-pstore
+# vendor_boot: the base dtb only (the device tree repo also builds GPU test variants), dtbo: the board overlay
+TARGET_DTB_LIST_WILDCARD := vendor/qcom/lahaina-moto-base-v2.1
+BOARD_DTBO_CFG := $(DEVICE_PATH)/configs/kernel/dtbo.cfg
 
 # Platform
 BOARD_USES_QCOM_HARDWARE := true
@@ -180,13 +221,18 @@ TARGET_BOOTLOADER_BOARD_NAME := xpeng
 
 # Kernel
 BOARD_KERNEL_CMDLINE += androidboot.hab.product=xpeng
-TARGET_KERNEL_CONFIG += vendor/lineage_xpeng.config
 
 # Kernel Modules
+# - vendor_boot (first stage init loads modules.load strictly: one failure is fatal), recovery its own list; ABL hangs
+#   on the boot logo with a vendor ramdisk of ~13 MB or more, so only these lists (with their dependencies) go there;
+# - vendor_dlkm: every other module; vendor_modprobe.sh loads modules.load, the rest (Wi-Fi, charger, audio, fingerprint
+#   drivers) is loaded by the init scripts at the right time.
+BOARD_VENDOR_RAMDISK_KERNEL_MODULES_LOAD := $(strip $(shell cat $(DEVICE_PATH)/modules.load.vendor_boot))
+BOARD_VENDOR_RAMDISK_RECOVERY_KERNEL_MODULES_LOAD := $(strip $(shell cat $(DEVICE_PATH)/modules.load.recovery))
+BOOT_KERNEL_MODULES := $(sort $(BOARD_VENDOR_RAMDISK_KERNEL_MODULES_LOAD) $(BOARD_VENDOR_RAMDISK_RECOVERY_KERNEL_MODULES_LOAD))
+TARGET_AUTO_COLLECT_KERNEL_MODULE_DEPS := true
 BOARD_VENDOR_KERNEL_MODULES_LOAD := $(strip $(shell cat $(DEVICE_PATH)/modules.load))
 BOARD_VENDOR_KERNEL_MODULES_BLOCKLIST_FILE := $(DEVICE_PATH)/modules.blocklist
-BOARD_VENDOR_RAMDISK_RECOVERY_KERNEL_MODULES_LOAD := $(strip $(shell cat $(DEVICE_PATH)/modules.load.recovery))
-BOOT_KERNEL_MODULES := $(BOARD_VENDOR_RAMDISK_RECOVERY_KERNEL_MODULES_LOAD)
 
 # Partitions
 BOARD_MOT_DP_GROUP_SIZE := 8585740288 # ( BOARD_SUPER_PARTITION_SIZE - 4MB )
