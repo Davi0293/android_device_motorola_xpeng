@@ -65,10 +65,27 @@ blob_fixups: blob_fixups_user_type = {
         .regex_replace('/system/', '/system_ext/'),
     'system_ext/priv-app/ims/ims.apk': blob_fixup()
         .apktool_patch('ims-patches'),
+    # xpeng 6.6: the Adreno 762.43 drivers (blob-patches/xpeng_blob_patches.py: exact inputs only)
+    'vendor/lib64/egl/libGLESv2_adreno.so': blob_fixup()
+        .patch_file('blob-patches/xpeng_blob_patches.py', 'gles762-fsr'),
     (
-    'vendor/bin/init.kernel.post_boot-lahaina.sh',
+        'vendor/lib/libadreno_utils.so',
+        'vendor/lib64/libadreno_utils.so',
     ): blob_fixup()
-        .regex_replace('ro.boot.using_zram_from_fstab', 'ro.vendor.zram.swapon'),
+        .patch_file('blob-patches/xpeng_blob_patches.py', 'adreno-utils-align128'),
+    # xpeng 6.6: the camera's OpenCL users on the 762.x OpenCL driver (NV12_512 image order renumbered)
+    (
+        'vendor/lib64/libarcsoft_distortion_correction.so',
+        'vendor/lib64/libarcsoft_portrait_distortion_correction.so',
+        'vendor/lib64/libdualcam_video_optical_zoom.so',
+    ): blob_fixup()
+        .patch_file('blob-patches/xpeng_blob_patches.py', 'camera-cl-nv12-512'),
+    # xpeng 6.6: the post-boot script is executable on its own (QTI's 5.10 one, vendor/bin/init.kernel.post_boot.sh)
+    'vendor/etc/init/hw/init.qti.kernel.rc': blob_fixup()
+        .regex_replace(r'/vendor/bin/sh /vendor/bin/init\.kernel\.post_boot\.sh', '/vendor/bin/init.kernel.post_boot.sh'),
+    # xpeng 6.6: the rmnet modules come from vendor_dlkm (vendor_modprobe.sh), not /vendor/lib/modules/5.4-gki
+    'vendor/etc/init/netmgrd.rc': blob_fixup()
+        .regex_replace(r'[^\n]*/vendor/lib/modules/5\.4-gki[^\n]*\n', ''),
     'vendor/etc/sensors/hals.conf': blob_fixup()
         .add_line_if_missing('sensors.moto_ext.so'),
     (

@@ -439,6 +439,10 @@ PRODUCT_PACKAGES += \
     xpeng-fingerprint.xml \
     xpeng-gamesched.sh
 
+# Recovery runs from the vendor ramdisk on 6.6 and the touch driver loads its firmware from /lib/firmware there
+PRODUCT_COPY_FILES += \
+    vendor/motorola/xpeng/proprietary/vendor/firmware/novatek_ts-NT36675-21101302-6044-xpeng.bin:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/lib/firmware/novatek_ts-NT36675-21101302-6044-xpeng.bin
+
 # Adreno 762.43 driver settings (init.xpeng.rc binds /vendor/etc/gpu over /data/vendor/gpu)
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/gpu/esx_config.txt:$(TARGET_COPY_OUT_VENDOR)/etc/gpu/esx_config.txt \
