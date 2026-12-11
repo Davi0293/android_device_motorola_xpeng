@@ -1,21 +1,5 @@
 import /vendor/etc/init/hw/init.vendor.st21nfc.rc
 
-on early-init
-    exec_background u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -a -d /vendor/lib/modules/${ro.vendor.mot.gki.path} mmi_annotate mmi_info mmi_relay
-
-on early-init
-    insmod /vendor/lib/modules/aw882xx_k504.ko
-    insmod /vendor/lib/modules/bm_adsp_ulog.ko
-    insmod /vendor/lib/modules/camera.ko
-    insmod /vendor/lib/modules/cci_intf.ko
-    insmod /vendor/lib/modules/leds_aw99703.ko
-    insmod /vendor/lib/modules/leds_lm3697.ko
-    insmod /vendor/lib/modules/mmi_charger.ko
-    insmod /vendor/lib/modules/mmi_sys_temp.ko
-    insmod /vendor/lib/modules/qpnp_adaptive_charge.ko
-    insmod /vendor/lib/modules/qti_glink_charger.ko
-    insmod /vendor/lib/modules/wl2866d.ko
-
 on post-fs
     # Sensors
     chown system system /sys/devices/platform/soc/998000.spi/spi_master/spi0/spi0.0/touchscreen/primary/double_tap_enabled

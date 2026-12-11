@@ -1,178 +1,133 @@
 #!/vendor/bin/sh
-#
-# Start indicated fingerprint HAL service
-#
-# Copyright (c) 2019 Lenovo
-# All rights reserved.
-#
-# April 15, 2019  chengql2@lenovo.com  Initial version
-# December 2, 2019  chengql2  Store fps_id into persist fs
-# November 19, 2020 zengzm refactor the code, support more than 3 fingerprint sensors; support config.
+# xpeng 5.10: the LOS fingerprint start-up (this file's 5.4 version, service
+# vendor.hal-fps-sh in init.mmi.rc) with the drivers from vendor_dlkm. xpeng ships with an
+# Egis, FPC or Goodix sensor: one driver at a time is loaded and its HAL started, and
+# the first whose HAL reports vendor.hw.fingerprint.status=ok stays. Differences
+# from the LOS script:
+#  - drivers from /vendor_dlkm/lib/modules
+#  - a driver that does not load or bind is skipped instead of starting its HAL
+#    against no device
+#  - the sensor that last worked is tried first (LOS only did that while the
+#    current one was known)
+#  - with no working sensor, every HAL is stopped and every driver unloaded
 
-# get the filename, contains the file postfix
-script_name=${0##*/}
-# remove the file postfix
-script_name=${script_name%.*}
+script_name=init.oem.fingerprint2
 function log {
-    echo "<6> $script_name: $*" > /dev/kmsg
+	echo "<6> $script_name: $*" > /dev/kmsg
 }
 
-# for new projects, only need to config varible vendor_list,kernel_so_list,kernel_so_name_list,hal_list
-# vendor_list: the array contains the sensor name, it will be used for system properties.
-# kernel_so_list: the array contains the kernel so's absolute path. It will be used at insmod.
-# kernel_so_name_list: the array contains the kernel so's name. It will be used at rmmod.
-# hal_list: the array contains the hal service name.
-#
-# note: all arrays should have the same size.
+M=/vendor_dlkm/lib/modules
 vendor_list=('egis' 'fpc' 'goodix')
-kernel_so_list=("/vendor/lib/modules/rbs_fps_mmi.ko" "/vendor/lib/modules/fpc1020_mmi.ko" "/vendor/lib/modules/goodix_fod_mmi.ko")
-kernel_so_name_list=("rbs_fps_mmi.ko" "fpc1020_mmi.ko" "goodix_fod_mmi.ko")
+module_list=('rbs_fps_mmi' 'fpc1020_mmi' 'goodix_fod_mmi')
+# what each driver creates once bound to its DT node (lahaina-xpeng-fingerprint.dtsi)
+node_list=('/dev/esfp0' '/sys/class/fingerprint/fpc1020' '/dev/goodix_fp')
 hal_list=('ets_hal' 'fps_hal' 'vendor.goodix_hal')
-last_vendor_index=`expr ${#vendor_list[@]} - 1`
-vendor_list_size=${#vendor_list[@]}
+last_index=2
 
-if [ $vendor_list_size != ${#kernel_so_list[@]} ]; then
-    log "error, vendor_list.size is not equal to kernel_so_list"
-    return 255
-fi
-
-if [ $vendor_list_size != ${#kernel_so_name_list[@]} ]; then
-    log "error, vendor_list.size is not equal to kernel_so_name_list"
-    return 255
-fi
-
-if [ $vendor_list_size != ${#hal_list[@]} ]; then
-    log "error, vendor_list.size is not equal to hal_list"
-    return 255
-fi
-
-# At the current boot, what is the fingerprint sensor
+# the sensor found at the last boot, and the last one that ever worked
 persist_fps_id=/mnt/vendor/persist/fps/vendor_id
-
-# what is the fingerprint sensor successfully installed before.
 persist_fps_id2=/mnt/vendor/persist/fps/last_vendor_id
 
-FPS_VENDOR_NONE=none
-MAX_TIMES=20
-
-# this property store FPS_STATUS_NONE or FPS_STATUS_OK
-# after start fingerprint hal service, the hal service will set this property.
+# the HAL sets status to ok (or fail) once it has initialised the sensor
 prop_fps_status=vendor.hw.fingerprint.status
-
-# use this to trigger init.mmi.rc
 prop_fps_ident=vendor.hw.fps.ident
-
-# if $prop_fps_status=$FPS_STATUS_OK, then will set prop_persist_fps to the specific vendor name.
 prop_persist_fps=persist.vendor.hardware.fingerprint
+FPS_NONE=none
+FPS_OK=ok
+# status polls of 0.1 s: the Goodix HAL needs over 2 s (the LOS script waited 2 s)
+MAX_TIMES=50
 
-FPS_STATUS_NONE=none
-FPS_STATUS_OK=ok
+# 6.6 (6.6/partitions/odm/etc/init/init.xpeng.fingerprint.rc): hiding the fingerprint feature
+# when no sensor works. persist.vendor.hardware.fingerprint lives on /data (gone after a factory
+# reset) and the detection below ends after zygote-start, so init gets the last result from the
+# persist partition instead: "init.oem.fingerprint2.sh last" (run before zygote) only sets
+# vendor.fingerprint.last to it. A detection that finds nothing while the feature is still
+# shown sets vendor.fingerprint.hide=1 (hidden from the next framework start on).
+prop_fps_last=vendor.fingerprint.last
+prop_fps_hide=vendor.fingerprint.hide
+if [ "$1" = last ]; then
+	last=$(cat $persist_fps_id 2>/dev/null)
+	setprop $prop_fps_last ${last:-unknown}
+	exit 0
+fi
 
 function find_vendor_index() {
-    # param1: the specific vendor name
-    # return: the vendor index in vendor_list. the valid index is from 0; if not found,return 255
-    for temp_vendor_index in $(seq 0 $last_vendor_index)
-    do
-        if [ "${vendor_list[temp_vendor_index]}" = "$1" ]; then
-            return $temp_vendor_index
-        fi
-    done
-    return 255
+	for i in $(seq 0 $last_index); do
+		if [ "${vendor_list[i]}" = "$1" ]; then
+			return $i
+		fi
+	done
+	return 255
 }
 
-function start_hal_service(){
-    # param1: the vendor index
-    # return: 0 means success, will setprop $prop_persist_fps
-    setprop $prop_fps_status $FPS_STATUS_NONE
-    setprop $prop_fps_ident $FPS_STATUS_NONE
+function start_hal_service() {
+	# $1: vendor index. Returns 0 when the HAL reported ok (driver and HAL stay).
+	setprop $prop_fps_status $FPS_NONE
+	setprop $prop_fps_ident $FPS_NONE
 
-    insmod ${kernel_so_list[$1]}
-    sleep 1
-    setprop $prop_fps_ident ${vendor_list[$1]}
+	if ! insmod $M/${module_list[$1]}.ko; then
+		log "${vendor_list[$1]}: insmod ${module_list[$1]} failed"
+		return 255
+	fi
+	for ii in $(seq 1 10); do
+		[ -e ${node_list[$1]} ] && break
+		sleep 0.1
+	done
+	if [ ! -e ${node_list[$1]} ]; then
+		log "${vendor_list[$1]}: no ${node_list[$1]}, the driver did not bind"
+		rmmod ${module_list[$1]}
+		return 255
+	fi
+	# let ueventd finish the node's owner and mode
+	sleep 0.2
+	setprop $prop_fps_ident ${vendor_list[$1]}
 
-    log "start ${hal_list[$1]}"
-    start ${hal_list[$1]}
+	log "start ${hal_list[$1]}"
+	start ${hal_list[$1]}
+	for ii in $(seq 1 $MAX_TIMES); do
+		sleep 0.1
+		if [ "$(getprop $prop_fps_status)" != $FPS_NONE ]; then
+			break
+		fi
+	done
 
-    for ii in $(seq 1 $MAX_TIMES)
-    do
-        sleep 0.1
-        fps_status=$(getprop $prop_fps_status)
-        # log "check fps vendor status: $fps_status"
-        if [ $fps_status != $FPS_STATUS_NONE ]; then
-            break
-        fi
-    done
+	fps_status=$(getprop $prop_fps_status)
+	log "${vendor_list[$1]}: HAL status $fps_status"
+	if [ "$fps_status" = $FPS_OK ]; then
+		setprop $prop_persist_fps ${vendor_list[$1]}
+		echo ${vendor_list[$1]} > $persist_fps_id
+		return 0
+	fi
 
-    fps_status=$(getprop $prop_fps_status)
-    log "fingerprint HAL status: $fps_status"
-    if [ "$fps_status" = "$FPS_STATUS_OK" ]; then
-        log "start ${hal_list[$1]} hal success"
-        setprop $prop_persist_fps ${vendor_list[$1]}
-        return 0
-    fi
-
-    log "start ${hal_list[$1]} hal failed, "
-    setprop ctl.stop ${hal_list[$1]}
-    sleep 0.1
-    log "start ${hal_list[$1]} hal failed, remove kernel so: ${kernel_so_name_list[$1]} "
-    rmmod ${kernel_so_name_list[$1]}
-    sleep 0.1
-    # if failed,return 255
-    return 255
+	stop ${hal_list[$1]}
+	sleep 0.1
+	rmmod ${module_list[$1]}
+	sleep 0.1
+	return 255
 }
 
-# set last fingerprint sensor
-fps_vendor=$(cat $persist_fps_id)
-if [ -n "$fps_vendor" ] && [ "$fps_vendor" != $FPS_STATUS_NONE ]; then
-    echo $fps_vendor > $persist_fps_id2
+fps_vendor=$(cat $persist_fps_id 2>/dev/null)
+if [ -n "$fps_vendor" ] && [ "$fps_vendor" != $FPS_NONE ]; then
+	echo $fps_vendor > $persist_fps_id2
 fi
+fps_vendor2=$(cat $persist_fps_id2 2>/dev/null)
+log "FPS vendor (last boot): ${fps_vendor:-$FPS_NONE}, last working: ${fps_vendor2:-$FPS_NONE}"
 
-# get the identified fingerprint sensor
-fps_vendor2=$(cat $persist_fps_id2)
-if [ -z $fps_vendor2 ]; then
-    fps_vendor2=$FPS_VENDOR_NONE
+first=255
+if [ -n "$fps_vendor2" ] && [ "$fps_vendor2" != $FPS_NONE ]; then
+	find_vendor_index $fps_vendor2
+	first=$?
 fi
-log "FPS vendor (last): $fps_vendor2"
-
-fps_vendor=$(cat $persist_fps_id)
-if [ -z $fps_vendor ]; then
-    fps_vendor=$FPS_VENDOR_NONE
+if [ $first != 255 ]; then
+	start_hal_service $first && exit 0
 fi
-log "FPS vendor (current): $fps_vendor"
-
-vendor_index=255
-# try to start the most recent success launched sensor.
-if [ $fps_vendor != $FPS_STATUS_NONE ]; then
-    find_vendor_index $fps_vendor
-    vendor_index=$?
-    if [ $vendor_index != 255 ]; then
-        log "start $fps_vendor hal service"
-        start_hal_service $vendor_index
-        if [ $? != 255 ]; then
-            return 0
-        fi
-    fi
-fi
-
-# try all the fingerprint sensors
-for temp_vendor_index in $(seq 0 $last_vendor_index)
-do
-    if [ $temp_vendor_index == $vendor_index ]; then
-        continue
-    fi
-
-    if [ ! -e ${kernel_so_list[$temp_vendor_index]} ]; then
-        log "does not exist ${kernel_so_list[$temp_vendor_index]},ignore this fingerprint sensor"
-        continue
-    fi
-
-    start_hal_service $temp_vendor_index
-    if [ $? != 255 ]; then
-        echo ${vendor_list[$temp_vendor_index]} > $persist_fps_id
-        return 0
-    fi
+for i in $(seq 0 $last_index); do
+	[ $i = $first ] && continue
+	start_hal_service $i && exit 0
 done
 
-log "error, no fingerprint sensor found"
-setprop $prop_persist_fps $FPS_VENDOR_NONE
-echo $FPS_VENDOR_NONE > $persist_fps_id
+log "no working fingerprint sensor"
+setprop $prop_fps_ident $FPS_NONE
+setprop $prop_persist_fps $FPS_NONE
+echo $FPS_NONE > $persist_fps_id
+[ "$(getprop $prop_fps_last)" = $FPS_NONE ] || setprop $prop_fps_hide 1
