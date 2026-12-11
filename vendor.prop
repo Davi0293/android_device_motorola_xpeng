@@ -346,3 +346,10 @@ persist.vendor.camera.physical.num=4
 
 # NFC
 persist.vendor.nfc.st.multisim_fw_config=true
+
+# Thermal profile default (Settings > Battery > Thermal profile)
+persist.vendor.xpeng.thermal_profile=balanced
+
+# ADPF clients (powerhint_lahaina.json AdpfConfig)
+debug.hwui.use_hint_manager=true
+debug.sf.enable_adpf_cpu_hint=true

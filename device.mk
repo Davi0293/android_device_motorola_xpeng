@@ -88,6 +88,8 @@ PRODUCT_PACKAGES += \
     audioadsprpcd \
     audio.bluetooth.default \
     audio.primary.lahaina \
+    liba2dpoffload \
+    libhdmiedid \
     audio.r_submix.default \
     audio.usb.default \
     firmware_aw_cali.bin_symlink \
@@ -463,7 +465,22 @@ $(call soong_config_set_bool,moto_sensors,udfps,false)
 
 # Thermal
 PRODUCT_COPY_FILES += \
-    $(LOCAL_PATH)/configs/thermal-engine-xpeng-game-perf.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng.conf
+    $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng.conf
+
+# Thermal profiles (Settings > Battery > Thermal profile, org.xpeng.parts): init_thermal-engine.rc starts the engine
+# with thermal-engine-xpeng-${vendor.xpeng.thermal_active}.conf, generated from the policy above by the port's
+# tools/k66/thermal/mkprofiles.py (6.6/port-notes/power/THERMAL-PROFILES-6.6.md)
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng-balanced.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng-balanced.conf \
+    $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng-cool.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng-cool.conf \
+    $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng-gaming.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng-gaming.conf \
+    $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng-performance.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng-performance.conf
+
+# Task profiles: ro.product.first_api_level=30 makes libprocessgroup load task_profiles_30.json, which maps the
+# performance profiles to schedtune (absent on 6.6); this file, loaded after it, restores Android 17's cpu-controller
+# definitions (top-app threads in /dev/cpuctl/top-app, so WALT and uclamp see them)
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json
 
 # Touch HAL
 PRODUCT_PACKAGES += \
