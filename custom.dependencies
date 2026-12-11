@@ -1,0 +1,27 @@
+[
+  {
+    "repository": "LineageOS/android_hardware_motorola",
+    "target_path": "hardware/motorola",
+    "branch": "lineage-24.0"
+  },
+  {
+    "repository": "Davi0293/android_kernel_motorola_xpeng",
+    "target_path": "kernel/motorola/xpeng",
+    "branch": "seventeen"
+  },
+  {
+    "repository": "Davi0293/android_kernel_motorola_xpeng-devicetrees",
+    "target_path": "kernel/motorola/xpeng-devicetrees",
+    "branch": "seventeen"
+  },
+  {
+    "repository": "Davi0293/android_kernel_motorola_xpeng-modules",
+    "target_path": "kernel/motorola/xpeng-modules",
+    "branch": "seventeen"
+  },
+  {
+    "repository": "Davi0293/proprietary_vendor_motorola_xpeng",
+    "target_path": "vendor/motorola/xpeng",
+    "branch": "seventeen"
+  }
+]
