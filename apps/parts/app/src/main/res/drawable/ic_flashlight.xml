@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- flashlight: cap, head narrowing to the handle, switch dot -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="?android:attr/colorControlNormal">
+    <path
+        android:fillColor="@android:color/white"
+        android:fillType="evenOdd"
+        android:pathData="M7,2h10a1,1 0,0 1,1 1v2H6V3a1,1 0,0 1,1 -1z M6,7h12v1l-2,3v10a1,1 0,0 1,-1 1H9a1,1 0,0 1,-1 -1V11L6,8z M12,12.6a1.4,1.4 0,1 0,0 2.8a1.4,1.4 0,1 0,0 -2.8z" />
+</vector>

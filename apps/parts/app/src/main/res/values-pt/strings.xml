@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Perfil térmico</string>
+    <string name="thermal_footer">Escolha como o celular troca calor por desempenho: quando e quanto a CPU e a GPU desaceleram conforme a parte de trás do celular esquenta. As mudanças valem na hora. Os limites de carregamento da bateria, a proteção do modem e os limites de temperatura do hardware são os mesmos em todos os perfis.</string>
+    <string name="profile_cool">Frio</string>
+    <string name="profile_cool_desc">Desacelera mais cedo e mais. O mais confortável de segurar e o que menos gasta bateria sob carga, com menos desempenho sustentado.</string>
+    <string name="profile_balanced">Equilibrado</string>
+    <string name="profile_balanced_desc">O padrão. Ajustado para o uso do dia a dia: velocidade máxima em picos curtos e limites graduais conforme o celular esquenta.</string>
+    <string name="profile_performance">Desempenho</string>
+    <string name="profile_performance_desc">Sem limites térmicos na CPU e na GPU: velocidade máxima até a proteção do próprio chip agir. Feito para uso com um cooler externo; sem ele o celular esquenta muito em sessões longas.</string>
+    <string name="profile_gaming">Jogos</string>
+    <string name="profile_gaming_desc">Contém um pouco os núcleos mais rápidos da CPU para deixar mais folga de temperatura para a GPU, e reduz os gráficos mais tarde que o Equilibrado. Esquenta mais.</string>
+    <string name="apply_failed">Não foi possível mudar o perfil</string>
+    <string name="navigate_up">Voltar</string>
+    <string name="bypass_title">Carregamento direto</string>
+    <string name="bypass_summary">Alimenta o celular pelo carregador sem carregar a bateria</string>
+    <string name="bypass_intro">Com o carregador conectado, o celular funciona direto por ele e a bateria fica como está. Menos calor em jogos e sessões longas, e menos desgaste da bateria.</string>
+    <string name="bypass_switch">Usar carregamento direto</string>
+    <string name="bypass_how">Durante o carregamento</string>
+    <string name="bypass_how_desc">A bateria para de carregar e o carregador alimenta o celular. Se o carregador fornecer menos do que o celular usa, a bateria cobre a diferença.</string>
+    <string name="bypass_floor">Bateria mantida acima de %1$d %%</string>
+    <string name="bypass_floor_desc">Abaixo de %1$d %% a bateria volta a carregar até %2$d %%, e então o carregamento direto continua.</string>
+    <string name="bypass_footer">Vale em poucos segundos. Desative para carregar a bateria normalmente. Funciona junto com o controle de carregamento.</string>
+    <string name="thermal_category_default">Perfil padrão</string>
+    <string name="thermal_category_apps">Perfis por app</string>
+    <string name="apps_title">Perfis dos apps</string>
+    <string name="apps_entry_none">Dê a um jogo ou app um perfil próprio, usado enquanto ele estiver na tela</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d app tem perfil próprio</item>
+        <item quantity="other">%d apps têm perfil próprio</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d perfil de app</item>
+        <item quantity="other">%1$s · %2$d perfis de apps</item>
+    </plurals>
+    <string name="apps_search">Pesquisar apps</string>
+    <string name="apps_category_custom">Com perfil próprio</string>
+    <string name="apps_category_all">Todos os apps</string>
+    <string name="apps_none_found">Nenhum app encontrado</string>
+    <string name="app_uses_default">Padrão (%1$s)</string>
+    <string name="app_default_option">Usar o padrão</string>
+    <string name="app_default_option_desc">Segue o perfil padrão, agora %1$s</string>
+    <string name="app_footer">O perfil do app é usado enquanto o app estiver na tela, também em tela dividida e picture-in-picture (vale o app aberto por último). Em todo o resto, e com a tela desligada, vale o perfil padrão. A troca leva cerca de um segundo.</string>
+    <string name="torch_tile">Lanterna</string>
+    <string name="torch_level" formatted="true">%1$d %%</string>
+    <string name="torch_unavailable">Em uso pela câmera</string>
+    <string name="torch_level_tile">Intensidade</string>
+</resources>

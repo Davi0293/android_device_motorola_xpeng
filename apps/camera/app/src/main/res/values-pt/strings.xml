@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Câmera</string>
+    <string name="permission_title">Acesso à câmera</string>
+    <string name="permission_text">A Câmera precisa de permissão para usar as câmeras e o microfone.</string>
+    <string name="permission_grant">Permitir</string>
+
+    <string name="mode_slow_motion">Câmera lenta</string>
+    <string name="mode_video">Vídeo</string>
+    <string name="mode_photo">Foto</string>
+    <string name="mode_pro">Pro</string>
+
+    <string name="wb_auto">Auto</string>
+    <string name="wb_daylight">Luz do dia</string>
+    <string name="wb_cloudy">Nublado</string>
+    <string name="wb_fluorescent">Fluorescente</string>
+    <string name="wb_incandescent">Incandescente</string>
+    <string name="wb_manual">Kelvin</string>
+
+    <string name="pro_iso">ISO</string>
+    <string name="pro_shutter">Obturador</string>
+    <string name="pro_wb">Branco</string>
+    <string name="pro_focus">Foco</string>
+    <string name="pro_ev">EV</string>
+    <string name="auto">Auto</string>
+    <string name="auto_short">A</string>
+    <string name="setting_enhanced">Processamento aprimorado</string>
+    <string name="setting_enhanced_summary">Junta uma rajada de quadros para reduzir o ruído (modo foto)</string>
+    <string name="mode_portrait">Retrato</string>
+    <string name="mode_night">Noite</string>
+    <string name="night_hold_still">Mantenha parado</string>
+    <string name="night_steady">Apoiado: exposições mais longas</string>
+    <string name="setting_zsl">Disparo instantâneo</string>
+    <string name="setting_zsl_summary">A foto é o momento do toque (guarda quadros recentes, gasta mais energia)</string>
+    <string name="super_slow_processing">Gerando o vídeo em 960 qps…</string>
+    <string name="mode_timelapse">Timelapse</string>
+    <string name="setting_location">Salvar local</string>
+    <string name="setting_location_summary">Adiciona onde a foto ou o vídeo foi feito</string>
+    <string name="code_copied">Copiado</string>
+    <string name="processing_channel">Processamento</string>
+    <string name="processing_notification">Processando fotos e vídeos</string>
+    <string name="section_photo">Foto</string>
+    <string name="aspect_full">Cheia</string>
+    <string name="fps_unit">qps</string>
+    <string name="fps_value">%1$d qps</string>
+
+    <string name="lens_macro">Macro</string>
+    <string name="cd_flash">Flash</string>
+    <string name="cd_timer">Temporizador</string>
+    <string name="cd_raw">RAW</string>
+    <string name="cd_settings">Configurações</string>
+    <string name="cd_gallery">Galeria</string>
+    <string name="cd_switch_camera">Alternar câmera</string>
+
+    <string name="error_no_camera">Nenhuma câmera disponível para este modo</string>
+    <string name="error_recorder">Falha na gravação: %1$s</string>
+    <string name="error_video_busy">O hardware de vídeo está em uso por outro app. Tente novamente em instantes.</string>
+    <string name="error_save">Não foi possível salvar o arquivo</string>
+    <string name="error_capture">Falha na captura: %1$s</string>
+
+    <string name="settings">Configurações</string>
+    <string name="back">Voltar</string>
+    <string name="section_general">Geral</string>
+    <string name="section_video">Vídeo</string>
+    <string name="section_pro">Modo Pro</string>
+    <string name="section_about">Sobre</string>
+    <string name="setting_shutter_sound">Som do obturador</string>
+    <string name="setting_volume_keys">Botões de volume</string>
+    <string name="volume_shutter">Obturador</string>
+    <string name="volume_zoom">Zoom</string>
+    <string name="volume_volume">Volume</string>
+    <string name="setting_codec">Codec de vídeo</string>
+    <string name="codec_hevc">HEVC (H.265)</string>
+    <string name="codec_avc">H.264</string>
+    <string name="setting_raw">Salvar RAW (DNG)</string>
+    <string name="setting_raw_summary">Salva um DNG junto ao JPEG no modo Pro</string>
+    <string name="about_version">Versão %1$s</string>
+    <!-- quick panel (top bar, middle) -->
+    <string name="cd_quick">Ajustes rápidos</string>
+    <string name="quick_hdr">HDR</string>
+    <string name="opt_auto">Auto</string>
+    <string name="opt_off">Desligado</string>
+    <string name="opt_on">Ligado</string>
+    <string name="quick_grid">Grade</string>
+    <string name="quick_level">Nível</string>
+    <string name="quick_codes">Códigos QR</string>
+    <string name="quick_mirror">Espelhar</string>
+    <string name="quick_stabilization">Estabilizar</string>
+    <string name="quick_audio">Áudio</string>
+    <string name="quick_resolution">Resolução</string>
+    <string name="quick_torch">Lanterna</string>
+    <string name="quick_blur">Desfoque</string>
+    <string name="portrait_no_service">O Retrato precisa do serviço de profundidade da ROM (Parts 1.9 ou mais novo)</string>
+    <string name="portrait_failed">Salva sem o desfoque: %1$s</string>
+    <string name="quick_raw">RAW (DNG)</string>
+</resources>

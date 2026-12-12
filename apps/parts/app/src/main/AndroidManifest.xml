@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- xpeng parts: Settings > Battery > Thermal profile and Bypass charging (6.6/port-notes/power/THERMAL-PROFILES-6.6.md,
+     BYPASS-CHARGING-6.6.md). Preinstalled in /system_ext/priv-app (Settings only injects tiles from system apps; privileged
+     for the foreground-app listener of the per-app profiles). usesNonSdkApi lets this system app call
+     android.os.SystemProperties; SELinux (domain xpeng_parts_app) limits it to its own properties. -->
+<manifest package="org.xpeng.parts"
+    android:versionCode="11" android:versionName="1.10"
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- ActivityManager.addOnUidImportanceListener / getUidImportance (per-app profiles). Privileged: allowlisted in
+         /system_ext/etc/permissions/privapp-permissions-xpeng-parts.xml (ro.control_privapp_permissions=enforce: a
+         privileged permission missing there stops the system at boot). -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- the app list (and the foreground app's package) covers apps with a launcher icon -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <!-- persistent: the system keeps the process running (from unlock on), so the per-app profiles always apply -->
+    <application
+        android:name=".XpengPartsApp"
+        android:allowBackup="false"
+        android:persistent="true"
+        android:icon="@drawable/ic_thermal"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.XpengParts"
+        android:usesNonSdkApi="true">
+
+        <activity
+            android:name=".ThermalProfileActivity"
+            android:exported="true"
+            android:icon="@drawable/ic_thermal"
+            android:label="@string/thermal_title">
+            <!-- no com.android.settings.icon: the Battery page's own entries have no icons -->
+            <intent-filter>
+                <action android:name="com.android.settings.action.IA_SETTINGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="com.android.settings.category"
+                android:value="com.android.settings.category.ia.battery" />
+            <meta-data
+                android:name="com.android.settings.keyhint"
+                android:value="xpeng_thermal_profile" />
+            <meta-data
+                android:name="com.android.settings.title"
+                android:resource="@string/thermal_title" />
+            <meta-data
+                android:name="com.android.settings.summary_uri"
+                android:value="content://org.xpeng.parts.summary/getDynamicSummary/thermal_profile" />
+            <meta-data
+                android:name="com.android.settings.profile"
+                android:value="primary_profile_only" />
+        </activity>
+
+        <activity
+            android:name=".BypassChargingActivity"
+            android:exported="true"
+            android:label="@string/bypass_title">
+            <!-- a switch tile: the title opens this page, the switch talks to SwitchProvider -->
+            <intent-filter>
+                <action android:name="com.android.settings.action.IA_SETTINGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="com.android.settings.category"
+                android:value="com.android.settings.category.ia.battery" />
+            <meta-data
+                android:name="com.android.settings.keyhint"
+                android:value="xpeng_bypass_charging" />
+            <meta-data
+                android:name="com.android.settings.title"
+                android:resource="@string/bypass_title" />
+            <meta-data
+                android:name="com.android.settings.summary"
+                android:resource="@string/bypass_summary" />
+            <meta-data
+                android:name="com.android.settings.switch_uri"
+                android:value="content://org.xpeng.parts.switch" />
+            <meta-data
+                android:name="com.android.settings.profile"
+                android:value="primary_profile_only" />
+        </activity>
+
+        <activity
+            android:name=".AppListActivity"
+            android:exported="false"
+            android:label="@string/apps_title" />
+
+        <activity
+            android:name=".AppProfileActivity"
+            android:exported="false"
+            android:label="@string/thermal_title" />
+
+        <!-- the bypass tile's switch: isChecked for anyone, onCheckedChanged only from the system uid (Settings) -->
+        <provider
+            android:name=".SwitchProvider"
+            android:authorities="org.xpeng.parts.switch"
+            android:exported="true" />
+
+        <!-- Quick Settings flashlight with a strength (the stock tile has none on this build): tap = on/off,
+             long press = the camera (TorchTileLongPressActivity) -->
+        <service
+            android:name=".TorchTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_flashlight"
+            android:label="@string/torch_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- the strength next to it: tap = next level, live; the icon shows the level -->
+        <service
+            android:name=".TorchLevelTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_torch_level_3"
+            android:label="@string/torch_level_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- long press on either tile: opens the camera, no window of its own -->
+        <activity
+            android:name=".TorchTileLongPressActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/torch_tile"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
+        </activity>
+
+        <!-- the torch strength for the camera app: call("get") for anyone, call("set") from org.xpeng.camera / system -->
+        <provider
+            android:name=".TorchProvider"
+            android:authorities="org.xpeng.parts.torch"
+            android:exported="true" />
+
+        <!-- NPU service (nn/NnProvider.kt): depth (Depth-Anything-V2) and denoise (NAFNet-SIDD) on the Hexagon NPU through
+             ONNX Runtime + QNN, whose libraries and models ship with this app in system_ext (nn/build-nn.sh). Its own
+             process: the native runtime and the loaded models stay out of the persistent main process. Callers:
+             org.xpeng.camera, the system. -->
+        <provider
+            android:name=".nn.NnProvider"
+            android:authorities="org.xpeng.parts.nn"
+            android:exported="true"
+            android:process=":nn" />
+
+        <!-- the Settings tile's summary (default profile, number of app profiles); answers call("getDynamicSummary") only -->
+        <provider
+            android:name=".SummaryProvider"
+            android:authorities="org.xpeng.parts.summary"
+            android:exported="true" />
+    </application>
+</manifest>

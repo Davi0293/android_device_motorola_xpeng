@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Xpeng Parts</string>
+    <string name="thermal_title">Thermal profile</string>
+    <string name="thermal_footer">Choose how the phone trades heat for speed: how early and how much the CPU and GPU slow down as the back of the phone warms up. Changes apply immediately. Battery charging limits, modem protection and the hardware temperature limits are the same in every profile.</string>
+    <string name="profile_cool">Cool</string>
+    <string name="profile_cool_desc">Slows down earlier and more. The coolest to hold and the easiest on the battery under load, with lower sustained performance.</string>
+    <string name="profile_balanced">Balanced</string>
+    <string name="profile_balanced_desc">The default. Tuned for everyday use: full speed in short bursts, gradual limits as the phone warms.</string>
+    <string name="profile_performance">Performance</string>
+    <string name="profile_performance_desc">No thermal limits on the CPU and GPU: full speed until the chip\'s own protection steps in. Meant for use with an external cooler; without one the phone gets very hot in long sessions.</string>
+    <string name="profile_gaming">Gaming</string>
+    <string name="profile_gaming_desc">Holds the fastest CPU cores back a little to leave more of the heat budget to the GPU, and slows graphics down later than Balanced. Runs warmer.</string>
+    <string name="apply_failed">Could not change the profile</string>
+    <string name="navigate_up">Back</string>
+    <string name="bypass_title">Bypass charging</string>
+    <string name="bypass_summary">Run the phone from the charger without charging the battery</string>
+    <string name="bypass_intro">While a charger is connected, the phone runs directly from it and the battery is left alone. Less heat during games and long sessions, and less battery wear.</string>
+    <string name="bypass_switch">Use bypass charging</string>
+    <string name="bypass_how">While charging</string>
+    <string name="bypass_how_desc">The battery stops charging and the charger powers the phone. If the charger delivers less than the phone uses, the battery covers the difference.</string>
+    <string name="bypass_floor">Battery kept above %1$d %%</string>
+    <string name="bypass_floor_desc">Below %1$d %% the battery charges again up to %2$d %%, then bypass resumes.</string>
+    <string name="bypass_footer">Takes effect within a few seconds. Turn it off to charge the battery normally. Works together with charging control.</string>
+    <string name="thermal_category_default">Default profile</string>
+    <string name="thermal_category_apps">Per-app profiles</string>
+    <string name="apps_title">App profiles</string>
+    <string name="apps_entry_none">Give a game or app its own profile, used while it is on screen</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d app has its own profile</item>
+        <item quantity="other">%d apps have their own profile</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d app profile</item>
+        <item quantity="other">%1$s · %2$d app profiles</item>
+    </plurals>
+    <string name="apps_search">Search apps</string>
+    <string name="apps_category_custom">With their own profile</string>
+    <string name="apps_category_all">All apps</string>
+    <string name="apps_none_found">No apps found</string>
+    <string name="app_uses_default">Default (%1$s)</string>
+    <string name="app_default_option">Use the default</string>
+    <string name="app_default_option_desc">Follows the default profile, now %1$s</string>
+    <string name="app_footer">The app\'s profile is used while the app is on screen, also in split screen and picture-in-picture (the app opened last decides). Everywhere else, and with the screen off, the default profile applies. Switching takes about a second.</string>
+    <string name="torch_tile">Flashlight</string>
+    <string name="torch_level" formatted="true">%1$d %%</string>
+    <string name="torch_unavailable">In use by the camera</string>
+    <string name="torch_level_tile">Torch level</string>
+</resources>

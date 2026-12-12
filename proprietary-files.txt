@@ -417,6 +417,12 @@ vendor/etc/lowi.conf
 vendor/etc/sap.conf
 vendor/etc/xtwifi.conf
 
+# Adreno app profiles dependencies from the GPU donor vendor image.
+vendor/lib/libqspm-mem-utils-vendor.so|adc41bf4d009be6d4374f9d217b538ce51344efd
+vendor/lib64/libqspm-mem-utils-vendor.so|754a90d97d0985b4eb950290e62070744a5d6ef4
+vendor/lib/vendor.qti.qspmhal-V1-ndk.so|b0d647d0adb399999b55db3232a951c2791cfc74
+vendor/lib64/vendor.qti.qspmhal-V1-ndk.so|f7e3d0ff8cf0a36eadcd4ec315a495592f154b81
+
 # Graphics - Adreno: the Adreno 762.43 userspace (V@0762.43, A6XX QPR2 package) in place of the stock 530.54, pinned;
 # libGLESv2_adreno (glGetFragmentShadingRatesEXT) and libadreno_utils (pixel alignment 128) fixed up by
 # blob-patches/xpeng_blob_patches.py. Its libdmabufheap.so is not used (AOSP's vendor libdmabufheap is built).

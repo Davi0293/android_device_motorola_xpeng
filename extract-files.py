@@ -31,6 +31,7 @@ from extract_utils.tools import (
 )
 
 namespace_imports = [
+    'device/motorola/xpeng',
     'hardware/motorola',
     'hardware/qcom-caf/common/libqti-perfd-client',
     'hardware/qcom-caf/sm8350',

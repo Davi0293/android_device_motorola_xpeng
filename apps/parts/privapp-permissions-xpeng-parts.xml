@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- org.xpeng.parts (/system_ext/priv-app/XpengParts, 6.6/partitions/build-systemext66.sh): the per-app thermal
+     profiles follow the foreground app through ActivityManager.addOnUidImportanceListener, which needs
+     PACKAGE_USAGE_STATS (privileged; never granted to odm or vendor apps, hence system_ext). ro.control_privapp_permissions is
+     "enforce": every privileged permission the app requests must be listed here, or system_server stops at boot. -->
+<permissions>
+    <privapp-permissions package="org.xpeng.parts">
+        <permission name="android.permission.PACKAGE_USAGE_STATS" />
+    </privapp-permissions>
+</permissions>

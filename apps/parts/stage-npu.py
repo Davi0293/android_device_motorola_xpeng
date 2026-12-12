@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Stage the local XpengParts NPU bundle for a PixelOS source build."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import tempfile
+
+
+RUNTIME_LIBRARIES = {
+    "libcdsprpc": [],
+    "libQnnSystem": [],
+    "libQnnHtpV68Stub": ["xpeng_nn_libcdsprpc"],
+    "libQnnHtp": [],
+    "libonnxruntime": [],
+}
+MODELS = {
+    "depth": "da2_mm_ctx",
+    "denoise": "nafnet_ctx",
+}
+LICENSE_FILES = {
+    "qnndoc/NOTICE.txt": "licenses/qnn-runtime-2.42.0/NOTICE.txt",
+    "qnndoc/LICENSE.pdf": "licenses/qnn-runtime-2.42.0/LICENSE.pdf",
+    "denoisedoc/LICENSE-NAFNet.txt": "licenses/nafnet/LICENSE.txt",
+}
+
+
+def install_etc(name, path, subdir):
+    return f"""prebuilt_etc {{
+    name: "{name}",
+    system_ext_specific: true,
+    src: "{path}",
+    sub_dir: "xpeng/nn/{subdir}",
+    filename_from_src: true,
+}}
+"""
+
+
+def verify(bundle, parts):
+    inputs = {"ort/libonnxruntime.so": "lib/arm64/libonnxruntime.so"}
+    inputs.update({f"qnn/{lib}.so": f"lib/arm64/{lib}.so" for lib in [
+        "libQnnHtp", "libQnnHtpV68Stub", "libQnnHtpV68Skel", "libQnnSystem",
+    ]})
+    for directory, basename in MODELS.items():
+        original_dir = "model" if directory == "depth" else directory
+        for suffix in [".onnx", "_qnn.bin"]:
+            inputs[f"{original_dir}/{basename}{suffix}"] = f"{directory}/{basename}{suffix}"
+    inputs.update(LICENSE_FILES)
+    for line in (parts / "runtime.sha256").read_text().splitlines():
+        digest, filename = line.split()
+        source = bundle / inputs[filename]
+        with source.open("rb") as file:
+            if hashlib.file_digest(file, "sha256").hexdigest() != digest:
+                raise ValueError(f"SHA-256 mismatch for {source}")
+
+
+def stage(bundle, headers, parts):
+    destination = parts / "nn-bundle"
+    if destination.exists():
+        raise ValueError(f"{destination} already exists. Move it aside before provisioning a new bundle.")
+    verify(bundle, parts)
+
+    with tempfile.TemporaryDirectory(dir=parts) as temporary:
+        root = Path(temporary) / "nn-bundle"
+        root.mkdir()
+        shutil.copytree(headers, root / "headers")
+        (root / "lib").mkdir()
+        modules = []
+        packages = []
+
+        for lib, deps in RUNTIME_LIBRARIES.items():
+            name = f"xpeng_nn_{lib}"
+            filename = f"{lib}.so"
+            shutil.copyfile(bundle / "lib/arm64" / filename, root / "lib" / filename)
+            modules.append(f"""cc_prebuilt_library_shared {{
+    name: "{name}",
+    stem: "{lib}",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    relative_install_path: "xpeng-nn",
+    srcs: ["lib/{filename}"],
+    shared_libs: {json.dumps(["liblog", *deps])},
+    stl: "none",
+    strip: {{ none: true }},
+}}
+""")
+
+        modules.append("""cc_library_shared {
+    name: "libxpnn",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    relative_install_path: "xpeng-nn",
+    srcs: [":xpeng_parts_nn_src"],
+    local_include_dirs: ["headers"],
+    header_libs: ["jni_headers"],
+    shared_libs: ["liblog", "xpeng_nn_libonnxruntime"],
+    cpp_std: "c++20",
+    stl: "c++_static",
+    rtti: true,
+    cppflags: ["-fexceptions"],
+}
+""")
+
+        (root / "dsp").mkdir()
+        skel = "libQnnHtpV68Skel.so"
+        shutil.copyfile(bundle / "lib/arm64" / skel, root / "dsp" / skel)
+        modules.append(install_etc("xpeng_nn_dsp", f"dsp/{skel}", "dsp"))
+        packages.append("xpeng_nn_dsp")
+
+        for directory, model in MODELS.items():
+            (root / directory).mkdir()
+            for filename in [f"{directory}.properties", f"{model}.onnx", f"{model}_qnn.bin"]:
+                relative = f"{directory}/{filename}"
+                source = parts / filename if filename.endswith(".properties") else bundle / relative
+                shutil.copyfile(source, root / relative)
+                name = f"xpeng_nn_{directory}_{filename}"
+                modules.append(install_etc(name, relative, directory))
+                packages.append(name)
+
+        for path in sorted((bundle / "licenses").rglob("*")):
+            if path.is_file():
+                relative = path.relative_to(bundle)
+                output = root / relative
+                output.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, output)
+                name = "xpeng_nn_" + "_".join(relative.parts)
+                modules.append(install_etc(name, relative.as_posix(), relative.parent.as_posix()))
+                packages.append(name)
+
+        (root / "Android.bp").write_text("\n".join(modules))
+        (root / "product.mk").write_text(
+            "\n".join(f"PRODUCT_PACKAGES += {name}" for name in packages)
+            + "\n"
+        )
+        root.rename(destination)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path, help="output of xpeng-parts/nn/build-nn.sh")
+    parser.add_argument("headers", type=Path, help="headers/ from the ONNX Runtime Android QNN AAR")
+    args = parser.parse_args()
+    if not (args.headers / "onnxruntime_cxx_api.h").is_file():
+        parser.error("headers must contain onnxruntime_cxx_api.h")
+    try:
+        stage(args.bundle, args.headers, Path(__file__).resolve().parent)
+    except (KeyError, OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

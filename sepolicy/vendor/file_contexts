@@ -15,3 +15,7 @@
 
 # Game thread placement (init.xpeng.power.rc): runs in QCOM's boot-script domain
 /vendor/bin/xpeng-gamesched\.sh          u:object_r:vendor_qti_init_shell_exec:s0
+
+# Adreno 762.43 app profile dependencies loaded by the graphics SP-HAL.
+/vendor/lib(64)?/libqspm-mem-utils-vendor\.so    u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/vendor\.qti\.qspmhal-V1-ndk\.so u:object_r:same_process_hal_file:s0

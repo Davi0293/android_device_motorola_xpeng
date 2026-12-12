@@ -110,6 +110,21 @@ PRODUCT_PACKAGES += \
     android.hardware.boot-service.qti \
     android.hardware.boot-service.qti.recovery
 
+# The source-kernel task writes modules.load from BoardConfig. First-stage init reads this list in recovery.
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/modules.load.recovery:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/lib/modules/modules.load.recovery
+
+# xpeng ROM apps
+PRODUCT_PACKAGES += XpengCamera XpengParts
+
+# The Camera's Portrait and AI denoise features use the Parts NPU service.
+XPENG_NPU_PRODUCT_MK := $(LOCAL_PATH)/apps/parts/nn-bundle/product.mk
+ifeq ($(wildcard $(XPENG_NPU_PRODUCT_MK)),)
+$(error Stage the XpengParts NPU bundle before building custom_xpeng. See device/motorola/xpeng/README.md)
+endif
+$(call soong_config_set_bool,xpeng_parts,npu,true)
+include $(XPENG_NPU_PRODUCT_MK)
+
 # Camera
 PRODUCT_PACKAGES += \
     android.hardware.camera.provider@2.4-impl \
@@ -366,13 +381,6 @@ PRODUCT_PACKAGES += \
 PRODUCT_COPY_FILES += \
     vendor/qcom/opensource/vibrator/excluded-input-devices.xml:$(TARGET_COPY_OUT_VENDOR)/etc/excluded-input-devices.xml
 
-# HIDL
-DEVICE_FRAMEWORK_COMPATIBILITY_MATRIX_FILE += \
-    $(LOCAL_PATH)/vintf/device_framework_matrix.xml \
-    hardware/qcom-caf/common/vendor_framework_compatibility_matrix.xml
-DEVICE_MATRIX_FILE := hardware/qcom-caf/common/compatibility_matrix.xml
-DEVICE_MANIFEST_FILE += $(LOCAL_PATH)/vintf/manifest.xml
-
 # WiFi
 PRODUCT_PACKAGES += \
     android.hardware.wifi-service \
@@ -504,13 +512,6 @@ PRODUCT_PACKAGES += \
     vendor.lineage.touch-service.motorola
 
 $(call soong_config_set, MOTOROLA_TOUCH, HIGH_TOUCH_POLLING_PATH, /sys/class/touchscreen/primary/interpolation)
-
-# VINTF
-ODM_MANIFEST_SKUS += d n
-ODM_MANIFEST_D_FILES := \
-    $(LOCAL_PATH)/vintf/manifest_d.xml
-ODM_MANIFEST_N_FILES := \
-    $(LOCAL_PATH)/vintf/manifest_ss.xml
 
 # Inherit from vendor blobs
 $(call inherit-product, vendor/motorola/xpeng/xpeng-vendor.mk)
