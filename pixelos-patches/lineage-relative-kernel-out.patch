@@ -1,0 +1,20 @@
+diff --git a/config/BoardConfigKernel.mk b/config/BoardConfigKernel.mk
+index ca1a52ad..b47535a8 100644
+--- a/config/BoardConfigKernel.mk
++++ b/config/BoardConfigKernel.mk
+@@ -208,13 +208,11 @@ ifneq ($(TARGET_KERNEL_CLANG_AUTOFDO_PROFILE),none)
+         KERNEL_MAKE_FLAGS += CLANG_AUTOFDO_PROFILE=$(BUILD_TOP)/$(TARGET_KERNEL_CLANG_AUTOFDO_PROFILE)
+     endif
+ endif
+
+-# Set the out dir for the kernel's O= arg
+-# This needs to be an absolute path, so only set this if the standard out dir isn't used
+-OUT_DIR_PREFIX := $(shell echo $(OUT_DIR) | sed -e 's|/target/.*$$||g')
++# Kbuild resolves O= and its tool paths after changing to the kernel directory.
+ KERNEL_BUILD_OUT_PREFIX :=
+-ifeq ($(OUT_DIR_PREFIX),out)
++ifeq ($(filter /%,$(OUT_DIR)),)
+     KERNEL_BUILD_OUT_PREFIX := $(BUILD_TOP)/
+ endif
+
+ ifneq ($(TARGET_KERNEL_PLATFORM_TARGET),)

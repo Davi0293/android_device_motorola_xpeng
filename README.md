@@ -39,6 +39,15 @@ git -C external/skia apply ../../device/motorola/xpeng/pixelos-patches/skia-vend
 git -C external/XMP-Toolkit-SDK apply ../../device/motorola/xpeng/pixelos-patches/xmp-toolkit-vendor-variant.patch
 ```
 
+Use the default `out` directory or an absolute `OUT_DIR` with the
+original LineageOS kernel rules. For a custom relative `OUT_DIR`, apply
+the following patch to resolve the output and host tools from the ROM
+checkout before Kbuild changes directories.
+
+```sh
+git -C vendor/lineage apply ../../device/motorola/xpeng/pixelos-patches/lineage-relative-kernel-out.patch
+```
+
 Run the graph check from the PixelOS top:
 
 ```sh
