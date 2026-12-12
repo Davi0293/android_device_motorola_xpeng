@@ -74,10 +74,20 @@ This runs the Soong-generated build rules for the apps and their native dependen
 ### Local NPU provisioning
 
 Portrait depth and AI denoise require the NPU bundle. Stage it before
-running lunch or the build graph check. The standalone Parts repository's
-`nn/build-nn.sh` prepares the bundle from ONNX Runtime Android QNN 1.29.0,
-QNN 2.42.0, the port's FastRPC userspace build, and the two V68 model
-contexts. The build tree compiles the Parts JNI wrapper from source.
+running lunch or the build graph check. If you have the prepared archive,
+pass its local path or a versioned HTTPS download URL. The script checks
+the archive against `apps/parts/nn-bundle.sha256` before extracting it
+with `tar` and `zstd`.
+
+```sh
+python3 device/motorola/xpeng/apps/parts/stage-npu.py \
+    --archive /path/to/xpeng-parts-npu-bundle.tar.zst
+```
+
+To prepare the inputs locally, use the standalone Parts repository's
+`nn/build-nn.sh`. It uses ONNX Runtime Android QNN 1.29.0, QNN 2.42.0,
+the port's FastRPC userspace build, and the two V68 model contexts. The
+ROM build compiles the Parts JNI wrapper from source.
 
 ```sh
 python3 device/motorola/xpeng/apps/parts/stage-npu.py \

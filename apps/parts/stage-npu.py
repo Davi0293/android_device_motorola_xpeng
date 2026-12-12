@@ -6,7 +6,9 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
+from urllib.request import urlopen
 
 
 RUNTIME_LIBRARIES = {
@@ -137,16 +139,49 @@ def stage(bundle, headers, parts):
         root.rename(destination)
 
 
+def stage_archive(source, parts):
+    destination = parts / "nn-bundle"
+    if destination.exists():
+        raise ValueError(f"{destination} already exists. Move it aside before provisioning a new bundle.")
+
+    expected = (parts / "nn-bundle.sha256").read_text().split()[0]
+    with tempfile.TemporaryDirectory(dir=parts) as temporary:
+        output = Path(temporary)
+        if source.startswith("https://"):
+            archive = output / "bundle.tar.zst"
+            with urlopen(source, timeout=60) as response, archive.open("wb") as file:
+                shutil.copyfileobj(response, file)
+        else:
+            if "://" in source:
+                raise ValueError("The NPU archive URL must use HTTPS")
+            archive = Path(source)
+
+        with archive.open("rb") as file:
+            if hashlib.file_digest(file, "sha256").hexdigest() != expected:
+                raise ValueError(f"SHA-256 mismatch for {source}")
+        subprocess.run(["tar", "--zstd", "-xf", str(archive), "-C", output], check=True)
+        (output / "nn-bundle").rename(destination)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("bundle", type=Path, help="output of xpeng-parts/nn/build-nn.sh")
-    parser.add_argument("headers", type=Path, help="headers/ from the ONNX Runtime Android QNN AAR")
+    parser.add_argument("bundle", type=Path, nargs="?", help="output of xpeng-parts/nn/build-nn.sh")
+    parser.add_argument("headers", type=Path, nargs="?", help="headers/ from the ONNX Runtime Android QNN AAR")
+    parser.add_argument("--archive", metavar="FILE_OR_HTTPS_URL", help="stage the pinned NPU bundle archive")
     args = parser.parse_args()
-    if not (args.headers / "onnxruntime_cxx_api.h").is_file():
-        parser.error("headers must contain onnxruntime_cxx_api.h")
+    parts = Path(__file__).resolve().parent
     try:
-        stage(args.bundle, args.headers, Path(__file__).resolve().parent)
-    except (KeyError, OSError, ValueError) as error:
+        if args.archive:
+            if args.bundle or args.headers:
+                parser.error("--archive takes the place of bundle and headers")
+            stage_archive(args.archive, parts)
+        else:
+            if not args.bundle or not args.headers:
+                parser.error("provide bundle and headers, or use --archive")
+            if not (args.headers / "onnxruntime_cxx_api.h").is_file():
+                parser.error("headers must contain onnxruntime_cxx_api.h")
+            stage(args.bundle, args.headers, parts)
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
 
 
