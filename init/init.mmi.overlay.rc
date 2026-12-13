@@ -2,8 +2,8 @@ import /vendor/etc/init/hw/init.vendor.st21nfc.rc
 
 on post-fs
     # Sensors
-    chown system system /sys/devices/platform/soc/998000.spi/spi_master/spi0/spi0.0/touchscreen/primary/double_tap_enabled
-    chown system system /sys/devices/platform/soc/998000.spi/spi_master/spi0/spi0.0/touchscreen/primary/double_tap_pressed
+    chown system system /sys/devices/platform/soc/9c0000.qcom,qupv3_0_geni_se/998000.spi/spi_master/spi0/spi0.0/touchscreen/primary/double_tap_enabled
+    chown system system /sys/devices/platform/soc/9c0000.qcom,qupv3_0_geni_se/998000.spi/spi_master/spi0/spi0.0/touchscreen/primary/double_tap_pressed
 
 on post-fs-data
     mkdir /mnt/vendor/persist/tof 0755 vendor_tcmd camera
@@ -20,7 +20,6 @@ on post-fs-data
     # Param updater data for various modules
     mkdir /data/vendor/param 0775 system system
     mkdir /data/vendor/tzstorage/goodix 0770 system system
-    exec_background u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -a -d /vendor/lib/modules wlan
 
 on early-boot
     # Goodix fingerprint
