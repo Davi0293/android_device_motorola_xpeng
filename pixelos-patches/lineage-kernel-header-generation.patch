@@ -1,0 +1,51 @@
+diff --git a/build/soong/Android.bp b/build/soong/Android.bp
+index 237f7aa1..211ad0e2 100644
+--- a/build/soong/Android.bp
++++ b/build/soong/Android.bp
+@@ -44,14 +44,17 @@ lineage_generator {
+         "usr/techpack/audio/include",
+     ],
+
+     // Sources for dependency tracking
+-    dep_root: "$(TARGET_KERNEL_SOURCE)",
++    dep_root: ".",
+     dep_files: [
+-        "Makefile",
+-        "include/**/*",
+-        "arch/$(KERNEL_ARCH)/include/**/*",
+-        "techpack/audio/include/**/*",
++        "$(TARGET_KERNEL_SOURCE)/Makefile",
++        "$(TARGET_KERNEL_SOURCE)/include/**/*",
++        "$(TARGET_KERNEL_SOURCE)/arch/$(KERNEL_ARCH)/Makefile",
++        "$(TARGET_KERNEL_SOURCE)/arch/$(KERNEL_ARCH)/include/**/*",
++        "$(TARGET_KERNEL_SOURCE)/scripts/**/*",
++        "$(TARGET_KERNEL_SOURCE)/techpack/audio/include/**/*",
++        "bionic/libc/kernel/tools/*.py",
+     ],
+
+     tool_files: [":clean_headers.sh"],
+ }
+diff --git a/build/soong/generator/generator.go b/build/soong/generator/generator.go
+index c70ef5f0..fe4aadc8 100644
+--- a/build/soong/generator/generator.go
++++ b/build/soong/generator/generator.go
+@@ -254,16 +254,12 @@ func (g *Module) GenerateAndroidBuildActions(ctx android.ModuleContext) {
+ 		ctx.PropertyErrorf("cmd", "%s", err.Error())
+ 		return
+ 	}
+
+-	// Dummy output dep
++	// The command generates the exported directory and writes a stamp.
++	// Sbox copies only declared files, which would discard the generated tree.
+ 	dummyDep := android.PathForModuleGen(ctx, ".dummy_dep")
+-
+-	genDir := android.PathForModuleGen(ctx)
+-	manifestPath := android.PathForModuleOut(ctx, "generator.sbox.textproto")
+-
+-	// Use a RuleBuilder to create a rule that runs the command inside an sbox sandbox.
+-	rule := android.NewRuleBuilder(pctx, ctx).Sbox(genDir, manifestPath)
++	rule := android.NewRuleBuilder(pctx, ctx)
+
+ 	rule.Command().
+ 		Text(rawCommand).
+ 		ImplicitOutput(dummyDep).

@@ -48,6 +48,21 @@ checkout before Kbuild changes directories.
 git -C vendor/lineage apply ../../device/motorola/xpeng/pixelos-patches/lineage-relative-kernel-out.patch
 ```
 
+Apply the recovery include fix if `PublicVolume.cpp` lacks `<algorithm>`
+and `VolumeManager.h` lacks `<vector>`.
+
+```sh
+git -C bootable/recovery apply ../../device/motorola/xpeng/pixelos-patches/recovery-volume-headers.patch
+```
+
+Apply the Lineage generator fix if it uses `RuleBuilder.Sbox` for the
+kernel header action. The header library needs the complete generated
+include tree, and the action tracks the kernel and Bionic scripts it runs.
+
+```sh
+git -C vendor/lineage apply ../../device/motorola/xpeng/pixelos-patches/lineage-kernel-header-generation.patch
+```
+
 Run the graph check from the PixelOS top:
 
 ```sh
