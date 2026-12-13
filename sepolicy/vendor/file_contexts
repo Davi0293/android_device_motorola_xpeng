@@ -5,6 +5,9 @@
 # Lights
 /(vendor|system/vendor)/bin/hw/android\.hardware\.lights-service\.(berlna|xpeng)    u:object_r:hal_light_default_exec:s0
 
+# Factory speaker calibration read by the audio HAL during playback setup.
+/mnt/vendor/persist/factory/audio/aw_cali\.bin    u:object_r:vendor_persist_audio_file:s0
+
 # Linux 6.6: the upstream FastRPC driver's per-DSP nodes (the downstream /dev/adsprpc-smd* are gone), with the types
 # the vendor policy gives those (qdsp: general, xdsp: the secure nodes the rpc daemons and sensors use)
 /dev/fastrpc-(adsp|cdsp|sdsp)            u:object_r:vendor_qdsp_device:s0

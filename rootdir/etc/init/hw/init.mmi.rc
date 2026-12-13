@@ -80,6 +80,7 @@ on post-fs
     mkdir /mnt/vendor/persist/mdm 0770 radio radio
     mkdir /mnt/vendor/persist/factory 0755 vendor_tcmd vendor_tcmd
     mkdir /mnt/vendor/persist/factory/audio 0755 vendor_tcmd system
+    restorecon /mnt/vendor/persist/factory/audio/aw_cali.bin
     mkdir /mnt/vendor/persist/factory/wlan 0755 vendor_tcmd vendor_tcmd
     mkdir /mnt/vendor/persist/factory/regulatory 0755 vendor_tcmd system
     mkdir /mnt/vendor/persist/public 0755 vendor_tcmd vendor_tcmd
