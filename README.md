@@ -29,6 +29,13 @@ installed directly under `/vendor/lib64`. For re-extraction, use a source
 containing the 6.6 replacements listed in `proprietary-files.txt`. The
 extractor includes fixups for matching unpatched GPU and camera blobs.
 
+Install Git LFS and fetch the radio firmware before running the build.
+Kati checks the SHA-1 of each firmware image during Makefile evaluation.
+
+```sh
+git -C vendor/motorola/xpeng lfs pull
+```
+
 The PixelOS revision used here enables vendor variants of JPEG XL and the
 DNG SDK. If those libraries lack their vendor dependencies, apply the
 matching patches from the PixelOS top:
@@ -74,6 +81,17 @@ m nothing
 For a local checkout that uses symlinks into the port workspace, export
 `ALLOW_BP_UNDER_SYMLINKS=true` before lunch so Soong indexes their Android.bp
 files. The `m nothing` target checks build graph generation.
+
+For a host-side test of the kernel images, ODM image, and app targets, run:
+
+```sh
+m bootimage dtboimage vendorbootimage vendor_dlkmimage odmimage XpengCamera XpengParts
+```
+
+If this PixelOS revision crashes in Go's garbage collector while generating
+the Ninja graph, set `SOONG_INCREMENTAL_ANALYSIS=false` before rerunning
+the build. Soong completed graph generation with this setting on the port
+build host.
 
 ## Camera and Parts
 
