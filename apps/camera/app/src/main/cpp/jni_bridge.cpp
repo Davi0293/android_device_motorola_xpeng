@@ -31,7 +31,7 @@ bool planesHold(JNIEnv* env, xp::Burst* b, jobject y, jint yRow, jobject u, jobj
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_xpeng_camera_nativelib_NativeLib_version(JNIEnv* env, jclass) {
-    return env->NewStringUTF("xpcam 0.2 (" __DATE__ ")");
+    return env->NewStringUTF("xpcam 0.2");
 }
 
 extern "C" JNIEXPORT jlong JNICALL
