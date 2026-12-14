@@ -2,10 +2,9 @@ diff --git a/build/soong/Android.bp b/build/soong/Android.bp
 index 237f7aa1..211ad0e2 100644
 --- a/build/soong/Android.bp
 +++ b/build/soong/Android.bp
-@@ -44,14 +44,17 @@ lineage_generator {
-         "usr/techpack/audio/include",
+@@ -45,12 +45,15 @@ lineage_generator {
      ],
-
+ 
      // Sources for dependency tracking
 -    dep_root: "$(TARGET_KERNEL_SOURCE)",
 +    dep_root: ".",
@@ -22,18 +21,16 @@ index 237f7aa1..211ad0e2 100644
 +        "$(TARGET_KERNEL_SOURCE)/techpack/audio/include/**/*",
 +        "bionic/libc/kernel/tools/*.py",
      ],
-
+ 
      tool_files: [":clean_headers.sh"],
- }
 diff --git a/build/soong/generator/generator.go b/build/soong/generator/generator.go
 index c70ef5f0..fe4aadc8 100644
 --- a/build/soong/generator/generator.go
 +++ b/build/soong/generator/generator.go
-@@ -254,16 +254,12 @@ func (g *Module) GenerateAndroidBuildActions(ctx android.ModuleContext) {
- 		ctx.PropertyErrorf("cmd", "%s", err.Error())
+@@ -255,14 +255,10 @@ func (g *Module) GenerateAndroidBuildActions(ctx android.ModuleContext) {
  		return
  	}
-
+ 
 -	// Dummy output dep
 +	// The command generates the exported directory and writes a stamp.
 +	// Sbox copies only declared files, which would discard the generated tree.
@@ -45,7 +42,17 @@ index c70ef5f0..fe4aadc8 100644
 -	// Use a RuleBuilder to create a rule that runs the command inside an sbox sandbox.
 -	rule := android.NewRuleBuilder(pctx, ctx).Sbox(genDir, manifestPath)
 +	rule := android.NewRuleBuilder(pctx, ctx)
-
+ 
  	rule.Command().
  		Text(rawCommand).
- 		ImplicitOutput(dummyDep).
+diff --git a/tools/clean_headers.sh b/tools/clean_headers.sh
+index 3a12160c..6f77bb9c 100755
+--- a/tools/clean_headers.sh
++++ b/tools/clean_headers.sh
+@@ -7,3 +7,6 @@ export ANDROID_BUILD_TOP="$PWD"
+     "$1/usr/include/asm/signal.h" \
+     "$1/usr/include/asm-generic/signal.h" \
+     "$1/usr/include/linux/eventpoll.h"
++
++# Drop single-arch asm/ headers so 32-bit and 64-bit targets use bionic per-arch uapi headers.
++rm -rf "$1/usr/include/asm"
