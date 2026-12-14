@@ -55,16 +55,30 @@ checkout before Kbuild changes directories.
 git -C vendor/lineage apply ../../device/motorola/xpeng/pixelos-patches/lineage-relative-kernel-out.patch
 ```
 
-Apply the recovery include fix if `PublicVolume.cpp` lacks `<algorithm>`
-and `VolumeManager.h` lacks `<vector>`.
+Apply the recovery and vold include fixes if `PublicVolume.cpp` lacks
+`<algorithm>` or `VolumeManager.h` lacks `<vector>`.
 
 ```sh
 git -C bootable/recovery apply ../../device/motorola/xpeng/pixelos-patches/recovery-volume-headers.patch
+git -C system/vold apply ../../device/motorola/xpeng/pixelos-patches/system-vold-algorithm-header.patch
+```
+
+Apply the QCOM HAL Clang 22 / C++23 compatibility fixes for lahaina vendor
+components:
+
+```sh
+git -C vendor/qcom/opensource/vibrator apply ../../../../device/motorola/xpeng/pixelos-patches/qcom-vibrator-memory-header.patch
+git -C vendor/qcom/opensource/display apply ../../../../device/motorola/xpeng/pixelos-patches/qcom-display-config-mutex-header.patch
+git -C vendor/qcom/opensource/data-ipa-cfg-mgr-legacy-um apply ../../../../device/motorola/xpeng/pixelos-patches/qcom-ipacm-vector-header.patch
+git -C vendor/qcom/opensource/audio-hal/st-hal apply ../../../../../device/motorola/xpeng/pixelos-patches/qcom-st-hal-extern-dbg-trace.patch
+git -C hardware/qcom-caf/wlan apply ../../../device/motorola/xpeng/pixelos-patches/qcom-wlan-qcwcn-forward-decls.patch
 ```
 
 Apply the Lineage generator fix if it uses `RuleBuilder.Sbox` for the
 kernel header action. The header library needs the complete generated
-include tree, and the action tracks the kernel and Bionic scripts it runs.
+include tree (with arch-specific `usr/include/asm` and `linux/swab.h` pruned
+so 32-bit ARM uses Bionic's headers), and the action tracks the kernel and
+Bionic scripts it runs.
 
 ```sh
 git -C vendor/lineage apply ../../device/motorola/xpeng/pixelos-patches/lineage-kernel-header-generation.patch
@@ -74,7 +88,7 @@ Run the graph check from the PixelOS top:
 
 ```sh
 source build/envsetup.sh
-lunch custom_xpeng trunk_staging userdebug
+lunch custom_xpeng-trunk_staging-userdebug
 m nothing
 ```
 
@@ -88,10 +102,22 @@ For a host-side test of the kernel images, ODM image, and app targets, run:
 m bootimage dtboimage vendorbootimage vendor_dlkmimage odmimage XpengCamera XpengParts
 ```
 
+To build the full flashable PixelOS OTA package and partition images:
+
+```sh
+m pixelos
+```
+
 If this PixelOS revision crashes in Go's garbage collector while generating
-the Ninja graph, set `SOONG_INCREMENTAL_ANALYSIS=false` before rerunning
-the build. Soong completed graph generation with this setting on the port
-build host.
+the Ninja graph on a 16 GB RAM host, set `SOONG_INCREMENTAL_ANALYSIS=false`
+and optionally apply `soong-build-gogc.patch` to pass tuned Go GC limits
+through `bootstrap.ninja`:
+
+```sh
+git -C build/soong apply ../../device/motorola/xpeng/pixelos-patches/soong-build-gogc.patch
+export SOONG_INCREMENTAL_ANALYSIS=false
+export SOONG_BUILD_GOGC="25 GOMEMLIMIT=11GiB GOMAXPROCS=4"
+```
 
 ## Camera and Parts
 

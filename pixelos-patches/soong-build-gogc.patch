@@ -1,0 +1,14 @@
+diff --git a/ui/build/soong.go b/ui/build/soong.go
+index 4521b4abe..5c8de2d51 100644
+--- a/ui/build/soong.go
++++ b/ui/build/soong.go
+@@ -230,6 +230,9 @@ func (pb PrimaryBuilderFactory) primaryBuilderInvocation(config Config) bootstra
+ 		// https://github.com/golang/proposal/blob/master/design/24543-non-cooperative-preemption.md
+ 		invocationEnv["GODEBUG"] = "asyncpreemptoff=1"
+ 	}
++	if goGc := os.Getenv("SOONG_BUILD_GOGC"); goGc != "" {
++		invocationEnv["GOGC"] = goGc
++	}
+ 
+ 	var allArgs []string
+ 	allArgs = append(allArgs, pb.specificArgs...)

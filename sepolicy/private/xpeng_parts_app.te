@@ -1,0 +1,6 @@
+app_domain(xpeng_parts_app)
+
+allow xpeng_parts_app { app_api_service surfaceflinger_service cameraserver_service }:service_manager find;
+allow xpeng_parts_app proc_meminfo:file r_file_perms;
+# GPU-rendered UI (hwui / Compose)
+binder_call(xpeng_parts_app, gpuservice)
