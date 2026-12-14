@@ -1,0 +1,29 @@
+diff --git a/sound_trigger_hw.c b/sound_trigger_hw.c
+index 38b7655..f66f173 100644
+--- a/sound_trigger_hw.c
++++ b/sound_trigger_hw.c
+@@ -70,6 +70,8 @@
+ #include "st_common_defs.h"
+ #include "sound_trigger_platform.h"
+ #include "sound_trigger_hw.h"
++
++int dbg_trace_max_lab_reads;
+ #include "st_session.h"
+ #include "st_hw_common.h"
+ #include "st_hw_extn.h"
+diff --git a/sound_trigger_hw.h b/sound_trigger_hw.h
+index 366e246..8d3268c 100644
+--- a/sound_trigger_hw.h
++++ b/sound_trigger_hw.h
+@@ -309,11 +309,7 @@ do {\
+     }\
+ } while (0)
+ 
+-#ifdef LINUX_ENABLED
+ extern int dbg_trace_max_lab_reads;
+-#else
+-int dbg_trace_max_lab_reads;
+-#endif
+ 
+ #define ST_DBG_ATRACE_ASYNC_BEGIN_IF(cond, name, cookie)\
+ do {\

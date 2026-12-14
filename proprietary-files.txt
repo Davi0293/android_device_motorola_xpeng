@@ -438,7 +438,7 @@ vendor/lib/libOpenCL.so|0b3f7dbeff2c601d5b6b98af3fa11c490f6fb217
 vendor/lib/libVkLayer_q3dtools.so
 vendor/lib/libadreno_app_profiles.so|80f7d851424dd1ed8d71539bba229ee92c9bb352
 vendor/lib/libadreno_utils.so|0201454f48a1468ffa1462e71dc28c0fb69ae392|b314927be3fa8aabd607bf51a96dfc4f5977a45c
-vendor/lib/libc2d30_bltlib.so
+vendor/lib/libc2d30_bltlib.so;DISABLE_CHECKELF
 vendor/lib/libgpudataproducer.so
 vendor/lib/libgsl.so|b0ae1e34c3da9c71bc5746cd6d4afa3e9e41db25
 vendor/lib/libkcl.so

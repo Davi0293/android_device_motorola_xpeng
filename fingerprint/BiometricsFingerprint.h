@@ -14,6 +14,7 @@
 #include <hidl/MQDescriptor.h>
 #include <hidl/Status.h>
 #include <log/log.h>
+#include <mutex>
 
 namespace android {
 namespace hardware {

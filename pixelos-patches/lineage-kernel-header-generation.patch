@@ -46,7 +46,7 @@ index c70ef5f0..fe4aadc8 100644
  	rule.Command().
  		Text(rawCommand).
 diff --git a/tools/clean_headers.sh b/tools/clean_headers.sh
-index 3a12160c..6f77bb9c 100755
+index 3a12160c..6bad4769 100755
 --- a/tools/clean_headers.sh
 +++ b/tools/clean_headers.sh
 @@ -7,3 +7,6 @@ export ANDROID_BUILD_TOP="$PWD"
@@ -55,4 +55,4 @@ index 3a12160c..6f77bb9c 100755
      "$1/usr/include/linux/eventpoll.h"
 +
 +# Drop single-arch asm/ headers so 32-bit and 64-bit targets use bionic per-arch uapi headers.
-+rm -rf "$1/usr/include/asm"
++rm -rf "$1/usr/include/asm" "$1/usr/include/linux/swab.h"
