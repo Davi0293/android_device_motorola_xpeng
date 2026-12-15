@@ -26,6 +26,7 @@
 #
 
 on boot
+    start vendor.boot-qti
     start load_touch
 
 on property:sys.usb.config=fastboot
