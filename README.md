@@ -36,9 +36,14 @@ Kati checks the SHA-1 of each firmware image during Makefile evaluation.
 git -C vendor/motorola/xpeng lfs pull
 ```
 
-The PixelOS revision used here enables vendor variants of JPEG XL and the
-DNG SDK. If those libraries lack their vendor dependencies, apply the
-matching patches from the PixelOS top:
+The PixelOS revision used here needs a small set of source patches under
+`pixelos-patches/`. `vendorsetup.sh` runs `pixelos-patches/apply-patches.sh`
+automatically on `source build/envsetup.sh`: for every patch it checks whether
+the fix is already present in the source tree (fixed upstream or previously
+applied) and skips it if so. Set `XPENG_SKIP_PATCHES=1` to opt out, or run
+`device/motorola/xpeng/pixelos-patches/apply-patches.sh` manually.
+
+Individual patches (if applying by hand from the PixelOS top):
 
 ```sh
 git -C external/google-highway apply ../../device/motorola/xpeng/pixelos-patches/google-highway-vendor-variant.patch
