@@ -80,11 +80,13 @@ git -C vendor/qcom/opensource/audio-hal/st-hal apply ../../../../../device/motor
 git -C hardware/qcom-caf/wlan apply ../../../device/motorola/xpeng/pixelos-patches/qcom-wlan-qcwcn-forward-decls.patch
 ```
 
-Apply the `libion` DMA-BUF heap fallback patch so legacy vendor libraries
-allocate via `/dev/dma_heap/qcom,*` on Linux 6.6:
+Apply the `libion` DMA-BUF heap fallback patch and the Codec2 DMA-BUF usage
+fallback patch so legacy vendor libraries and Lahaina Codec2 allocate via
+`/dev/dma_heap/qcom,*` on Linux 6.6:
 
 ```sh
 git -C system/memory/libion apply ../../../device/motorola/xpeng/pixelos-patches/libion-dmabufheap-fallback.patch
+git -C frameworks/av apply ../../device/motorola/xpeng/pixelos-patches/codec2-dmabuf-usage-fallback.patch
 ```
 
 Apply the Lineage generator fix if it uses `RuleBuilder.Sbox` for the

@@ -109,10 +109,35 @@ def camera_cl_nv12_512(b: bytearray, name: str) -> None:
         b[o:o + 12] = NEW
 
 
+# ---- qc2-v4l2-ts-underflow: clamp unsigned timestamp delta in Tundra 64-bit libqcodec2_v4l2codec.so
+# Tundra's arm64 libqcodec2_v4l2codec.so (AU_LINUX_ANDROID_LA.UM.9.14.R1.11.00.00.651.250.01) was built with
+# -fsanitize=unsigned-integer-overflow. In QC2V4l2PollThread::prepareOutputsForDispatch(), two unsigned
+# subtractions (timestamp - mLastTimestamp) abort media.hwcodec whenever an output buffer arrives with
+# timestamp < mLastTimestamp (e.g., empty EOS buffers with ts=0, seeks, or B-frames).
+# Replace both `b.lo __ubsan_handle_sub_overflow_minimal_abort` instructions with `csel xN, xzr, xN, lo`
+# so negative deltas clamp to 0 (the existing `cbz` fallback then uses default 30fps / skips drop check).
+QC2_V4L2_SHA256 = 'e1cde1f7b5920357970117d9451aee0f5c406ca95bcf9173d15aeda2accc5937'
+QC2_V4L2_SITES = [
+    ('ts_delta_fps', 0x14a698, struct.pack('<I', 0x54008ce3), struct.pack('<I', 0x9a8833e8)),   # csel x8, xzr, x8, lo
+    ('ts_delta_drop', 0x14a76c, struct.pack('<I', 0x54008643), struct.pack('<I', 0x9a8933e9)),  # csel x9, xzr, x9, lo
+]
+
+
+def qc2_v4l2_ts_underflow(b: bytearray) -> None:
+    h = sha256(b).hexdigest()
+    if h != QC2_V4L2_SHA256:
+        raise ValueError(f'qc2-v4l2-ts-underflow: input sha256 {h} is not the Tundra arm64 libqcodec2_v4l2codec.so')
+    for name, off, old, new in QC2_V4L2_SITES:
+        if bytes(b[off:off + len(old)]) != old:
+            raise ValueError(f'qc2-v4l2-ts-underflow: {name} at {off:#x}: original bytes differ')
+        b[off:off + len(new)] = new
+
+
 FIXES = {
     'gles762-fsr': lambda b, f: gles762_fsr(b),
     'adreno-utils-align128': lambda b, f: adreno_utils_align128(b),
     'camera-cl-nv12-512': lambda b, f: camera_cl_nv12_512(b, f.split('/')[-1]),
+    'qc2-v4l2-ts-underflow': lambda b, f: qc2_v4l2_ts_underflow(b),
 }
 
 

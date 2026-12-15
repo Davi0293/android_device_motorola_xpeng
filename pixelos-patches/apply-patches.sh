@@ -99,6 +99,10 @@ is_already_fixed() {
             [ -f "$repo/ion_legacy.c" ] &&
                 grep -q 'ION_VERSION_DMABUF_HEAP' "$repo/ion_legacy.c"
             ;;
+        codec2-dmabuf-usage-fallback.patch)
+            [ -f "$repo/media/codec2/vndk/C2Store.cpp" ] &&
+                grep -q 'usageInfo->m.heapName\[0\]' "$repo/media/codec2/vndk/C2Store.cpp"
+            ;;
         *)
             return 1
             ;;
@@ -159,6 +163,7 @@ apply_one "vendor/qcom/opensource/audio-hal/st-hal"    "qcom-st-hal-extern-dbg-t
 apply_one "hardware/qcom-caf/wlan"                     "qcom-wlan-qcwcn-forward-decls.patch"
 apply_one "build/soong"                                "soong-build-gogc.patch"
 apply_one "system/memory/libion"                       "libion-dmabufheap-fallback.patch"
+apply_one "frameworks/av"                              "codec2-dmabuf-usage-fallback.patch"
 
 if [ "$applied" -gt 0 ] || [ "$warned" -gt 0 ]; then
     log "done: applied=$applied skipped=$skipped warnings=$warned"
