@@ -33,5 +33,4 @@
 # Motorola product module block list
 #
 
-# xpeng 6.6: nothing is blocked (6.6/port-notes/vendor_dlkm/modules.blocklist); placeholder entry
 blocklist xpeng_none

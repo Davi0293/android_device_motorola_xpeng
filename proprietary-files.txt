@@ -9,7 +9,6 @@ vendor/bin/loadalgo
 vendor/etc/init/vendor.qti.adsprpc-guestos-service.rc
 vendor/etc/init/vendor.qti.hardware.dsp@1.0-service.rc
 vendor/etc/seccomp_policy/vendor.qti.hardware.dsp.policy
-vendor/lib/vendor.qti.hardware.dsp@1.0.so
 vendor/lib64/libadsp_default_listener.so|54ac66318e62684b9f61f849f6a50f195a0e7617
 vendor/lib64/libloadalgo_stub.so
 vendor/lib64/vendor.qti.hardware.dsp@1.0.so
@@ -54,18 +53,10 @@ vendor/lib/rfsa/adsp/libvpt_action_recognition.so
 vendor/lib/rfsa/adsp/libworker_pool.so
 
 # ANT+
-system_ext/lib/com.qualcomm.qti.ant@1.0.so
 system_ext/lib64/com.qualcomm.qti.ant@1.0.so
 vendor/lib64/hw/com.dsi.ant@1.0-impl.so
 
 # Audio libraries
-vendor/lib/libacdb-fts.so
-vendor/lib/libacdbrtac.so
-vendor/lib/libadiertac.so
-vendor/lib/libadm.so
-vendor/lib/libadsprpc.so
-vendor/lib/libaudcal.so
-vendor/lib/libqtigef.so
 vendor/lib64/libacdb-fts.so
 vendor/lib64/libacdbrtac.so
 vendor/lib64/libadiertac.so
@@ -74,13 +65,6 @@ vendor/lib64/libaudcal.so
 vendor/lib64/libqtigef.so
 
 # Audio - soundfx
-vendor/lib/soundfx/libasphere.so
-vendor/lib/soundfx/libmmieffectswrapper.so
-vendor/lib/soundfx/libqcbassboost.so
-vendor/lib/soundfx/libqcreverb.so
-vendor/lib/soundfx/libqcvirt.so
-vendor/lib/soundfx/libshoebox.so
-vendor/lib/soundfx/libspeakerbundle.so
 vendor/lib64/soundfx/libasphere.so
 vendor/lib64/soundfx/libqcbassboost.so
 vendor/lib64/soundfx/libqcreverb.so
@@ -93,24 +77,11 @@ vendor/bin/hw/android.hardware.authsecret@1.0-service-qti
 # Bluetooth
 vendor/bin/hw/android.hardware.bluetooth@1.0-service-qti
 vendor/etc/init/android.hardware.bluetooth@1.0-service-qti.rc
-vendor/lib/hw/android.hardware.bluetooth@1.0-impl-qti.so
-vendor/lib/libbtnv.so
-vendor/lib/libsoc_helper.so
 vendor/lib64/hw/android.hardware.bluetooth@1.0-impl-qti.so
 vendor/lib64/libbtnv.so
 vendor/lib64/libsoc_helper.so
 
 # Bluetooth (A2DP)
-vendor/lib/hw/vendor.qti.hardware.bluetooth_audio@2.0-impl.so
-vendor/lib/hw/vendor.qti.hardware.bluetooth_audio@2.1-impl.so
-vendor/lib/hw/vendor.qti.hardware.bluetooth_sar@1.1-impl.so
-vendor/lib/hw/vendor.qti.hardware.btconfigstore@1.0-impl.so
-vendor/lib/hw/vendor.qti.hardware.btconfigstore@2.0-impl.so
-vendor/lib/btaudio_offload_if.so
-vendor/lib/libbluetooth_audio_session_qti.so
-vendor/lib/libbluetooth_audio_session_qti_2_1.so
-vendor/lib/vendor.qti.hardware.bluetooth_sar@1.0.so
-vendor/lib/vendor.qti.hardware.bluetooth_sar@1.1.so
 vendor/lib64/hw/vendor.qti.hardware.bluetooth_audio@2.0-impl.so
 vendor/lib64/hw/vendor.qti.hardware.bluetooth_audio@2.1-impl.so
 vendor/lib64/hw/vendor.qti.hardware.bluetooth_sar@1.1-impl.so
@@ -132,9 +103,6 @@ vendor/lib64/vendor.qti.hardware.cacert@1.0.so
 # CDSP
 vendor/bin/cdsprpcd
 vendor/etc/init/vendor.qti.cdsprpc-service.rc
-vendor/lib/libcdsp_default_listener.so
-vendor/lib/libcdsprpc.so
-vendor/lib/libmdsprpc.so
 vendor/lib64/libcdsp_default_listener.so|b0076ab816d3c68feef245d77258d1940fe03f8e
 vendor/lib64/libcdsprpc.so|9ac5fe873923614bdbfdda75adde6920316e8a87
 vendor/lib64/libmdsprpc.so
@@ -181,7 +149,6 @@ vendor/etc/cne/mwqem.conf
 vendor/etc/cne/profileMwqem.xml
 vendor/etc/default-permissions/com.qualcomm.qti.cne.xml
 vendor/etc/init/cnd.rc
-vendor/lib/libxml.so
 vendor/lib64/libcne.so
 vendor/lib64/libcneapiclient.so
 vendor/lib64/libcneoplookup.so
@@ -209,14 +176,11 @@ vendor/lib64/vendor.qti.latency@2.1.so
 # Configstore
 vendor/bin/hw/vendor.qti.hardware.capabilityconfigstore@1.0-service
 vendor/etc/init/vendor.qti.hardware.capabilityconfigstore@1.0-service.rc
-vendor/lib/hw/vendor.qti.hardware.capabilityconfigstore@1.0-impl.so
 vendor/lib64/hw/vendor.qti.hardware.capabilityconfigstore@1.0-impl.so
 
 # CVP
 vendor/etc/cvp/v2.0/facedetection/model1.dat
 vendor/etc/cvp/v2.1/facedetection/model2.dat
-vendor/lib/libcvp2_1.so
-vendor/lib/libcvp_common.so
 vendor/lib64/libcvp2_1.so
 vendor/lib64/libcvp_common.so
 vendor/lib64/libcvp_util.so
@@ -270,12 +234,10 @@ vendor/firmware/evass.mbn
 vendor/firmware/evass.mdt
 
 # Diag
-system_ext/lib/vendor.qti.diaghal@1.0.so
 system_ext/lib64/vendor.qti.diaghal@1.0.so
 vendor/bin/diag-router
 vendor/etc/init/vendor.qti.diag.rc
 vendor/etc/vintf/manifest/vendor.qti.diag.hal.service.xml
-vendor/lib/vendor.qti.diaghal@1.0.so;MODULE_SUFFIX=_vendor
 vendor/lib64/vendor.qti.diaghal@1.0.so;MODULE_SUFFIX=_vendor
 
 # Display - HDR
@@ -418,34 +380,12 @@ vendor/etc/sap.conf
 vendor/etc/xtwifi.conf
 
 # Adreno app profiles dependencies from the GPU donor vendor image.
-vendor/lib/libqspm-mem-utils-vendor.so|adc41bf4d009be6d4374f9d217b538ce51344efd
 vendor/lib64/libqspm-mem-utils-vendor.so|754a90d97d0985b4eb950290e62070744a5d6ef4
-vendor/lib/vendor.qti.qspmhal-V1-ndk.so|b0d647d0adb399999b55db3232a951c2791cfc74
 vendor/lib64/vendor.qti.qspmhal-V1-ndk.so|f7e3d0ff8cf0a36eadcd4ec315a495592f154b81
 
 # Graphics - Adreno: the Adreno 762.43 userspace (V@0762.43, A6XX QPR2 package) in place of the stock 530.54, pinned;
 # libGLESv2_adreno (glGetFragmentShadingRatesEXT) and libadreno_utils (pixel alignment 128) fixed up by
 # blob-patches/xpeng_blob_patches.py. Its libdmabufheap.so is not used (AOSP's vendor libdmabufheap is built).
-vendor/lib/egl/eglSubDriverAndroid.so|94e99c9f139a9f12c49c0188aad73dc90665f2a0
-vendor/lib/egl/libEGL_adreno.so;SYMLINK=vendor/lib/libEGL_adreno.so|27986acfbd131fb33d4e96fcc391b031d85ee904
-vendor/lib/egl/libGLESv1_CM_adreno.so|e3eb22a73e3f9da8208158faa952177fad91e5ad
-vendor/lib/egl/libGLESv2_adreno.so;SYMLINK=vendor/lib/libGLESv2_adreno.so|b3e741ddcd12aaaf1f1e1cec8d1039609f3da084
-vendor/lib/egl/libq3dtools_adreno.so;SYMLINK=vendor/lib/libq3dtools_adreno.so|13b1be3a1dc2326ce063c69437be3640ffc1bf19
-vendor/lib/egl/libq3dtools_esx.so|41a39d227dfd20adbd8e111059fa8d937a5a7afa
-vendor/lib/libC2D2.so
-vendor/lib/libCB.so|d14f3ac821a5580db2e332ab1c199790aad65ed6
-vendor/lib/libOpenCL.so|0b3f7dbeff2c601d5b6b98af3fa11c490f6fb217
-vendor/lib/libVkLayer_q3dtools.so
-vendor/lib/libadreno_app_profiles.so|80f7d851424dd1ed8d71539bba229ee92c9bb352
-vendor/lib/libadreno_utils.so|0201454f48a1468ffa1462e71dc28c0fb69ae392|b314927be3fa8aabd607bf51a96dfc4f5977a45c
-vendor/lib/libc2d30_bltlib.so;DISABLE_CHECKELF
-vendor/lib/libgpudataproducer.so
-vendor/lib/libgsl.so|b0ae1e34c3da9c71bc5746cd6d4afa3e9e41db25
-vendor/lib/libkcl.so
-vendor/lib/libkernelmanager.so|453b55d9959e3378100c8eacef4f61dca0f475a5
-vendor/lib/libllvm-glnext.so|aa2720cc3981bdab53919ec2b0030c805b9859e0
-vendor/lib/libllvm-qcom.so|2f690785d16e0b14b12176b1bb353ca56ba6d622
-vendor/lib/vendor.qti.qspmhal@1.0.so
 vendor/lib64/egl/eglSubDriverAndroid.so|2ff7cc08c065ed6bb5aaa27eb74a23d8d06b45d0
 vendor/lib64/egl/libEGL_adreno.so;SYMLINK=vendor/lib64/libEGL_adreno.so|68a9406a85c96aaa230e10134541d838958a9a5c
 vendor/lib64/egl/libGLESv1_CM_adreno.so|da3fa15c91b0125493aee04f2e01e317e4d497ae
@@ -465,9 +405,6 @@ vendor/lib64/libkcl.so
 vendor/lib64/libkernelmanager.so|a42ad1eee1a02f201a86e93fb40292965cf79e0d
 vendor/lib64/libllvm-glnext.so|00c22ec22c2671b0a9e91b7b5e94de201a647b13
 vendor/lib64/libllvm-qcom.so|8bbb781a3b2d2dd85defbdda97346586572aaf8b
-vendor/lib/egl/libVkLayer_ADRENO_qprofiler.so|96e4ae1b4ed6b31b5535ddc0b48d680249b95ef2
-vendor/lib/libOpenCL_adreno.so|805c0e4f242f414e159b52a60af11b61e8a1728d
-vendor/lib/libllvm-qgl.so|8e26d67f29cafdbb6d3f7f1a86f64c0fdf74c3b8
 vendor/lib64/egl/libVkLayer_ADRENO_qprofiler.so|8cdf4a5c76d0cf908040594758478fc162ea5b8d
 vendor/lib64/libOpenCL_adreno.so|ea08d0843179482ed3a83ee464df5b2929ee0f76
 vendor/lib64/libllvm-qgl.so|44fc4af398dc54b1116af1e59cd931167bb2356f
@@ -487,7 +424,6 @@ vendor/gpu/kbc/unified_kbcs_64.bin
 vendor/gpu/kbc/unified_ksqs.bin
 
 # Graphics - Vulkan
-vendor/lib/hw/vulkan.adreno.so|fd27724ced29350c11912022133236a284a10b85
 vendor/lib64/hw/vulkan.adreno.so|3213ff51f4976b155d106012b461da307620769e
 
 # IRQ balance
@@ -509,16 +445,6 @@ vendor/lib64/libkeymasterutils.so
 vendor/lib64/libqtikeymaster4.so
 
 # Listen
-vendor/lib/libcapiv2svacnn.so
-vendor/lib/libcapiv2svarnn.so
-vendor/lib/libcapiv2vop.so
-vendor/lib/libgcs-calwrapper.so
-vendor/lib/libgcs-ipc.so
-vendor/lib/libgcs-osal.so
-vendor/lib/libgcs.so
-vendor/lib/liblistensoundmodel2.so
-vendor/lib/libmulawdec.so
-vendor/lib/libsmwrapper.so
 vendor/lib64/libcapiv2svacnn.so
 vendor/lib64/libcapiv2svarnn.so
 vendor/lib64/libcapiv2vop.so
@@ -530,28 +456,13 @@ vendor/lib64/liblistensoundmodel2.so
 vendor/lib64/libmulawdec.so
 
 # Media
-system_ext/lib/libmmosal.so
-system_ext/lib/libmmparser_lite.so
 system_ext/lib64/libmmosal.so
 system_ext/lib64/libmmparser_lite.so
-vendor/bin/hw/vendor.qti.media.c2@1.0-service
 vendor/bin/init.qti.media.sh
 vendor/etc/init/init.qti.media.rc
-vendor/etc/init/vendor.qti.media.c2@1.0-service.rc
 vendor/etc/media/video_system_specs.json
 vendor/etc/media_lahaina/video_system_specs.json
-vendor/etc/seccomp_policy/codec2.vendor.base-arm.policy
-vendor/etc/seccomp_policy/codec2.vendor.ext-arm.policy
 vendor/etc/video_system_specs.json
-vendor/lib/libmmosal.so;MODULE_SUFFIX=_vendor
-vendor/lib/libqc2vppfilter.so
-vendor/lib/libqcodec2_base.so
-vendor/lib/libqcodec2_basecodec.so
-vendor/lib/libqcodec2_core.so
-vendor/lib/libqcodec2_hooks.so
-vendor/lib/libqcodec2_platform.so
-vendor/lib/libqcodec2_utils.so
-vendor/lib/libqcodec2_v4l2codec.so
 vendor/lib64/libmmosal.so;MODULE_SUFFIX=_vendor
 
 # Mink-Lowi Interface daemon
@@ -566,8 +477,6 @@ vendor/lib64/libQnnHtpV68Stub.so
 vendor/bin/motobox;SYMLINK=vendor/bin/expat
 
 # PASR manager
-vendor/lib/vendor.qti.memory.pasrmanager@1.0.so
-vendor/lib/vendor.qti.memory.pasrmanager@1.1.so
 vendor/lib64/vendor.qti.memory.pasrmanager@1.0.so
 vendor/lib64/vendor.qti.memory.pasrmanager@1.1.so
 
@@ -607,23 +516,6 @@ vendor/bin/qrtr-ns
 vendor/etc/init/qmipriod.rc
 vendor/etc/seccomp_policy/qti-systemd.policy
 vendor/etc/sec_config
-vendor/lib/libdiag.so
-vendor/lib/libdsi_netctrl.so
-vendor/lib/libdsutils.so
-vendor/lib/libidl.so
-vendor/lib/libqcci_legacy.so
-vendor/lib/libqcmaputils.so
-vendor/lib/libqdi.so
-vendor/lib/libqdp.so
-vendor/lib/libqmi.so
-vendor/lib/libqmi_cci.so
-vendor/lib/libqmi_client_helper.so
-vendor/lib/libqmi_client_qmux.so
-vendor/lib/libqmi_common_so.so
-vendor/lib/libqmi_csi.so
-vendor/lib/libqmi_encdec.so
-vendor/lib/libqmi_legacy.so
-vendor/lib/libqmiservices.so
 vendor/lib64/libdiag.so
 vendor/lib64/libdsi_netctrl.so
 vendor/lib64/libdsutils.so
@@ -743,9 +635,6 @@ vendor/etc/qcril_database/qcrilNr.db
 vendor/etc/seccomp_policy/qcrilnr@2.0.policy
 vendor/etc/ssg/ta_config.json
 vendor/etc/ssg/tz_whitelist.json
-vendor/lib/libconfigdb.so
-vendor/lib/libmdmdetect.so
-vendor/lib/libnetmgr.so
 vendor/lib64/deviceInfoServiceModuleNr.so
 vendor/lib64/libconfigdb.so
 vendor/lib64/liblog_vendor.so
@@ -928,16 +817,6 @@ vendor/lib64/libssc_default_listener.so
 vendor/lib64/vendor.qti.hardware.sensorscalibrate@1.0.so
 
 # Snapdragon Computer Vision Engine
-vendor/lib/libfastcvdsp_stub.so
-vendor/lib/libfastcvopt.so
-vendor/lib/libscveCommon.so
-vendor/lib/libscveCommon_stub.so
-vendor/lib/libscveObjectSegmentation.so
-vendor/lib/libscveObjectSegmentation_stub.so
-vendor/lib/libscveObjectTracker.so
-vendor/lib/libscveObjectTracker_stub.so
-vendor/lib/vendor.qti.hardware.scve.objecttracker@1.0.so
-vendor/lib/vendor.qti.hardware.scve.panorama@1.0.so
 vendor/lib64/libfastcvdsp_stub.so
 vendor/lib64/libfastcvopt.so
 vendor/lib64/libscveCommon.so
@@ -961,7 +840,6 @@ vendor/lib64/vendor.qti.hardware.soter@1.0.so
 # no CPU clusters on 6.6. init_thermal-engine.rc starts it with the active thermal profile (xpeng).
 vendor/bin/thermal-engine|da50b5ee6c6e51ee0878cd22cd8e20ea8cfe0400
 vendor/etc/init/init_thermal-engine.rc
-vendor/lib/libthermalclient.so
 vendor/lib64/libthermalclient.so|908a4560598fd8770b2860e3ba4c848de0db9d8c
 vendor/lib64/liblmthermallistner.so|31df6fd45743e5ca33c775a9f35bb790efa4f292
 
@@ -1001,16 +879,6 @@ vendor/bin/vppservice
 vendor/etc/configstore/vpp.configstore.xml
 vendor/etc/init/qconfig.rc
 vendor/etc/init/vppservice.rc
-vendor/lib/libqconfigclient.so
-vendor/lib/libvppclient.so
-vendor/lib/libvpphcp.so
-vendor/lib/libvpphvx.so
-vendor/lib/libvpplibrary.so
-vendor/lib/vendor.qti.hardware.qconfig@1.0.so
-vendor/lib/vendor.qti.hardware.vpp@1.1.so
-vendor/lib/vendor.qti.hardware.vpp@1.2.so
-vendor/lib/vendor.qti.hardware.vpp@1.3.so
-vendor/lib/vendor.qti.hardware.vpp@2.0.so
 vendor/lib64/libqconfigclient.so
 vendor/lib64/libvppclient.so
 vendor/lib64/libvpphcp.so
@@ -1108,11 +976,9 @@ vendor/firmware/aw882xx_pid_2113_acf.bin
 vendor/firmware/aw882xx_spk_reg.bin
 
 # Audio libraries
-vendor/lib/libacdbloader.so
 vendor/lib64/libacdbloader.so
 
 # Camera
-vendor/lib/libcamxexternalformatutils.so
 vendor/lib64/camera/fdconfigpreview.bin
 vendor/lib64/camera/fdconfigpreviewlite.bin
 vendor/lib64/camera/fdconfigvideo.bin
@@ -1463,3 +1329,15 @@ vendor/firmware/a660_sqe.fw|595a2808c21e048a8d210158565bcfb169f134c9
 # the Novatek NT36675 driver asks for tm_novatek_ts_{fw,mp}.bin at probe
 vendor/firmware/novatek_ts-NT36675-21101302-6044-xpeng.bin:vendor/firmware/tm_novatek_ts_fw.bin
 vendor/firmware/mp_novatek_ts-NT36675-21101302-6044-xpeng.bin:vendor/firmware/tm_novatek_ts_mp.bin
+
+# Media C2 (64-bit Lahaina donor from motorola/tundra)
+vendor/bin/hw/vendor.qti.media.c2@1.0-service
+vendor/etc/init/vendor.qti.media.c2@1.0-service.rc
+vendor/lib64/libqc2vppfilter.so
+vendor/lib64/libqcodec2_base.so
+vendor/lib64/libqcodec2_basecodec.so
+vendor/lib64/libqcodec2_core.so
+vendor/lib64/libqcodec2_hooks.so
+vendor/lib64/libqcodec2_platform.so
+vendor/lib64/libqcodec2_utils.so
+vendor/lib64/libqcodec2_v4l2codec.so

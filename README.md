@@ -1,11 +1,12 @@
 # Moto G200 5G and Edge S30 (xpeng)
 
-The `seventeen` device tree targets PixelOS 17 (`custom_xpeng`). It builds the
-6.6 lahaina kernel, device trees, and external modules from source. The kernel
-and first-stage modules go into the header-v3 boot and vendor_boot images.
-The remaining modules go into the logical `vendor_dlkm` partition. The
-logical `odm` partition carries the board configuration. The partition
-layout is defined in `BoardConfig.mk` and `rootdir/etc/fstab.qcom`.
+The `seventeen` device tree targets PixelOS 17 (`custom_xpeng`, strict 64-bit
+only). It builds the Linux 6.6 lahaina kernel, device trees, and external
+modules from source. The kernel and first-stage modules go into the header-v3
+boot and vendor_boot images. The remaining modules go into the logical
+`vendor_dlkm` partition, and `odm` carries board configuration. Legacy ION
+allocators use `libion`'s DMA-BUF heap fallback (`pixelos-patches/libion-dmabufheap-fallback.patch`)
+against `/dev/dma_heap/qcom,*` instead of an out-of-tree kernel module.
 
 ## Source layout
 
@@ -77,6 +78,13 @@ git -C vendor/qcom/opensource/display apply ../../../../device/motorola/xpeng/pi
 git -C vendor/qcom/opensource/data-ipa-cfg-mgr-legacy-um apply ../../../../device/motorola/xpeng/pixelos-patches/qcom-ipacm-vector-header.patch
 git -C vendor/qcom/opensource/audio-hal/st-hal apply ../../../../../device/motorola/xpeng/pixelos-patches/qcom-st-hal-extern-dbg-trace.patch
 git -C hardware/qcom-caf/wlan apply ../../../device/motorola/xpeng/pixelos-patches/qcom-wlan-qcwcn-forward-decls.patch
+```
+
+Apply the `libion` DMA-BUF heap fallback patch so legacy vendor libraries
+allocate via `/dev/dma_heap/qcom,*` on Linux 6.6:
+
+```sh
+git -C system/memory/libion apply ../../../device/motorola/xpeng/pixelos-patches/libion-dmabufheap-fallback.patch
 ```
 
 Apply the Lineage generator fix if it uses `RuleBuilder.Sbox` for the
@@ -159,7 +167,7 @@ python3 device/motorola/xpeng/apps/parts/stage-npu.py \
 
 To prepare the inputs locally, use the standalone Parts repository's
 `nn/build-nn.sh`. It uses ONNX Runtime Android QNN 1.29.0, QNN 2.42.0,
-the port's FastRPC userspace build, and the two V68 model contexts. The
+the FastRPC userspace library, and the two V68 model contexts. The
 ROM build compiles the Parts JNI wrapper from source.
 
 ```sh

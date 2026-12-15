@@ -122,6 +122,8 @@ msm_geni_serial.ko
 btpower.ko
 stm_nfc_i2c.ko
 fsa4480-i2c.ko
+xhci-sideband.ko
+snd-usb-audio-qmi.ko
 msm_ext_display.ko
 q6_pdr_dlkm.ko
 q6_notifier_dlkm.ko

@@ -1,15 +1,6 @@
 #!/vendor/bin/sh
-# xpeng 5.10: the LOS fingerprint start-up (this file's 5.4 version, service
-# vendor.hal-fps-sh in init.mmi.rc) with the drivers from vendor_dlkm. xpeng ships with an
-# Egis, FPC or Goodix sensor: one driver at a time is loaded and its HAL started, and
-# the first whose HAL reports vendor.hw.fingerprint.status=ok stays. Differences
-# from the LOS script:
-#  - drivers from /vendor_dlkm/lib/modules
-#  - a driver that does not load or bind is skipped instead of starting its HAL
-#    against no device
-#  - the sensor that last worked is tried first (LOS only did that while the
-#    current one was known)
-#  - with no working sensor, every HAL is stopped and every driver unloaded
+# Probe Egis, FPC, or Goodix fingerprint modules from /vendor_dlkm/lib/modules
+# and start the matching HAL service.
 
 script_name=init.oem.fingerprint2
 function log {
@@ -37,12 +28,7 @@ FPS_OK=ok
 # status polls of 0.1 s: the Goodix HAL needs over 2 s (the LOS script waited 2 s)
 MAX_TIMES=50
 
-# 6.6 (6.6/partitions/odm/etc/init/init.xpeng.fingerprint.rc): hiding the fingerprint feature
-# when no sensor works. persist.vendor.hardware.fingerprint lives on /data (gone after a factory
-# reset) and the detection below ends after zygote-start, so init gets the last result from the
-# persist partition instead: "init.oem.fingerprint2.sh last" (run before zygote) only sets
-# vendor.fingerprint.last to it. A detection that finds nothing while the feature is still
-# shown sets vendor.fingerprint.hide=1 (hidden from the next framework start on).
+# Expose last detected fingerprint vendor to init before zygote starts
 prop_fps_last=vendor.fingerprint.last
 prop_fps_hide=vendor.fingerprint.hide
 if [ "$1" = last ]; then

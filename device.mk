@@ -79,6 +79,8 @@ PRODUCT_PACKAGES += \
     otapreopt_script
 
 # Audio
+$(call soong_config_set_bool,android_hardware_audio,run_64bit,true)
+
 PRODUCT_PACKAGES += \
     android.hardware.audio@6.0-impl \
     android.hardware.audio.effect@6.0-impl \
@@ -224,7 +226,9 @@ $(call soong_config_set_bool,livedisplay_sysfs,enable_se,true)
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/media/lahaina/media_codecs_lahaina_vendor.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_lahaina.xml \
     $(LOCAL_PATH)/configs/media/lahaina/media_codecs_performance_lahaina_vendor.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_performance_lahaina.xml \
-    $(LOCAL_PATH)/configs/media/lahaina/media_profiles_lahaina_vendor.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_profiles_lahaina.xml
+    $(LOCAL_PATH)/configs/media/lahaina/media_profiles_lahaina_vendor.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_profiles_lahaina.xml \
+    $(LOCAL_PATH)/configs/seccomp/codec2.vendor.base-arm64.policy:$(TARGET_COPY_OUT_VENDOR)/etc/seccomp_policy/codec2.vendor.base-arm64.policy \
+    $(LOCAL_PATH)/configs/seccomp/codec2.vendor.ext-arm64.policy:$(TARGET_COPY_OUT_VENDOR)/etc/seccomp_policy/codec2.vendor.ext-arm64.policy
 
 PRODUCT_COPY_FILES +=
 
@@ -487,18 +491,14 @@ $(call soong_config_set_bool,moto_sensors,udfps,false)
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng.conf
 
-# Thermal profiles (Settings > Battery > Thermal profile, org.xpeng.parts): init_thermal-engine.rc starts the engine
-# with thermal-engine-xpeng-${vendor.xpeng.thermal_active}.conf, generated from the policy above by the port's
-# tools/k66/thermal/mkprofiles.py (6.6/port-notes/power/THERMAL-PROFILES-6.6.md)
+# Thermal profiles (XpengParts)
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng-balanced.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng-balanced.conf \
     $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng-cool.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng-cool.conf \
     $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng-gaming.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng-gaming.conf \
     $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng-performance.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng-performance.conf
 
-# Task profiles: ro.product.first_api_level=30 makes libprocessgroup load task_profiles_30.json, which maps the
-# performance profiles to schedtune (absent on 6.6); this file, loaded after it, restores Android 17's cpu-controller
-# definitions (top-app threads in /dev/cpuctl/top-app, so WALT and uclamp see them)
+# Task profiles: restore cpu-controller definitions for Linux 6.6 (WALT/uclamp)
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json
 

@@ -1,0 +1,63 @@
+# Allow vendor HALs and Qualcomm daemons to allocate from /dev/dma_heap/qcom,*
+# through libion's DMA-BUF heap fallback.
+allow {
+    hal_audio_server
+    hal_camera_server
+    hal_codec2_server
+    hal_drm_server
+    hal_fingerprint_server
+    hal_gatekeeper_server
+    hal_graphics_allocator_server
+    hal_graphics_composer_server
+    hal_keymaster_server
+    hal_keymint_server
+    hal_neuralnetworks_server
+    hal_sensors_server
+    -coredomain
+} { dmabuf_heap_device dmabuf_system_heap_device }:chr_file r_file_perms;
+
+allow {
+    hal_hwcrypto_default
+    hal_ifaa_server
+    hal_sensors_default
+    hal_tv_tuner_default
+    mediacodec
+    tee
+    vendor_adsprpcd
+    vendor_audioadsprpcd
+    vendor_cdsprpcd
+    vendor_chre
+    vendor_cvp
+    vendor_dspservice
+    vendor_esepmdaemon
+    vendor_feature_enabler_client
+    vendor_hal_authsecret_qti
+    vendor_hal_esepowermanager_qti
+    vendor_hal_identity_qti
+    vendor_hal_imsrtp
+    vendor_hal_neuralnetworks_default
+    vendor_hal_qseecom_default
+    vendor_hal_qteeconnector
+    vendor_hal_secureprocessor_qti
+    vendor_hal_soter_qti
+    vendor_hal_spu_qti
+    vendor_hal_trustedui_qti
+    vendor_hbtp
+    vendor_ims
+    vendor_ims_service
+    vendor_lowirpcd_service
+    vendor_qti_init_shell
+    vendor_qvrd
+    vendor_qvrd_vndr
+    vendor_scve
+    vendor_sec_nvm
+    vendor_sensors
+    vendor_spdaemon
+    vendor_sxrd_vndr
+    vendor_sxrhalservice_qti
+    vendor_thermal-engine
+    vendor_tlocd
+    vendor_vppservice
+    vendor_wfdvndservice
+    vendor_wifidisplayhalservice_qti
+} { dmabuf_heap_device dmabuf_system_heap_device }:chr_file r_file_perms;

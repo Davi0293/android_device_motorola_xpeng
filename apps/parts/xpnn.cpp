@@ -4,7 +4,7 @@
 // for the Hexagon V68 HTP: Depth-Anything-V2 w8a16, NAFNet-SIDD w8a16) and runs it on the cDSP, in an unsigned
 // protection domain. ONNX
 // Runtime, the QNN runtime and our FastRPC library sit next to this library in /system_ext/priv-app/XpengParts/lib/
-// arm64 (ROM side: the camera app ships none of them; 6.6/port-notes/npu/NPU-6.6.md in the workspace).
+// arm64 ROM-side NPU helper.
 //
 // run: an RGBA8888 image of any size, resampled to the model input (separable tent filter: bilinear when enlarging,
 // antialiased when shrinking; the aspect ratio is not kept), scaled to 0..1 and quantised with the model's input

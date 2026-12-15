@@ -95,6 +95,10 @@ is_already_fixed() {
             [ -f "$repo/ui/build/soong.go" ] &&
                 grep -q 'SOONG_BUILD_GOGC' "$repo/ui/build/soong.go"
             ;;
+        libion-dmabufheap-fallback.patch)
+            [ -f "$repo/ion_legacy.c" ] &&
+                grep -q 'ION_VERSION_DMABUF_HEAP' "$repo/ion_legacy.c"
+            ;;
         *)
             return 1
             ;;
@@ -154,6 +158,7 @@ apply_one "vendor/qcom/opensource/data-ipa-cfg-mgr-legacy-um" "qcom-ipacm-vector
 apply_one "vendor/qcom/opensource/audio-hal/st-hal"    "qcom-st-hal-extern-dbg-trace.patch"
 apply_one "hardware/qcom-caf/wlan"                     "qcom-wlan-qcwcn-forward-decls.patch"
 apply_one "build/soong"                                "soong-build-gogc.patch"
+apply_one "system/memory/libion"                       "libion-dmabufheap-fallback.patch"
 
 if [ "$applied" -gt 0 ] || [ "$warned" -gt 0 ]; then
     log "done: applied=$applied skipped=$skipped warnings=$warned"

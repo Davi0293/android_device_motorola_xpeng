@@ -10,7 +10,7 @@ import kotlin.math.abs
 /**
  * Torch strength, in percent of the current the camera HAL asks for a torch (Moto's CamX: 60 mA per LED). The odm
  * init.xpeng66.camera.rc writes the properties to the camera module, which applies them live to a torch that is on and
- * leaves the photo pre-flash alone (6.6/port-notes/camera/TORCH-STRENGTH-6.6.md). Two of them:
+ * leaves the photo pre-flash alone. Two controls:
  *  - the flashlight (setTorchMode: these tiles, the stock tile, any flashlight app): LEVELS = 5, 10, 20, 35, 60 mA,
  *    about even steps to the eye (the torch channels have a 5 mA current step);
  *  - the camera torch (FLASH_MODE_TORCH, set by org.xpeng.camera through TorchProvider): CAMERA_LEVELS = 10, 20, 30,

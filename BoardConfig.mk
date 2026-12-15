@@ -14,13 +14,6 @@ TARGET_CPU_ABI2 :=
 TARGET_CPU_VARIANT := generic
 TARGET_CPU_VARIANT_RUNTIME := kryo385
 
-TARGET_2ND_ARCH := arm
-TARGET_2ND_ARCH_VARIANT := armv8-a
-TARGET_2ND_CPU_ABI := armeabi-v7a
-TARGET_2ND_CPU_ABI2 := armeabi
-TARGET_2ND_CPU_VARIANT := generic
-TARGET_2ND_CPU_VARIANT_RUNTIME := kryo385
-
 # Bootloader
 TARGET_NO_BOOTLOADER := true
 
@@ -40,9 +33,6 @@ BOARD_KERNEL_PAGESIZE := 4096
 BOARD_KERNEL_SEPARATED_DTBO := true
 BOARD_MKBOOTIMG_ARGS += --header_version $(BOARD_BOOT_HEADER_VERSION)
 BOARD_RAMDISK_USE_LZ4 := true
-# Linux 6.6 (ACK android15-6.6 + QCOM 6.6 with the xpeng lahaina port), built from source with its device trees
-# and out-of-tree modules: kernel/motorola/xpeng{,-devicetrees,-modules}. The config is GKI + the lahaina and xpeng
-# fragments; the release fragment (kCFI, ThinLTO, no bring-up debug options) comes last.
 TARGET_KERNEL_SOURCE := kernel/motorola/xpeng
 TARGET_KERNEL_CONFIG := \
     gki_defconfig \
@@ -50,15 +40,11 @@ TARGET_KERNEL_CONFIG := \
     vendor/ext_config/moto-lahaina.config \
     vendor/ext_config/moto-lahaina-xpeng.config \
     vendor/ext_config/release-lahaina-xpeng.config
-# The port is built and tested with clang 18 (r510928); clang 20 (r547379) builds the same config and every module
 TARGET_KERNEL_CLANG_VERSION := r547379
-# as ACK's build.config.common (QCOM code checks it)
 TARGET_KERNEL_ADDITIONAL_FLAGS := KCFLAGS=-D__ANDROID_COMMON_KERNEL__
-# One build step per directory, in dependency order (kernel/motorola/xpeng-modules/xpeng/build/xpeng.mk)
 TARGET_KERNEL_EXT_MODULE_ROOT := kernel/motorola/xpeng-modules
 TARGET_KERNEL_EXT_MODULES := \
     xpeng/build/01-utags \
-    xpeng/build/02-ion-compat \
     xpeng/build/03-rproc-boot \
     xpeng/build/04-regpd \
     xpeng/build/05-sys-temp \
@@ -80,7 +66,6 @@ TARGET_KERNEL_EXT_MODULES := \
     xpeng/build/21-camera \
     xpeng/build/22-fingerprint \
     xpeng/build/23-pstore
-# vendor_boot: the base dtb only (the device tree repo also builds GPU test variants), dtbo: the board overlay
 TARGET_DTB_LIST_WILDCARD := vendor/qcom/lahaina-moto-base-v2.1
 BOARD_DTBO_CFG := $(DEVICE_PATH)/configs/kernel/dtbo.cfg
 
@@ -144,8 +129,6 @@ BOARD_BOOTIMAGE_PARTITION_SIZE := 100663296
 BOARD_DTBOIMG_PARTITION_SIZE := 25165824
 BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := 100663296
 BOARD_BUILD_VENDOR_RAMDISK_IMAGE := true
-# Every read-only partition is erofs (lz4hc, as the port's images; boots faster than ext4). odm and vendor_dlkm are
-# real logical partitions: odm holds the board configuration (former /vendor/odm), vendor_dlkm the 6.6 modules.
 BOARD_EROFS_COMPRESSOR := lz4hc,9
 BOARD_ODMIMAGE_FILE_SYSTEM_TYPE := erofs
 BOARD_PRODUCTIMAGE_FILE_SYSTEM_TYPE := erofs
@@ -238,12 +221,7 @@ TARGET_BOOTLOADER_BOARD_NAME := xpeng
 BOARD_KERNEL_CMDLINE += androidboot.hab.product=xpeng
 
 # Kernel Modules
-# - vendor_boot (first stage init loads modules.load strictly: one failure is fatal), recovery its own list; ABL hangs
-#   on the boot logo with a vendor ramdisk of ~13 MB or more, so only these lists (with their dependencies) go there;
-# - vendor_dlkm: every other module; vendor_modprobe.sh loads modules.load, the rest (Wi-Fi, charger, audio, fingerprint
-#   drivers) is loaded by the init scripts at the right time.
 BOARD_VENDOR_RAMDISK_KERNEL_MODULES_LOAD := $(strip $(shell cat $(DEVICE_PATH)/modules.load.vendor_boot))
-# The source-kernel task stages the modules in vendor_boot. device.mk installs the recovery load list alongside them.
 XPENG_RECOVERY_MODULES := $(strip $(shell cat $(DEVICE_PATH)/modules.load.recovery))
 BOOT_KERNEL_MODULES := $(sort $(BOARD_VENDOR_RAMDISK_KERNEL_MODULES_LOAD) $(XPENG_RECOVERY_MODULES))
 TARGET_AUTO_COLLECT_KERNEL_MODULE_DEPS := true

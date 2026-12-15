@@ -4,7 +4,7 @@ import androidx.annotation.StringRes
 
 /**
  * The xpeng thermal profiles: each is a thermal-engine config in /vendor/etc (thermal-engine-xpeng-<id>.conf,
- * tools/k66/thermal/mkprofiles.py). The ids must match the enums in odm_property_contexts. The order here is the
+ * config files). The ids must match the enums in property_contexts. The order here is the
  * order on the pages (ids and stored values do not depend on it).
  */
 enum class ThermalProfile(val id: String, @param:StringRes val title: Int, @param:StringRes val description: Int) {

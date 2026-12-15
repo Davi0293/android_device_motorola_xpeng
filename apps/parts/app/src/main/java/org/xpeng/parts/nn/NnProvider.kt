@@ -21,7 +21,7 @@ import java.util.Properties
 /**
  * The NPU service, in its own process (:nn): models on the Hexagon V68 NPU (cDSP) through ONNX Runtime + QNN in
  * libxpnn. ROM side: the runtime and the models ship in system_ext with this app (nn/build-nn.sh), so the camera app
- * carries none of them. Workspace notes: 6.6/port-notes/npu/NPU-6.6.md.
+ * carries none of them.
  *
  * Models ([MODELS]): "depth" (Depth-Anything-V2: relative depth of a picture) and "denoise" (NAFNet-SIDD: an image
  * to image denoiser on 256 x 256 tiles). Each loads on first use (or "warmup") and unloads on its own.

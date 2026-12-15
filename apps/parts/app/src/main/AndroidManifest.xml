@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- xpeng parts: Settings > Battery > Thermal profile and Bypass charging (6.6/port-notes/power/THERMAL-PROFILES-6.6.md,
-     BYPASS-CHARGING-6.6.md). Preinstalled in /system_ext/priv-app (Settings only injects tiles from system apps; privileged
-     for the foreground-app listener of the per-app profiles). usesNonSdkApi lets this system app call
-     android.os.SystemProperties; SELinux (domain xpeng_parts_app) limits it to its own properties. -->
+<!-- XpengParts: Settings > Battery thermal profiles, bypass charging, torch strength, and NPU provider. -->
 <manifest package="org.xpeng.parts"
     android:versionCode="11" android:versionName="1.10"
     xmlns:android="http://schemas.android.com/apk/res/android"

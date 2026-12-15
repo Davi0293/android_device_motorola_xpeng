@@ -58,24 +58,7 @@ def gles762_fsr(b: bytearray) -> None:
         b[off:off + len(new)] = new
 
 
-# ---- adreno-utils-align128: get_gpu_pixel_alignment() = 128 in the 762.43 libadreno_utils.so (64 and 32-bit)
-# adreno-utils-align128.py: get_gpu_pixel_alignment() of the Adreno 762.43 libadreno_utils.so returns 128 instead of
-# the A660's 64 (6.6/port-notes/gfx/VULKAN-HWUI-6.6.md "YV12").
-#
-# Why: gralloc (libgralloccore, AdrenoMemInfo::GetGpuPixelAlignment) pads YV12 buffers with GPU usage to this
-# alignment (and NV12/NV21 non-Venus ones), and lays the chroma planes out the Android way, cstride =
-# ALIGN(ystride / 2, 16). The 762.43 Vulkan driver instead places the YV12 chroma rows at ALIGN(ystride / 2, 64):
-# with a 64-aligned luma stride that is not a multiple of 128 (1080 -> 1088, 540 -> 576) the chroma is read with the
-# wrong stride, and app-decoded video in a TextureView (Instagram's dav1d AV1, ExoPlayer extensions) shows colour
-# stripes under Vulkan hwui. OpenGL reads gralloc's layout and is right either way. With 128 both rules agree for
-# every size. Larger padding is always valid for the GL/Vulkan drivers and the codecs (tools/k66/vidtest: all codecs,
-# YV12/YUV_420_888 at 10 sizes, GL and Vulkan, after the change).
-#
-# 64-bit (sha256 73b7c435...): 0xfc50 "b adreno_hw_get_additional_pixel_alignment" -> mov w0, #0x80; ret
-#   (vaddr == file offset; the next function starts at 0xfc60, 0xfc54.. is padding).
-# 32-bit (sha256 1058d903...): Thumb at vaddr 0xb8e4 (file 0xa8e4) "b.w adreno_hw_get_additional_pixel_alignment"
-#   (4 bytes) -> movs r0, #0x80; bx lr.
-# Usage: adreno-utils-align128.py <in libadreno_utils.so> <out>   (refuses other inputs: sha256 + original bytes)
+# ---- adreno-utils-align128: return 128-byte pixel alignment for YV12 chroma stride compatibility under Vulkan
 KNOWN = {
     '73b7c435575d8aa88ccb9395133692bc62998c9582cc394d5867ff58c4437efb':
         ('arm64', 0xfc50, bytes.fromhex('58ecff17' + '00000000'), bytes.fromhex('00108052' + 'c0035fd6')),

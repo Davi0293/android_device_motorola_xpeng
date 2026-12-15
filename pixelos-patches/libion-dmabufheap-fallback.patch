@@ -1,0 +1,204 @@
+diff --git a/ion_legacy.c b/ion_legacy.c
+index 5ae34ad..c7ec252 100644
+--- a/ion_legacy.c
++++ b/ion_legacy.c
+@@ -21,6 +21,7 @@
+ 
+ #include <errno.h>
+ #include <fcntl.h>
++#include <linux/dma-heap.h>
+ #include <linux/ion.h>
+ #include <stdatomic.h>
+ #include <stdio.h>
+@@ -36,11 +37,117 @@
+ #include <log/log.h>
+ 
+ #define ION_ABI_VERSION_MODULAR_HEAPS 2
++#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+ 
+-enum ion_version { ION_VERSION_UNKNOWN, ION_VERSION_MODERN, ION_VERSION_LEGACY };
++enum ion_version {
++    ION_VERSION_UNKNOWN,
++    ION_VERSION_MODERN,
++    ION_VERSION_LEGACY,
++    ION_VERSION_DMABUF_HEAP,
++};
+ 
+ static atomic_int g_ion_version = ION_VERSION_UNKNOWN;
+ 
++/* Legacy MSM ION heap ID bit -> upstream Linux /dev/dma_heap node */
++static const struct {
++    unsigned int id;
++    unsigned int type;
++    const char* cached;
++    const char* uncached;
++} kDmabufHeapMap[] = {
++    { 1, ION_HEAP_TYPE_DMA,    "qcom,qseecom-ta",  NULL },
++    { 3, ION_HEAP_TYPE_DMA,    "qcom,display",     NULL },
++    { 4, ION_HEAP_TYPE_DMA,    "qcom,adsp",        NULL },
++    { 5, ION_HEAP_TYPE_DMA,    "qcom,audio-ml",    NULL },
++    { 6, ION_HEAP_TYPE_DMA,    "qcom,user-contig", NULL },
++    { 7, ION_HEAP_TYPE_DMA,    "qcom,qseecom",     NULL },
++    { 14, ION_HEAP_TYPE_DMA,   "qcom,sp-hlos",     NULL },
++    { 25, ION_HEAP_TYPE_SYSTEM, "qcom,system",     "qcom,system-uncached" },
++    { 0, ION_HEAP_TYPE_SYSTEM, "system",           "system-uncached" },
++};
++
++static int ion_using_dmabuf_heap(void) {
++    return atomic_load_explicit(&g_ion_version, memory_order_acquire) == ION_VERSION_DMABUF_HEAP;
++}
++
++static int dmabuf_heap_open_node(const char* name) {
++    char path[64];
++    int n = snprintf(path, sizeof(path), "/dev/dma_heap/%s", name);
++    if (n < 0 || (size_t)n >= sizeof(path)) return -EINVAL;
++    return open(path, O_RDONLY | O_CLOEXEC);
++}
++
++static int dmabuf_heap_alloc_fd(size_t len, unsigned int heap_mask, unsigned int flags,
++                                int* handle_fd) {
++    if (len == 0 || !handle_fd) return -EINVAL;
++
++    long ps = sysconf(_SC_PAGESIZE);
++    size_t page_size = (ps > 0) ? (size_t)ps : 4096U;
++    size_t aligned_len = (len + page_size - 1U) & ~(page_size - 1U);
++    if (aligned_len < len) return -EINVAL;
++
++    int last_err = -ENODEV;
++    for (size_t i = 0; i < ARRAY_SIZE(kDmabufHeapMap); i++) {
++        if (!(heap_mask & (1U << kDmabufHeapMap[i].id))) continue;
++
++        const char* name = kDmabufHeapMap[i].cached;
++        if (!(flags & ION_FLAG_CACHED) && kDmabufHeapMap[i].uncached) {
++            name = kDmabufHeapMap[i].uncached;
++        }
++
++        int heap_fd = dmabuf_heap_open_node(name);
++        if (heap_fd < 0 && name != kDmabufHeapMap[i].cached) {
++            name = kDmabufHeapMap[i].cached;
++            heap_fd = dmabuf_heap_open_node(name);
++        }
++        if (heap_fd < 0) {
++            last_err = -errno;
++            continue;
++        }
++
++        struct dma_heap_allocation_data alloc_data = {
++            .len = aligned_len,
++            .fd_flags = O_RDWR | O_CLOEXEC,
++            .heap_flags = 0,
++        };
++        int ret = ioctl(heap_fd, DMA_HEAP_IOCTL_ALLOC, &alloc_data);
++        int saved_errno = errno;
++        close(heap_fd);
++        if (ret < 0) {
++            ALOGE("DMA_HEAP_IOCTL_ALLOC failed for %s (%zu bytes): %s", name, len,
++                  strerror(saved_errno));
++            return -saved_errno;
++        }
++        *handle_fd = (int)alloc_data.fd;
++        return 0;
++    }
++
++    ALOGE("no dma_heap available for mask %#x (err=%d)", heap_mask, last_err);
++    return last_err;
++}
++
++static int dmabuf_heap_query(int cnt, void* buffers, int* out_cnt) {
++    struct ion_heap_data* out = (struct ion_heap_data*)buffers;
++    int n = 0;
++    char path[64];
++
++    for (size_t i = 0; i < ARRAY_SIZE(kDmabufHeapMap); i++) {
++        snprintf(path, sizeof(path), "/dev/dma_heap/%s", kDmabufHeapMap[i].cached);
++        if (access(path, F_OK) != 0) continue;
++
++        if (out && n < cnt) {
++            memset(&out[n], 0, sizeof(out[n]));
++            snprintf(out[n].name, sizeof(out[n].name), "%s", kDmabufHeapMap[i].cached);
++            out[n].type = kDmabufHeapMap[i].type;
++            out[n].heap_id = kDmabufHeapMap[i].id;
++        }
++        n++;
++    }
++
++    if (out_cnt) *out_cnt = out ? (n < cnt ? n : cnt) : n;
++    return 0;
++}
++
+ int ion_is_legacy(int fd) {
+     int version = atomic_load_explicit(&g_ion_version, memory_order_acquire);
+     if (version == ION_VERSION_UNKNOWN) {
+@@ -57,9 +164,18 @@ int ion_is_legacy(int fd) {
+ 
+ int ion_open() {
+     int fd = open("/dev/ion", O_RDONLY | O_CLOEXEC);
+-    if (fd < 0) ALOGE("open /dev/ion failed: %s", strerror(errno));
++    if (fd >= 0) return fd;
++
++    if (errno == ENOENT && access("/dev/dma_heap", R_OK | X_OK) == 0) {
++        fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
++        if (fd >= 0) {
++            atomic_store_explicit(&g_ion_version, ION_VERSION_DMABUF_HEAP, memory_order_release);
++            return fd;
++        }
++    }
+ 
+-    return fd;
++    ALOGE("open /dev/ion failed: %s", strerror(errno));
++    return -1;
+ }
+ 
+ int ion_close(int fd) {
+@@ -88,6 +204,8 @@ int ion_is_using_modular_heaps(int fd) {
+     int ion_abi_version = 0;
+     int ret = 0;
+ 
++    if (ion_using_dmabuf_heap()) return fd >= 0 ? 1 : 0;
++
+     ret = ion_ioctl(fd, ION_IOC_ABI_VERSION, &ion_abi_version);
+     return (ret == 0 && ion_abi_version >= ION_ABI_VERSION_MODULAR_HEAPS);
+ }
+@@ -111,6 +229,8 @@ int ion_alloc(int fd, size_t len, size_t align, unsigned int heap_mask, unsigned
+ }
+ 
+ int ion_free(int fd, ion_user_handle_t handle) {
++    if (ion_using_dmabuf_heap()) return -ENOTTY;
++
+     struct ion_handle_data data = {
+         .handle = handle,
+     };
+@@ -171,6 +291,11 @@ int ion_alloc_fd(int fd, size_t len, size_t align, unsigned int heap_mask, unsig
+ 
+     if (!handle_fd) return -EINVAL;
+ 
++    if (ion_using_dmabuf_heap()) {
++        if (fd < 0) return -EINVAL;
++        return dmabuf_heap_alloc_fd(len, heap_mask, flags, handle_fd);
++    }
++
+     if (!ion_is_legacy(fd)) {
+         struct ion_new_allocation_data data = {
+             .len = len,
+@@ -221,6 +346,10 @@ int ion_query_heap_cnt(int fd, int* cnt) {
+     struct ion_heap_query query;
+ 
+     if (!cnt) return -EINVAL;
++    if (ion_using_dmabuf_heap()) {
++        if (fd < 0) return -EINVAL;
++        return dmabuf_heap_query(0, NULL, cnt);
++    }
+     memset(&query, 0, sizeof(query));
+ 
+     ret = ion_ioctl(fd, ION_IOC_HEAP_QUERY, &query);
+@@ -232,6 +361,10 @@ int ion_query_heap_cnt(int fd, int* cnt) {
+ 
+ int ion_query_get_heaps(int fd, int cnt, void* buffers) {
+     int ret;
++    if (ion_using_dmabuf_heap()) {
++        if (fd < 0) return -EINVAL;
++        return dmabuf_heap_query(cnt, buffers, NULL);
++    }
+     struct ion_heap_query query = {
+         .cnt = cnt, .heaps = (uintptr_t)buffers,
+     };

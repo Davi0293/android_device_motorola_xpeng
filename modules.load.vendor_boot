@@ -41,7 +41,6 @@ gh_rm_drv.ko
 mem_buf_dev.ko
 msm_dma_iommu_mapping.ko
 qcom_dma_heaps.ko
-ion_compat.ko
 qseecom_dlkm.ko
 qcom-ipcc.ko
 qcom_aoss.ko
