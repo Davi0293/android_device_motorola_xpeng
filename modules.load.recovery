@@ -49,6 +49,7 @@ hwkm.ko
 qcom_ice.ko
 ufshcd-crypto-qti.ko
 ufs-qcom.ko
+sg.ko
 msm_gpi.ko
 i2c-msm-geni.ko
 redriver.ko
