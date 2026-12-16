@@ -25,6 +25,11 @@ java_defaults {
 android_app {
     name: "XpengCamera",
     system_ext_specific: true,
+    // replaces the LineageOS camera (vendor/lineage common_mobile_full.mk) and AOSP Camera2
+    overrides: [
+        "Aperture",
+        "Camera2",
+    ],
     defaults: ["xpeng_compose_app_defaults"],
     // The platform's ZXing module links against the platform Java API.
     platform_apis: true,

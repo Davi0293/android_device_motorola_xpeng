@@ -31,7 +31,9 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -175,6 +177,37 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui
+
+    /** Set by CaptureActivity: another app asked for one photo or video (ACTION_IMAGE_CAPTURE / VIDEO_CAPTURE). */
+    private var intentMode: CameraMode? = null
+    /** The shutter was pressed in intent capture: the next saved photo or video is the result. */
+    private var intentArmed = false
+    private val _intentResult = MutableSharedFlow<Pair<Uri, String>>(extraBufferCapacity = 1)
+    /** The photo (MIME_JPEG) or video (MIME_MP4) captured for the calling app. */
+    val intentResult: SharedFlow<Pair<Uri, String>> = _intentResult
+
+    /** Locks the camera to [mode] for an intent capture; the user's saved mode is left alone. */
+    fun startIntentCapture(mode: CameraMode) {
+        intentMode = mode
+        if (_ui.value.settingsLoaded && _ui.value.mode != mode) {
+            _ui.update { it.copy(settings = it.settings.copy(mode = mode)) }
+            refreshLenses()
+            requestConfigure()
+        }
+    }
+
+    private fun reportIntentResult(uri: Uri, mime: String) {
+        if (intentMode != null && intentArmed) {
+            intentArmed = false
+            _intentResult.tryEmit(uri to mime)
+        }
+    }
+
+    /** Modes allowed while an intent capture is active: the photo modes for a photo, plain video for a video. */
+    private fun intentAllows(mode: CameraMode): Boolean {
+        val want = intentMode ?: return true
+        return if (want.isVideo) mode == CameraMode.VIDEO else !mode.isVideo
+    }
 
     private var surface: Surface? = null
     private var surfaceSize: Size? = null
@@ -336,7 +369,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // read once: from then on the in-memory settings are the truth and the store only persists them
             // (waiting for the store's echo made every change lag ~1 s behind the tap)
-            val s = repo.settings.first()
+            val s = repo.settings.first().let { s -> intentMode?.let { s.copy(mode = it) } ?: s }
             _ui.update { it.copy(settings = s, settingsLoaded = true) }
             torchTarget.value = s.cameraTorch
             refreshLenses()
@@ -370,7 +403,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             ProcessingQueue.saved.collect { saved ->
-                if (saved.uri != null) updateThumbnail(saved.uri, saved.mime)
+                if (saved.uri != null) {
+                    updateThumbnail(saved.uri, saved.mime)
+                    reportIntentResult(saved.uri, saved.mime)
+                }
                 else _ui.update { it.copy(message = ctx.getString(R.string.error_capture, saved.error ?: "")) }
             }
         }
@@ -853,7 +889,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     // user actions: modes and options
 
     fun setMode(mode: CameraMode) {
-        if (_ui.value.recording || _ui.value.busy || mode == _ui.value.mode) return
+        if (_ui.value.recording || _ui.value.busy || mode == _ui.value.mode || !intentAllows(mode)) return
         cancelCountdown()
         changeSettings { it.copy(mode = mode) }
     }
@@ -978,7 +1014,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             refreshLenses()
             requestConfigure()
         }
-        viewModelScope.launch { repo.update(transform) }
+        // an intent capture's locked mode is not saved as the user's mode
+        val keepMode = intentMode != null
+        viewModelScope.launch { repo.update { old -> transform(old).let { if (keepMode) it.copy(mode = old.mode) else it } } }
     }
 
     fun showSettings(show: Boolean) = _ui.update { it.copy(showSettings = show) }
@@ -1013,6 +1051,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     fun onShutter() {
         val st = _ui.value
         if (st.pendingSlowMo != null || st.slowMoExport != null) return
+        if (intentMode != null && !st.recording && !st.busy && st.cameraReady && st.countdown == 0) intentArmed = true
         when {
             st.countdown > 0 -> cancelCountdown()
             st.mode.isVideo && st.recording -> viewModelScope.launch { stopRecordingInternal() }
@@ -1577,6 +1616,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (uri != null) {
                 updateThumbnail(uri, MediaSaver.MIME_JPEG)
+                reportIntentResult(uri, MediaSaver.MIME_JPEG)
                 Log.i(TAG, "saved ${result.size} ${result.jpeg.size / 1024} KiB -> $uri")
             } else {
                 _ui.update { it.copy(message = ctx.getString(R.string.error_save)) }
@@ -1796,6 +1836,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (ok) {
+            reportIntentResult(pending.uri, MediaSaver.MIME_MP4)
             if (stabThumb != null) {
                 _ui.update { it.copy(thumbnail = stabThumb, lastUri = pending.uri, lastMime = MediaSaver.MIME_MP4) }
             } else if ((recorder.encoderSize?.height ?: 0) >= 4320) {

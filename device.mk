@@ -43,7 +43,6 @@ $(call inherit-product, hardware/qcom-caf/common/common.mk)
 PRODUCT_ENFORCE_RRO_TARGETS := *
 
 PRODUCT_PACKAGES += \
-    ApertureOverlayCommon \
     FrameworksResCommon \
     FrameworksResProduct \
     FrameworksResTarget \
@@ -411,7 +410,6 @@ PRODUCT_COPY_FILES += \
 # Overlays
 PRODUCT_PACKAGES += \
     FrameworksResDevice \
-    LineageApertureAppDevice \
     LineagePlatformDevice \
     LineageSystemUIDevice \
     SystemUIResDevice \

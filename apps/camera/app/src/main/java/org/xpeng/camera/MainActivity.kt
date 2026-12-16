@@ -35,8 +35,8 @@ import org.xpeng.camera.ui.CameraScreen
 import org.xpeng.camera.ui.CameraViewModel
 import org.xpeng.camera.ui.theme.XpengCameraTheme
 
-class MainActivity : ComponentActivity() {
-    private val vm: CameraViewModel by viewModels()
+open class MainActivity : ComponentActivity() {
+    protected val vm: CameraViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
