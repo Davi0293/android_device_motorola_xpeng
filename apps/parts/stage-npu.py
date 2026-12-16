@@ -11,6 +11,11 @@ import tempfile
 from urllib.request import urlopen
 
 
+DEFAULT_ARCHIVE_URL = (
+    "https://github.com/Davi0293/android_device_motorola_xpeng/releases/download/"
+    "npu-bundle-v2/xpeng-parts-npu-bundle.tar.zst"
+)
+
 RUNTIME_LIBRARIES = {
     "libcdsprpc": [],
     "libQnnSystem": [],
@@ -149,8 +154,9 @@ def stage_archive(source, parts):
         output = Path(temporary)
         if source.startswith("https://"):
             archive = output / "bundle.tar.zst"
-            with urlopen(source, timeout=60) as response, archive.open("wb") as file:
-                shutil.copyfileobj(response, file)
+            print(f"[xpeng-npu] Downloading {source} ...")
+            with urlopen(source, timeout=300) as response, archive.open("wb") as file:
+                shutil.copyfileobj(response, file, length=1024 * 1024)
         else:
             if "://" in source:
                 raise ValueError("The NPU archive URL must use HTTPS")
@@ -160,7 +166,9 @@ def stage_archive(source, parts):
             if hashlib.file_digest(file, "sha256").hexdigest() != expected:
                 raise ValueError(f"SHA-256 mismatch for {source}")
         subprocess.run(["tar", "--zstd", "-xf", str(archive), "-C", output], check=True)
+        (output / "nn-bundle" / ".archive.sha256").write_text(expected + "\n")
         (output / "nn-bundle").rename(destination)
+        print(f"[xpeng-npu] Staged NPU bundle into {destination}")
 
 
 def main():
@@ -168,16 +176,21 @@ def main():
     parser.add_argument("bundle", type=Path, nargs="?", help="output of xpeng-parts/nn/build-nn.sh")
     parser.add_argument("headers", type=Path, nargs="?", help="headers/ from the ONNX Runtime Android QNN AAR")
     parser.add_argument("--archive", metavar="FILE_OR_HTTPS_URL", help="stage the pinned NPU bundle archive")
+    parser.add_argument("--download", action="store_true", help="download and stage the pinned GitHub Release archive")
     args = parser.parse_args()
     parts = Path(__file__).resolve().parent
     try:
-        if args.archive:
+        if args.download:
+            if args.archive or args.bundle or args.headers:
+                parser.error("--download takes the place of --archive, bundle, and headers")
+            stage_archive(DEFAULT_ARCHIVE_URL, parts)
+        elif args.archive:
             if args.bundle or args.headers:
                 parser.error("--archive takes the place of bundle and headers")
             stage_archive(args.archive, parts)
         else:
             if not args.bundle or not args.headers:
-                parser.error("provide bundle and headers, or use --archive")
+                parser.error("provide bundle and headers, or use --download / --archive")
             if not (args.headers / "onnxruntime_cxx_api.h").is_file():
                 parser.error("headers must contain onnxruntime_cxx_api.h")
             stage(args.bundle, args.headers, parts)

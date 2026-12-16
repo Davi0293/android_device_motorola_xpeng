@@ -156,13 +156,15 @@ This runs the Soong-generated build rules for the apps and their native dependen
 
 ### Local NPU provisioning
 
-Portrait depth and AI denoise require the NPU bundle. Stage it before
-running lunch or the build graph check. If you have the prepared archive,
-pass its local path or a versioned HTTPS download URL. The script checks
-the archive against `apps/parts/nn-bundle.sha256` before extracting it
-with `tar` and `zstd`.
+Portrait depth and AI denoise require the NPU bundle. `vendorsetup.sh`
+automatically downloads, SHA-256 verifies (against `apps/parts/nn-bundle.sha256`),
+and stages the pinned `xpeng-parts-npu-bundle.tar.zst` GitHub Release asset into
+`apps/parts/nn-bundle/` on `source build/envsetup.sh` if it is not already present.
+Set `XPENG_SKIP_NPU=1` to opt out, or stage it manually:
 
 ```sh
+python3 device/motorola/xpeng/apps/parts/stage-npu.py --download
+# or from a local archive / custom HTTPS URL:
 python3 device/motorola/xpeng/apps/parts/stage-npu.py \
     --archive /path/to/xpeng-parts-npu-bundle.tar.zst
 ```
