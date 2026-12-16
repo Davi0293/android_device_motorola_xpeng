@@ -1,0 +1,2 @@
+# Native Android flashlight strength control via /sys/module/camera/parameters/torch_strength
+allow cameraserver sysfs_xpeng_torch:file rw_file_perms;

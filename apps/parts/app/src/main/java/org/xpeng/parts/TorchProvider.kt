@@ -9,31 +9,27 @@ import android.os.Bundle
 import android.os.Process
 
 /**
- * The torch strengths for the camera app (org.xpeng.camera runs as an untrusted app and cannot set vendor properties):
- * call("get"/"get_camera") for anyone, call("set"/"set_camera", "<percent>") from the camera app or the system only;
- * "camera" = its FLASH_MODE_TORCH, the others = the flashlight. All answer {percent, levels}. Changes are notified on
- * URI.
+ * Camera session torch strength for org.xpeng.camera (which cannot set vendor properties directly):
+ * call("get_camera") for anyone, call("set_camera", "<percent>") from org.xpeng.camera or the system only.
+ * Answers {percent, levels}. Changes are notified on URI.
  */
 class TorchProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = when (method) {
-        "get" -> answer(false)
-        "get_camera" -> answer(true)
-        "set", "set_camera" -> {
+        "get_camera" -> answer()
+        "set_camera" -> {
             if (!mayChange()) throw SecurityException("torch strength: $CAMERA or the system only")
             val pct = arg?.toIntOrNull() ?: throw IllegalArgumentException("torch strength: percent expected")
-            val camera = method == "set_camera"
-            val ctx = requireNotNull(context)
-            val ok = if (camera) TorchStrength.setCamera(ctx, pct) else TorchStrength.set(ctx, pct)
-            answer(camera).apply { putBoolean("ok", ok) }
+            val ok = TorchStrength.setCamera(requireNotNull(context), pct)
+            answer().apply { putBoolean("ok", ok) }
         }
         else -> null
     }
 
-    private fun answer(camera: Boolean) = Bundle().apply {
-        putInt("percent", if (camera) TorchStrength.getCamera() else TorchStrength.get())
-        putIntArray("levels", if (camera) TorchStrength.CAMERA_LEVELS else TorchStrength.LEVELS)
+    private fun answer() = Bundle().apply {
+        putInt("percent", TorchStrength.getCamera())
+        putIntArray("levels", TorchStrength.CAMERA_LEVELS)
     }
 
     private fun mayChange(): Boolean {

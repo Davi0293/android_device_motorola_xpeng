@@ -1,3 +1,3 @@
-# org.xpeng.parts (Settings > Battery: thermal profiles, per-app profiles, bypass charging; Quick Settings flashlight
-# and strength tiles; the NPU service). System_ext privileged app, platform-signed, coredomain.
+# org.xpeng.parts (Settings > Battery: thermal profiles, per-app profiles, bypass charging; camera session torch
+# provider; NPU service). System_ext privileged app, platform-signed, coredomain.
 type xpeng_parts_app, domain, coredomain;

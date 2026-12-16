@@ -23,6 +23,9 @@ on post-fs
     chown system system /sys/devices/platform/soc/soc:qcom,dsi-display-primary/cabc
     chown system system /sys/devices/platform/soc/soc:qcom,dsi-display-primary/dc
     chown system system /sys/devices/platform/soc/soc:qcom,dsi-display-primary/hbm
+    chown cameraserver cameraserver /sys/module/camera/parameters/torch_strength
+    chmod 0664 /sys/module/camera/parameters/torch_strength
+    write /sys/module/camera/parameters/torch_strength 50
 
 # Charger modules (loaded asynchronously after DSPs start)
 on early-boot
@@ -112,10 +115,7 @@ service vendor.camera-provider-2-4 /vendor/bin/hw/android.hardware.camera.provid
     capabilities SYS_NICE
     task_profiles CameraServiceCapacity MaxPerformance
 
-# Torch strength control (XpengParts)
-on property:vendor.all.modules.ready=1 && property:persist.vendor.xpeng.torch_strength=*
-    write /sys/module/camera/parameters/torch_strength ${persist.vendor.xpeng.torch_strength}
-
+# Camera session torch strength control (XpengParts / XpengCamera)
 on property:vendor.all.modules.ready=1 && property:persist.vendor.xpeng.camera_torch_strength=*
     write /sys/module/camera/parameters/camera_torch_strength ${persist.vendor.xpeng.camera_torch_strength}
 

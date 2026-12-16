@@ -103,49 +103,8 @@
             android:authorities="org.xpeng.parts.switch"
             android:exported="true" />
 
-        <!-- Quick Settings flashlight with a strength (the stock tile has none on this build): tap = on/off,
-             long press = the camera (TorchTileLongPressActivity) -->
-        <service
-            android:name=".TorchTileService"
-            android:exported="true"
-            android:icon="@drawable/ic_flashlight"
-            android:label="@string/torch_tile"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
-                android:value="true" />
-        </service>
-
-        <!-- the strength next to it: tap = next level, live; the icon shows the level -->
-        <service
-            android:name=".TorchLevelTileService"
-            android:exported="true"
-            android:icon="@drawable/ic_torch_level_3"
-            android:label="@string/torch_level_tile"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
-        </service>
-
-        <!-- long press on either tile: opens the camera, no window of its own -->
-        <activity
-            android:name=".TorchTileLongPressActivity"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:label="@string/torch_tile"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.NoDisplay">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
-            </intent-filter>
-        </activity>
-
-        <!-- the torch strength for the camera app: call("get") for anyone, call("set") from org.xpeng.camera / system -->
+        <!-- the camera session torch strength for the camera app: call("get_camera") for anyone,
+             call("set_camera") from org.xpeng.camera / system -->
         <provider
             android:name=".TorchProvider"
             android:authorities="org.xpeng.parts.torch"

@@ -132,6 +132,8 @@ PRODUCT_PACKAGES += \
     android.hardware.camera.provider@2.4-impl \
     android.hardware.camera.provider@2.4-service_64
 
+$(call soong_config_set,libcameraservice,ext_lib,//device/motorola/xpeng/camera_ext:libcameraservice_ext_xpeng)
+
 $(call soong_config_set_bool,stagefright,target_disable_thumbnail_block_model,true)
 
 # Device ID attestation

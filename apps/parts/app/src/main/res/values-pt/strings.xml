@@ -41,8 +41,4 @@
     <string name="app_default_option">Usar o padrão</string>
     <string name="app_default_option_desc">Segue o perfil padrão, agora %1$s</string>
     <string name="app_footer">O perfil do app é usado enquanto o app estiver na tela, também em tela dividida e picture-in-picture (vale o app aberto por último). Em todo o resto, e com a tela desligada, vale o perfil padrão. A troca leva cerca de um segundo.</string>
-    <string name="torch_tile">Lanterna</string>
-    <string name="torch_level" formatted="true">%1$d %%</string>
-    <string name="torch_unavailable">Em uso pela câmera</string>
-    <string name="torch_level_tile">Intensidade</string>
 </resources>

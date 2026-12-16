@@ -42,8 +42,4 @@
     <string name="app_default_option">Use the default</string>
     <string name="app_default_option_desc">Follows the default profile, now %1$s</string>
     <string name="app_footer">The app\'s profile is used while the app is on screen, also in split screen and picture-in-picture (the app opened last decides). Everywhere else, and with the screen off, the default profile applies. Switching takes about a second.</string>
-    <string name="torch_tile">Flashlight</string>
-    <string name="torch_level" formatted="true">%1$d %%</string>
-    <string name="torch_unavailable">In use by the camera</string>
-    <string name="torch_level_tile">Torch level</string>
 </resources>

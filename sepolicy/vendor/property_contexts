@@ -9,7 +9,6 @@ vendor.xpeng.thermal_active                  u:object_r:vendor_xpeng_thermal_pro
 # Bypass charging (Settings > Battery, org.xpeng.parts; init.xpeng.power.rc writes the mmi_charger node)
 persist.vendor.xpeng.bypass_charging         u:object_r:vendor_xpeng_charging_prop:s0 exact enum 0 1
 
-# Torch strength in percent of the camera HAL's torch current (org.xpeng.parts; init.xpeng.camera.rc writes the
-# camera module's torch_strength (flashlight) and camera_torch_strength (FLASH_MODE_TORCH in a session))
-persist.vendor.xpeng.torch_strength          u:object_r:vendor_xpeng_torch_prop:s0 exact int
+# Camera session torch strength in percent of the camera HAL's torch current (org.xpeng.parts; init.xpeng.rc
+# writes the camera module's camera_torch_strength for FLASH_MODE_TORCH in a session)
 persist.vendor.xpeng.camera_torch_strength   u:object_r:vendor_xpeng_torch_prop:s0 exact int

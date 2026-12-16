@@ -1,0 +1,2 @@
+# Sysfs node for native Android flashlight strength control (/sys/module/camera/parameters/torch_strength)
+type sysfs_xpeng_torch, fs_type, sysfs_type;
