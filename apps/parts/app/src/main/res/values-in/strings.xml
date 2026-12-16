@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Profil termal</string>
+    <string name="thermal_footer">Pilih cara ponsel menyeimbangkan panas dan kecepatan: seberapa cepat dan seberapa banyak CPU dan GPU melambat saat bagian belakang ponsel menghangat. Perubahan langsung berlaku. Batas pengisian baterai, perlindungan modem, dan batas suhu perangkat keras sama di setiap profil.</string>
+    <string name="profile_cool">Sejuk</string>
+    <string name="profile_cool_desc">Melambat lebih awal dan lebih banyak. Paling sejuk digenggam dan paling ramah baterai saat beban berat, dengan performa berkelanjutan lebih rendah.</string>
+    <string name="profile_balanced">Seimbang</string>
+    <string name="profile_balanced_desc">Bawaan. Disetel untuk penggunaan sehari-hari: kecepatan penuh dalam waktu singkat, batas bertahap saat ponsel menghangat.</string>
+    <string name="profile_performance">Performa</string>
+    <string name="profile_performance_desc">Tanpa batas termal pada CPU dan GPU: kecepatan penuh hingga perlindungan chip sendiri bekerja. Ditujukan untuk digunakan dengan pendingin eksternal; tanpanya ponsel menjadi sangat panas dalam sesi panjang.</string>
+    <string name="profile_gaming">Gaming</string>
+    <string name="profile_gaming_desc">Sedikit menahan inti CPU tercepat agar GPU mendapat lebih banyak ruang panas, dan memperlambat grafis lebih lambat daripada Seimbang. Lebih hangat.</string>
+    <string name="apply_failed">Tidak dapat mengubah profil</string>
+    <string name="navigate_up">Kembali</string>
+    <string name="bypass_title">Pengisian bypass</string>
+    <string name="bypass_summary">Jalankan ponsel dari pengisi daya tanpa mengisi baterai</string>
+    <string name="bypass_intro">Saat pengisi daya terhubung, ponsel berjalan langsung darinya dan baterai tidak digunakan. Lebih sedikit panas saat bermain game dan sesi panjang, serta keausan baterai berkurang.</string>
+    <string name="bypass_switch">Gunakan pengisian bypass</string>
+    <string name="bypass_how">Saat mengisi daya</string>
+    <string name="bypass_how_desc">Baterai berhenti diisi dan pengisi daya memberi daya ke ponsel. Jika pengisi daya memberi lebih sedikit daripada yang digunakan ponsel, baterai menutupi selisihnya.</string>
+    <string name="bypass_floor">Baterai dijaga di atas %1$d %%</string>
+    <string name="bypass_floor_desc">Di bawah %1$d %% baterai diisi lagi hingga %2$d %%, lalu bypass dilanjutkan.</string>
+    <string name="bypass_footer">Berlaku dalam beberapa detik. Nonaktifkan untuk mengisi baterai seperti biasa. Bekerja bersama kontrol pengisian daya.</string>
+    <string name="thermal_category_default">Profil bawaan</string>
+    <string name="thermal_category_apps">Profil per aplikasi</string>
+    <string name="apps_title">Profil aplikasi</string>
+    <string name="apps_entry_none">Beri game atau aplikasi profilnya sendiri, digunakan saat tampil di layar</string>
+    <plurals name="apps_entry_count">
+        <item quantity="other">%d aplikasi memiliki profil sendiri</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="other">%1$s · %2$d profil aplikasi</item>
+    </plurals>
+    <string name="apps_search">Telusuri aplikasi</string>
+    <string name="apps_category_custom">Dengan profil sendiri</string>
+    <string name="apps_category_all">Semua aplikasi</string>
+    <string name="apps_none_found">Tidak ada aplikasi</string>
+    <string name="app_uses_default">Bawaan (%1$s)</string>
+    <string name="app_default_option">Gunakan bawaan</string>
+    <string name="app_default_option_desc">Mengikuti profil bawaan, saat ini %1$s</string>
+    <string name="app_footer">Profil aplikasi digunakan saat aplikasi tampil di layar, juga dalam layar terpisah dan picture-in-picture (aplikasi yang terakhir dibuka yang menentukan). Di tempat lain, dan saat layar mati, profil bawaan berlaku. Peralihan memerlukan sekitar satu detik.</string>
+</resources>

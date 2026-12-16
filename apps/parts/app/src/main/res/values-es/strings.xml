@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Perfil térmico</string>
+    <string name="thermal_footer">Elige cómo equilibra el teléfono el calor y la velocidad: cuándo y cuánto reducen la velocidad la CPU y la GPU a medida que se calienta la parte trasera. Los cambios se aplican al instante. Los límites de carga de la batería, la protección del módem y los límites de temperatura del hardware son iguales en todos los perfiles.</string>
+    <string name="profile_cool">Fresco</string>
+    <string name="profile_cool_desc">Reduce la velocidad antes y más. Es el más fresco al tacto y el que menos castiga la batería bajo carga, con menor rendimiento sostenido.</string>
+    <string name="profile_balanced">Equilibrado</string>
+    <string name="profile_balanced_desc">El predeterminado. Ajustado para el uso diario: velocidad máxima en ráfagas cortas y límites graduales a medida que el teléfono se calienta.</string>
+    <string name="profile_performance">Rendimiento</string>
+    <string name="profile_performance_desc">Sin límites térmicos en la CPU y la GPU: velocidad máxima hasta que actúe la protección propia del chip. Pensado para usar con un refrigerador externo; sin él, el teléfono se calienta mucho en sesiones largas.</string>
+    <string name="profile_gaming">Juegos</string>
+    <string name="profile_gaming_desc">Frena un poco los núcleos más rápidos de la CPU para dejar más margen térmico a la GPU, y reduce los gráficos más tarde que Equilibrado. Se calienta más.</string>
+    <string name="apply_failed">No se ha podido cambiar el perfil</string>
+    <string name="navigate_up">Atrás</string>
+    <string name="bypass_title">Carga bypass</string>
+    <string name="bypass_summary">Alimenta el teléfono desde el cargador sin cargar la batería</string>
+    <string name="bypass_intro">Con un cargador conectado, el teléfono funciona directamente con él y la batería no se toca. Menos calor en juegos y sesiones largas, y menos desgaste de la batería.</string>
+    <string name="bypass_switch">Usar carga bypass</string>
+    <string name="bypass_how">Mientras se carga</string>
+    <string name="bypass_how_desc">La batería deja de cargarse y el cargador alimenta el teléfono. Si el cargador da menos de lo que consume el teléfono, la batería cubre la diferencia.</string>
+    <string name="bypass_floor">Batería por encima del %1$d %%</string>
+    <string name="bypass_floor_desc">Por debajo del %1$d %% la batería vuelve a cargarse hasta el %2$d %% y luego se reanuda el bypass.</string>
+    <string name="bypass_footer">Se aplica en unos segundos. Desactívalo para cargar la batería con normalidad. Funciona junto con el control de carga.</string>
+    <string name="thermal_category_default">Perfil predeterminado</string>
+    <string name="thermal_category_apps">Perfiles por aplicación</string>
+    <string name="apps_title">Perfiles de aplicaciones</string>
+    <string name="apps_entry_none">Asigna a un juego o aplicación su propio perfil, usado mientras está en pantalla</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d aplicación tiene su propio perfil</item>
+        <item quantity="many">%d aplicaciones tienen su propio perfil</item>
+        <item quantity="other">%d aplicaciones tienen su propio perfil</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d perfil de aplicación</item>
+        <item quantity="many">%1$s · %2$d perfiles de aplicaciones</item>
+        <item quantity="other">%1$s · %2$d perfiles de aplicaciones</item>
+    </plurals>
+    <string name="apps_search">Buscar aplicaciones</string>
+    <string name="apps_category_custom">Con perfil propio</string>
+    <string name="apps_category_all">Todas las aplicaciones</string>
+    <string name="apps_none_found">No se han encontrado aplicaciones</string>
+    <string name="app_uses_default">Predeterminado (%1$s)</string>
+    <string name="app_default_option">Usar el predeterminado</string>
+    <string name="app_default_option_desc">Sigue el perfil predeterminado, ahora %1$s</string>
+    <string name="app_footer">El perfil de la aplicación se usa mientras está en pantalla, también en pantalla dividida y en imagen en imagen (decide la última aplicación abierta). En el resto de casos, y con la pantalla apagada, se aplica el perfil predeterminado. El cambio tarda alrededor de un segundo.</string>
+</resources>

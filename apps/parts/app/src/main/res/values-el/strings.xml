@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Θερμικό προφίλ</string>
+    <string name="thermal_footer">Επιλέξτε πώς το τηλέφωνο ισορροπεί θερμότητα και ταχύτητα: πόσο νωρίς και πόσο επιβραδύνουν η CPU και η GPU καθώς ζεσταίνεται η πίσω πλευρά. Οι αλλαγές ισχύουν αμέσως. Τα όρια φόρτισης της μπαταρίας, η προστασία του μόντεμ και τα όρια θερμοκρασίας του υλικού είναι ίδια σε κάθε προφίλ.</string>
+    <string name="profile_cool">Δροσερό</string>
+    <string name="profile_cool_desc">Επιβραδύνει νωρίτερα και περισσότερο. Το πιο δροσερό στο χέρι και το πιο ήπιο για την μπαταρία υπό φορτίο, με χαμηλότερη διαρκή απόδοση.</string>
+    <string name="profile_balanced">Ισορροπημένο</string>
+    <string name="profile_balanced_desc">Το προεπιλεγμένο. Ρυθμισμένο για καθημερινή χρήση: πλήρης ταχύτητα σε σύντομα διαστήματα, σταδιακά όρια καθώς ζεσταίνεται το τηλέφωνο.</string>
+    <string name="profile_performance">Απόδοση</string>
+    <string name="profile_performance_desc">Χωρίς θερμικά όρια στην CPU και τη GPU: πλήρης ταχύτητα μέχρι να παρέμβει η προστασία του ίδιου του chip. Προορίζεται για χρήση με εξωτερική ψύξη· χωρίς αυτήν το τηλέφωνο ζεσταίνεται πολύ σε μεγάλες συνεδρίες.</string>
+    <string name="profile_gaming">Παιχνίδια</string>
+    <string name="profile_gaming_desc">Συγκρατεί λίγο τους ταχύτερους πυρήνες της CPU για να αφήσει περισσότερο θερμικό περιθώριο στη GPU και επιβραδύνει τα γραφικά αργότερα από το Ισορροπημένο. Ζεσταίνεται περισσότερο.</string>
+    <string name="apply_failed">Δεν ήταν δυνατή η αλλαγή προφίλ</string>
+    <string name="navigate_up">Πίσω</string>
+    <string name="bypass_title">Φόρτιση bypass</string>
+    <string name="bypass_summary">Λειτουργία του τηλεφώνου από τον φορτιστή χωρίς φόρτιση της μπαταρίας</string>
+    <string name="bypass_intro">Όσο είναι συνδεδεμένος φορτιστής, το τηλέφωνο λειτουργεί απευθείας από αυτόν και η μπαταρία μένει ανέγγιχτη. Λιγότερη θερμότητα σε παιχνίδια και μεγάλες συνεδρίες, και λιγότερη φθορά της μπαταρίας.</string>
+    <string name="bypass_switch">Χρήση φόρτισης bypass</string>
+    <string name="bypass_how">Κατά τη φόρτιση</string>
+    <string name="bypass_how_desc">Η μπαταρία σταματά να φορτίζει και ο φορτιστής τροφοδοτεί το τηλέφωνο. Αν ο φορτιστής δίνει λιγότερα από όσα καταναλώνει το τηλέφωνο, η μπαταρία καλύπτει τη διαφορά.</string>
+    <string name="bypass_floor">Η μπαταρία διατηρείται πάνω από %1$d %%</string>
+    <string name="bypass_floor_desc">Κάτω από %1$d %% η μπαταρία φορτίζει ξανά έως %2$d %% και μετά το bypass συνεχίζεται.</string>
+    <string name="bypass_footer">Τίθεται σε ισχύ μέσα σε λίγα δευτερόλεπτα. Απενεργοποιήστε το για κανονική φόρτιση της μπαταρίας. Λειτουργεί μαζί με τον έλεγχο φόρτισης.</string>
+    <string name="thermal_category_default">Προεπιλεγμένο προφίλ</string>
+    <string name="thermal_category_apps">Προφίλ ανά εφαρμογή</string>
+    <string name="apps_title">Προφίλ εφαρμογών</string>
+    <string name="apps_entry_none">Δώστε σε ένα παιχνίδι ή μια εφαρμογή δικό της προφίλ, που χρησιμοποιείται όσο είναι στην οθόνη</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d εφαρμογή έχει δικό της προφίλ</item>
+        <item quantity="other">%d εφαρμογές έχουν δικό τους προφίλ</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d προφίλ εφαρμογής</item>
+        <item quantity="other">%1$s · %2$d προφίλ εφαρμογών</item>
+    </plurals>
+    <string name="apps_search">Αναζήτηση εφαρμογών</string>
+    <string name="apps_category_custom">Με δικό τους προφίλ</string>
+    <string name="apps_category_all">Όλες οι εφαρμογές</string>
+    <string name="apps_none_found">Δεν βρέθηκαν εφαρμογές</string>
+    <string name="app_uses_default">Προεπιλογή (%1$s)</string>
+    <string name="app_default_option">Χρήση προεπιλογής</string>
+    <string name="app_default_option_desc">Ακολουθεί το προεπιλεγμένο προφίλ, τώρα %1$s</string>
+    <string name="app_footer">Το προφίλ της εφαρμογής χρησιμοποιείται όσο η εφαρμογή είναι στην οθόνη, και σε διαχωρισμένη οθόνη και picture-in-picture (αποφασίζει η εφαρμογή που άνοιξε τελευταία). Οπουδήποτε αλλού, και με την οθόνη σβηστή, ισχύει το προεπιλεγμένο προφίλ. Η αλλαγή διαρκεί περίπου ένα δευτερόλεπτο.</string>
+</resources>

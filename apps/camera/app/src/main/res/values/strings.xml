@@ -17,11 +17,11 @@
     <string name="wb_incandescent">Incandescent</string>
     <string name="wb_manual">Kelvin</string>
 
-    <string name="pro_iso">ISO</string>
+    <string name="pro_iso" translatable="false">ISO</string>
     <string name="pro_shutter">Shutter</string>
     <string name="pro_wb">WB</string>
     <string name="pro_focus">Focus</string>
-    <string name="pro_ev">EV</string>
+    <string name="pro_ev" translatable="false">EV</string>
     <string name="auto">Auto</string>
     <string name="auto_short">A</string>
     <string name="setting_enhanced">Enhanced processing</string>
@@ -40,7 +40,7 @@
     <string name="slow_mo_discard">Discard</string>
     <string name="slow_mo_save">Save</string>
     <string name="slow_mo_hint">Drag handles to choose which part is slowed down</string>
-    <string name="slow_mo_npu_badge">NPU</string>
+    <string name="slow_mo_npu_badge" translatable="false">NPU</string>
     <string name="slow_mo_summary">Slowing %1$s of %2$s → %3$s video (%4$dx)</string>
     <string name="slow_mo_warn_long">Slowing %1$s at %2$d fps produces a %3$s clip (~%4$s to process)</string>
     <string name="slow_mo_warn_instant">Slowing %1$s at %2$d fps produces a %3$s clip (instant save)</string>
@@ -67,7 +67,7 @@
     <string name="lens_macro">Macro</string>
     <string name="cd_flash">Flash</string>
     <string name="cd_timer">Timer</string>
-    <string name="cd_raw">RAW</string>
+    <string name="cd_raw" translatable="false">RAW</string>
     <string name="cd_settings">Settings</string>
     <string name="cd_gallery">Gallery</string>
     <string name="cd_switch_camera">Switch camera</string>
@@ -90,14 +90,14 @@
     <string name="volume_zoom">Zoom</string>
     <string name="volume_volume">Volume</string>
     <string name="setting_codec">Video codec</string>
-    <string name="codec_hevc">HEVC (H.265)</string>
-    <string name="codec_avc">H.264</string>
+    <string name="codec_hevc" translatable="false">HEVC (H.265)</string>
+    <string name="codec_avc" translatable="false">H.264</string>
     <string name="setting_raw">Save RAW (DNG)</string>
     <string name="setting_raw_summary">Saves a DNG next to the JPEG in Pro mode</string>
     <string name="about_version">Version %1$s</string>
     <!-- quick panel (top bar, middle) -->
     <string name="cd_quick">Quick settings</string>
-    <string name="quick_hdr">HDR</string>
+    <string name="quick_hdr" translatable="false">HDR</string>
     <string name="opt_auto">Auto</string>
     <string name="opt_off">Off</string>
     <string name="opt_on">On</string>
@@ -112,5 +112,5 @@
     <string name="quick_blur">Blur</string>
     <string name="portrait_no_service">Portrait needs the ROM\'s depth service (Parts 1.9 or newer)</string>
     <string name="portrait_failed">Saved without the blur: %1$s</string>
-    <string name="quick_raw">RAW (DNG)</string>
+    <string name="quick_raw" translatable="false">RAW (DNG)</string>
 </resources>

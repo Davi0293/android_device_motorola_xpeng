@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Thermisches Profil</string>
+    <string name="thermal_footer">Lege fest, wie das Smartphone Wärme gegen Leistung abwägt: wie früh und wie stark CPU und GPU drosseln, wenn sich die Rückseite erwärmt. Änderungen gelten sofort. Akkuladegrenzen, Modemschutz und die Hardware-Temperaturgrenzen sind in allen Profilen gleich.</string>
+    <string name="profile_cool">Kühl</string>
+    <string name="profile_cool_desc">Drosselt früher und stärker. Liegt am kühlsten in der Hand und schont den Akku unter Last am meisten, bei geringerer Dauerleistung.</string>
+    <string name="profile_balanced">Ausgewogen</string>
+    <string name="profile_balanced_desc">Die Standardeinstellung. Für den Alltag abgestimmt: volle Leistung in kurzen Spitzen, allmähliche Grenzen, wenn das Smartphone warm wird.</string>
+    <string name="profile_performance">Leistung</string>
+    <string name="profile_performance_desc">Keine thermischen Grenzen für CPU und GPU: volle Leistung, bis der chipeigene Schutz eingreift. Für die Nutzung mit einem externen Kühler gedacht; ohne ihn wird das Smartphone bei langen Sitzungen sehr heiß.</string>
+    <string name="profile_gaming">Gaming</string>
+    <string name="profile_gaming_desc">Hält die schnellsten CPU-Kerne etwas zurück, um der GPU mehr Wärmebudget zu lassen, und drosselt die Grafik später als Ausgewogen. Wird wärmer.</string>
+    <string name="apply_failed">Profil konnte nicht geändert werden</string>
+    <string name="navigate_up">Zurück</string>
+    <string name="bypass_title">Bypass-Laden</string>
+    <string name="bypass_summary">Smartphone über das Ladegerät betreiben, ohne den Akku zu laden</string>
+    <string name="bypass_intro">Solange ein Ladegerät angeschlossen ist, läuft das Smartphone direkt darüber und der Akku bleibt unberührt. Weniger Wärme bei Spielen und langen Sitzungen und weniger Akkuverschleiß.</string>
+    <string name="bypass_switch">Bypass-Laden verwenden</string>
+    <string name="bypass_how">Beim Laden</string>
+    <string name="bypass_how_desc">Der Akku wird nicht mehr geladen und das Ladegerät versorgt das Smartphone. Liefert das Ladegerät weniger, als das Smartphone verbraucht, gleicht der Akku die Differenz aus.</string>
+    <string name="bypass_floor">Akku bleibt über %1$d %%</string>
+    <string name="bypass_floor_desc">Unter %1$d %% wird der Akku wieder bis %2$d %% geladen, danach wird der Bypass fortgesetzt.</string>
+    <string name="bypass_footer">Wird innerhalb weniger Sekunden wirksam. Schalte es aus, um den Akku normal zu laden. Funktioniert zusammen mit der Ladesteuerung.</string>
+    <string name="thermal_category_default">Standardprofil</string>
+    <string name="thermal_category_apps">App-spezifische Profile</string>
+    <string name="apps_title">App-Profile</string>
+    <string name="apps_entry_none">Gib einem Spiel oder einer App ein eigenes Profil, das verwendet wird, solange sie auf dem Bildschirm ist</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d App hat ein eigenes Profil</item>
+        <item quantity="other">%d Apps haben ein eigenes Profil</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d App-Profil</item>
+        <item quantity="other">%1$s · %2$d App-Profile</item>
+    </plurals>
+    <string name="apps_search">Apps suchen</string>
+    <string name="apps_category_custom">Mit eigenem Profil</string>
+    <string name="apps_category_all">Alle Apps</string>
+    <string name="apps_none_found">Keine Apps gefunden</string>
+    <string name="app_uses_default">Standard (%1$s)</string>
+    <string name="app_default_option">Standard verwenden</string>
+    <string name="app_default_option_desc">Folgt dem Standardprofil, derzeit %1$s</string>
+    <string name="app_footer">Das Profil der App wird verwendet, solange sie auf dem Bildschirm ist, auch im Splitscreen und im Bild-im-Bild-Modus (die zuletzt geöffnete App entscheidet). Überall sonst und bei ausgeschaltetem Bildschirm gilt das Standardprofil. Der Wechsel dauert etwa eine Sekunde.</string>
+</resources>

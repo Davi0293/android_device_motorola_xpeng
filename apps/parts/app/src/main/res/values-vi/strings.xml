@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Cấu hình nhiệt</string>
+    <string name="thermal_footer">Chọn cách điện thoại cân bằng giữa nhiệt độ và tốc độ: CPU và GPU giảm tốc sớm đến đâu và nhiều đến đâu khi mặt lưng điện thoại nóng lên. Thay đổi có hiệu lực ngay. Giới hạn sạc pin, bảo vệ modem và giới hạn nhiệt độ phần cứng giống nhau ở mọi cấu hình.</string>
+    <string name="profile_cool">Mát</string>
+    <string name="profile_cool_desc">Giảm tốc sớm hơn và nhiều hơn. Mát nhất khi cầm và nhẹ nhàng nhất với pin khi tải nặng, hiệu năng duy trì thấp hơn.</string>
+    <string name="profile_balanced">Cân bằng</string>
+    <string name="profile_balanced_desc">Mặc định. Tinh chỉnh cho sử dụng hằng ngày: tốc độ tối đa trong thời gian ngắn, giới hạn dần khi điện thoại nóng lên.</string>
+    <string name="profile_performance">Hiệu năng</string>
+    <string name="profile_performance_desc">Không giới hạn nhiệt cho CPU và GPU: tốc độ tối đa cho đến khi cơ chế bảo vệ của chip can thiệp. Dành cho sử dụng với quạt tản nhiệt ngoài; nếu không có, điện thoại sẽ rất nóng khi dùng lâu.</string>
+    <string name="profile_gaming">Chơi game</string>
+    <string name="profile_gaming_desc">Kìm nhẹ các nhân CPU nhanh nhất để dành thêm ngân sách nhiệt cho GPU và giảm tốc đồ họa muộn hơn Cân bằng. Ấm hơn.</string>
+    <string name="apply_failed">Không thể thay đổi cấu hình</string>
+    <string name="navigate_up">Quay lại</string>
+    <string name="bypass_title">Sạc bypass</string>
+    <string name="bypass_summary">Chạy điện thoại bằng bộ sạc mà không sạc pin</string>
+    <string name="bypass_intro">Khi cắm sạc, điện thoại chạy trực tiếp bằng bộ sạc và không dùng pin. Ít nóng hơn khi chơi game và dùng lâu, pin cũng ít chai hơn.</string>
+    <string name="bypass_switch">Dùng sạc bypass</string>
+    <string name="bypass_how">Khi đang sạc</string>
+    <string name="bypass_how_desc">Pin ngừng sạc và bộ sạc cấp điện cho điện thoại. Nếu bộ sạc cấp ít hơn mức điện thoại dùng, pin sẽ bù phần chênh lệch.</string>
+    <string name="bypass_floor">Pin được giữ trên %1$d %%</string>
+    <string name="bypass_floor_desc">Dưới %1$d %% pin sẽ sạc lại đến %2$d %%, sau đó bypass tiếp tục.</string>
+    <string name="bypass_footer">Có hiệu lực trong vài giây. Tắt để sạc pin bình thường. Hoạt động cùng tính năng kiểm soát sạc.</string>
+    <string name="thermal_category_default">Cấu hình mặc định</string>
+    <string name="thermal_category_apps">Cấu hình theo ứng dụng</string>
+    <string name="apps_title">Cấu hình ứng dụng</string>
+    <string name="apps_entry_none">Đặt cho game hoặc ứng dụng cấu hình riêng, dùng khi nó đang hiển thị</string>
+    <plurals name="apps_entry_count">
+        <item quantity="other">%d ứng dụng có cấu hình riêng</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="other">%1$s · %2$d cấu hình ứng dụng</item>
+    </plurals>
+    <string name="apps_search">Tìm ứng dụng</string>
+    <string name="apps_category_custom">Có cấu hình riêng</string>
+    <string name="apps_category_all">Tất cả ứng dụng</string>
+    <string name="apps_none_found">Không tìm thấy ứng dụng</string>
+    <string name="app_uses_default">Mặc định (%1$s)</string>
+    <string name="app_default_option">Dùng mặc định</string>
+    <string name="app_default_option_desc">Theo cấu hình mặc định, hiện là %1$s</string>
+    <string name="app_footer">Cấu hình của ứng dụng được dùng khi ứng dụng đang hiển thị, kể cả ở chế độ chia đôi màn hình và hình trong hình (ứng dụng mở gần nhất quyết định). Ở mọi trường hợp khác, và khi tắt màn hình, cấu hình mặc định được áp dụng. Việc chuyển đổi mất khoảng một giây.</string>
+</resources>

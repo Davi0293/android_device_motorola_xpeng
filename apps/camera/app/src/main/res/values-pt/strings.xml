@@ -17,11 +17,9 @@
     <string name="wb_incandescent">Incandescente</string>
     <string name="wb_manual">Kelvin</string>
 
-    <string name="pro_iso">ISO</string>
     <string name="pro_shutter">Obturador</string>
-    <string name="pro_wb">Branco</string>
+    <string name="pro_wb">BB</string>
     <string name="pro_focus">Foco</string>
-    <string name="pro_ev">EV</string>
     <string name="auto">Auto</string>
     <string name="auto_short">A</string>
     <string name="setting_enhanced">Processamento aprimorado</string>
@@ -40,7 +38,6 @@
     <string name="slow_mo_discard">Descartar</string>
     <string name="slow_mo_save">Salvar</string>
     <string name="slow_mo_hint">Arraste as alças para escolher o trecho em câmera lenta</string>
-    <string name="slow_mo_npu_badge">NPU</string>
     <string name="slow_mo_summary">Câmera lenta em %1$s de %2$s → vídeo de %3$s (%4$dx)</string>
     <string name="slow_mo_warn_long">%1$s em %2$d qps gera um vídeo de %3$s (~%4$s para processar)</string>
     <string name="slow_mo_warn_instant">%1$s em %2$d qps gera um vídeo de %3$s (salvamento rápido)</string>
@@ -54,7 +51,7 @@
     <string name="slow_mo_export_cancelling">Cancelando…</string>
     <string name="slow_mo_saved">Vídeo em câmera lenta salvo</string>
     <string name="mode_timelapse">Timelapse</string>
-    <string name="setting_location">Salvar local</string>
+    <string name="setting_location">Salvar localização</string>
     <string name="setting_location_summary">Adiciona onde a foto ou o vídeo foi feito</string>
     <string name="code_copied">Copiado</string>
     <string name="processing_channel">Processamento</string>
@@ -67,7 +64,6 @@
     <string name="lens_macro">Macro</string>
     <string name="cd_flash">Flash</string>
     <string name="cd_timer">Temporizador</string>
-    <string name="cd_raw">RAW</string>
     <string name="cd_settings">Configurações</string>
     <string name="cd_gallery">Galeria</string>
     <string name="cd_switch_camera">Alternar câmera</string>
@@ -90,14 +86,11 @@
     <string name="volume_zoom">Zoom</string>
     <string name="volume_volume">Volume</string>
     <string name="setting_codec">Codec de vídeo</string>
-    <string name="codec_hevc">HEVC (H.265)</string>
-    <string name="codec_avc">H.264</string>
     <string name="setting_raw">Salvar RAW (DNG)</string>
     <string name="setting_raw_summary">Salva um DNG junto ao JPEG no modo Pro</string>
     <string name="about_version">Versão %1$s</string>
     <!-- quick panel (top bar, middle) -->
     <string name="cd_quick">Ajustes rápidos</string>
-    <string name="quick_hdr">HDR</string>
     <string name="opt_auto">Auto</string>
     <string name="opt_off">Desligado</string>
     <string name="opt_on">Ligado</string>
@@ -112,5 +105,4 @@
     <string name="quick_blur">Desfoque</string>
     <string name="portrait_no_service">O Retrato precisa do serviço de profundidade da ROM (Parts 1.9 ou mais novo)</string>
     <string name="portrait_failed">Salva sem o desfoque: %1$s</string>
-    <string name="quick_raw">RAW (DNG)</string>
 </resources>

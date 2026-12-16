@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Xpeng Parts</string>
+    <string name="app_name" translatable="false">Xpeng Parts</string>
     <string name="thermal_title">Thermal profile</string>
     <string name="thermal_footer">Choose how the phone trades heat for speed: how early and how much the CPU and GPU slow down as the back of the phone warms up. Changes apply immediately. Battery charging limits, modem protection and the hardware temperature limits are the same in every profile.</string>
     <string name="profile_cool">Cool</string>

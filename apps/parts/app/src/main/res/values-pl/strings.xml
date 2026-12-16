@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Profil termiczny</string>
+    <string name="thermal_footer">Wybierz, jak telefon równoważy ciepło i szybkość: jak wcześnie i jak bardzo CPU i GPU zwalniają, gdy tył telefonu się nagrzewa. Zmiany działają od razu. Limity ładowania baterii, ochrona modemu i sprzętowe limity temperatury są takie same w każdym profilu.</string>
+    <string name="profile_cool">Chłodny</string>
+    <string name="profile_cool_desc">Zwalnia wcześniej i mocniej. Najchłodniejszy w dłoni i najłagodniejszy dla baterii pod obciążeniem, kosztem niższej wydajności ciągłej.</string>
+    <string name="profile_balanced">Zrównoważony</string>
+    <string name="profile_balanced_desc">Domyślny. Dostrojony do codziennego użytku: pełna szybkość w krótkich zrywach, stopniowe limity w miarę nagrzewania telefonu.</string>
+    <string name="profile_performance">Wydajność</string>
+    <string name="profile_performance_desc">Brak limitów termicznych dla CPU i GPU: pełna szybkość, dopóki nie zadziała ochrona samego układu. Przeznaczony do pracy z zewnętrznym chłodzeniem; bez niego telefon bardzo się nagrzewa podczas długich sesji.</string>
+    <string name="profile_gaming">Gry</string>
+    <string name="profile_gaming_desc">Lekko przytrzymuje najszybsze rdzenie CPU, aby zostawić GPU więcej zapasu termicznego, i zwalnia grafikę później niż Zrównoważony. Grzeje się bardziej.</string>
+    <string name="apply_failed">Nie udało się zmienić profilu</string>
+    <string name="navigate_up">Wstecz</string>
+    <string name="bypass_title">Ładowanie bypass</string>
+    <string name="bypass_summary">Zasilaj telefon z ładowarki bez ładowania baterii</string>
+    <string name="bypass_intro">Gdy ładowarka jest podłączona, telefon działa bezpośrednio z niej, a bateria pozostaje nietknięta. Mniej ciepła podczas gier i długich sesji oraz mniejsze zużycie baterii.</string>
+    <string name="bypass_switch">Używaj ładowania bypass</string>
+    <string name="bypass_how">Podczas ładowania</string>
+    <string name="bypass_how_desc">Bateria przestaje się ładować, a ładowarka zasila telefon. Jeśli ładowarka dostarcza mniej, niż zużywa telefon, bateria pokrywa różnicę.</string>
+    <string name="bypass_floor">Bateria utrzymywana powyżej %1$d %%</string>
+    <string name="bypass_floor_desc">Poniżej %1$d %% bateria znów ładuje się do %2$d %%, a potem bypass zostaje wznowiony.</string>
+    <string name="bypass_footer">Zaczyna działać w ciągu kilku sekund. Wyłącz, aby ładować baterię normalnie. Działa razem z kontrolą ładowania.</string>
+    <string name="thermal_category_default">Profil domyślny</string>
+    <string name="thermal_category_apps">Profile aplikacji</string>
+    <string name="apps_title">Profile aplikacji</string>
+    <string name="apps_entry_none">Nadaj grze lub aplikacji własny profil, używany, gdy jest na ekranie</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d aplikacja ma własny profil</item>
+        <item quantity="few">%d aplikacje mają własny profil</item>
+        <item quantity="many">%d aplikacji ma własny profil</item>
+        <item quantity="other">%d aplikacji ma własny profil</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d profil aplikacji</item>
+        <item quantity="few">%1$s · %2$d profile aplikacji</item>
+        <item quantity="many">%1$s · %2$d profili aplikacji</item>
+        <item quantity="other">%1$s · %2$d profilu aplikacji</item>
+    </plurals>
+    <string name="apps_search">Szukaj aplikacji</string>
+    <string name="apps_category_custom">Z własnym profilem</string>
+    <string name="apps_category_all">Wszystkie aplikacje</string>
+    <string name="apps_none_found">Nie znaleziono aplikacji</string>
+    <string name="app_uses_default">Domyślny (%1$s)</string>
+    <string name="app_default_option">Użyj domyślnego</string>
+    <string name="app_default_option_desc">Korzysta z profilu domyślnego, obecnie %1$s</string>
+    <string name="app_footer">Profil aplikacji jest używany, gdy aplikacja jest na ekranie, także na podzielonym ekranie i w trybie obraz w obrazie (decyduje ostatnio otwarta aplikacja). W pozostałych przypadkach oraz przy wyłączonym ekranie obowiązuje profil domyślny. Przełączenie trwa około sekundy.</string>
+</resources>

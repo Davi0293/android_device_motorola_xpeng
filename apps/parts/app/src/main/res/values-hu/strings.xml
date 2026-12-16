@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Hőprofil</string>
+    <string name="thermal_footer">Válassza ki, hogyan egyensúlyoz a telefon a hő és a sebesség között: mennyire korán és mennyire lassul a CPU és a GPU, ahogy a telefon hátulja melegszik. A módosítások azonnal érvényesek. Az akkumulátor töltési korlátai, a modem védelme és a hardveres hőmérsékleti határok minden profilban azonosak.</string>
+    <string name="profile_cool">Hűvös</string>
+    <string name="profile_cool_desc">Korábban és jobban lassít. A leghűvösebb kézben, és terhelés alatt a legkíméletesebb az akkumulátorhoz, alacsonyabb tartós teljesítménnyel.</string>
+    <string name="profile_balanced">Kiegyensúlyozott</string>
+    <string name="profile_balanced_desc">Az alapértelmezett. Mindennapi használatra hangolva: teljes sebesség rövid szakaszokban, fokozatos korlátozás, ahogy a telefon melegszik.</string>
+    <string name="profile_performance">Teljesítmény</string>
+    <string name="profile_performance_desc">Nincs hőkorlát a CPU-n és a GPU-n: teljes sebesség, amíg a chip saját védelme közbe nem lép. Külső hűtővel való használatra; anélkül a telefon hosszú használat során nagyon felforrósodik.</string>
+    <string name="profile_gaming">Játék</string>
+    <string name="profile_gaming_desc">Kissé visszafogja a leggyorsabb CPU-magokat, hogy több hőkeret maradjon a GPU-nak, és a grafikát később lassítja, mint a Kiegyensúlyozott. Melegebb.</string>
+    <string name="apply_failed">Nem sikerült módosítani a profilt</string>
+    <string name="navigate_up">Vissza</string>
+    <string name="bypass_title">Bypass töltés</string>
+    <string name="bypass_summary">A telefon a töltőről működik, az akkumulátor töltése nélkül</string>
+    <string name="bypass_intro">Amíg töltő van csatlakoztatva, a telefon közvetlenül arról működik, az akkumulátort pedig nem használja. Kevesebb hő játék és hosszú használat közben, és kisebb akkumulátorkopás.</string>
+    <string name="bypass_switch">Bypass töltés használata</string>
+    <string name="bypass_how">Töltés közben</string>
+    <string name="bypass_how_desc">Az akkumulátor töltése leáll, és a töltő táplálja a telefont. Ha a töltő kevesebbet ad, mint amennyit a telefon fogyaszt, az akkumulátor pótolja a különbséget.</string>
+    <string name="bypass_floor">Akkumulátor %1$d %% felett tartva</string>
+    <string name="bypass_floor_desc">%1$d %% alatt az akkumulátor ismét %2$d %%-ig töltődik, majd a bypass folytatódik.</string>
+    <string name="bypass_footer">Néhány másodpercen belül életbe lép. Kapcsolja ki az akkumulátor normál töltéséhez. A töltésvezérléssel együtt működik.</string>
+    <string name="thermal_category_default">Alapértelmezett profil</string>
+    <string name="thermal_category_apps">Alkalmazásonkénti profilok</string>
+    <string name="apps_title">Alkalmazásprofilok</string>
+    <string name="apps_entry_none">Adjon egy játéknak vagy alkalmazásnak saját profilt, amely akkor érvényes, amikor a képernyőn van</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d alkalmazásnak van saját profilja</item>
+        <item quantity="other">%d alkalmazásnak van saját profilja</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d alkalmazásprofil</item>
+        <item quantity="other">%1$s · %2$d alkalmazásprofil</item>
+    </plurals>
+    <string name="apps_search">Alkalmazások keresése</string>
+    <string name="apps_category_custom">Saját profillal</string>
+    <string name="apps_category_all">Minden alkalmazás</string>
+    <string name="apps_none_found">Nincs találat</string>
+    <string name="app_uses_default">Alapértelmezett (%1$s)</string>
+    <string name="app_default_option">Alapértelmezett használata</string>
+    <string name="app_default_option_desc">Az alapértelmezett profilt követi, jelenleg: %1$s</string>
+    <string name="app_footer">Az alkalmazás profilja akkor érvényes, amikor az alkalmazás a képernyőn van, osztott képernyőn és kép a képben módban is (a legutóbb megnyitott alkalmazás dönt). Minden más esetben, és kikapcsolt képernyőnél, az alapértelmezett profil érvényes. A váltás körülbelül egy másodpercig tart.</string>
+</resources>

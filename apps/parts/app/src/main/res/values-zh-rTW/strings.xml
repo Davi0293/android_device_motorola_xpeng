@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">溫控設定檔</string>
+    <string name="thermal_footer">選擇手機如何在發熱與速度之間取捨：隨著手機背面變熱，CPU 和 GPU 多早降速、降多少。變更會立即生效。電池充電限制、數據機保護和硬體溫度上限在所有設定檔中都相同。</string>
+    <string name="profile_cool">涼爽</string>
+    <string name="profile_cool_desc">更早、更多地降速。握持時最涼爽，高負載時對電池最友善，但持續效能較低。</string>
+    <string name="profile_balanced">平衡</string>
+    <string name="profile_balanced_desc">預設設定檔。針對日常使用調校：短時間全速運作，手機變熱後逐步限制。</string>
+    <string name="profile_performance">效能</string>
+    <string name="profile_performance_desc">CPU 和 GPU 無溫控限制：全速運作，直到晶片本身的保護機制介入。適合搭配外接散熱器使用；沒有散熱器時，長時間使用手機會非常燙。</string>
+    <string name="profile_gaming">遊戲</string>
+    <string name="profile_gaming_desc">稍微壓抑最快的 CPU 核心，把更多散熱餘裕留給 GPU，並比平衡模式更晚降低圖形速度。溫度較高。</string>
+    <string name="apply_failed">無法變更設定檔</string>
+    <string name="navigate_up">返回</string>
+    <string name="bypass_title">旁路充電</string>
+    <string name="bypass_summary">由充電器直接為手機供電，不為電池充電</string>
+    <string name="bypass_intro">連接充電器時，手機直接由充電器供電，電池不參與運作。玩遊戲和長時間使用時發熱較少，電池耗損也較小。</string>
+    <string name="bypass_switch">使用旁路充電</string>
+    <string name="bypass_how">充電時</string>
+    <string name="bypass_how_desc">電池停止充電，由充電器為手機供電。如果充電器提供的電力少於手機消耗，差額由電池補足。</string>
+    <string name="bypass_floor">電池電量維持在 %1$d %% 以上</string>
+    <string name="bypass_floor_desc">低於 %1$d %% 時電池會重新充電至 %2$d %%，然後恢復旁路。</string>
+    <string name="bypass_footer">幾秒內生效。關閉後電池會正常充電。可與充電控制搭配使用。</string>
+    <string name="thermal_category_default">預設設定檔</string>
+    <string name="thermal_category_apps">個別應用程式設定檔</string>
+    <string name="apps_title">應用程式設定檔</string>
+    <string name="apps_entry_none">為遊戲或應用程式設定專屬設定檔，在其顯示於螢幕上時使用</string>
+    <plurals name="apps_entry_count">
+        <item quantity="other">%d 個應用程式有專屬設定檔</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="other">%1$s · %2$d 個應用程式設定檔</item>
+    </plurals>
+    <string name="apps_search">搜尋應用程式</string>
+    <string name="apps_category_custom">有專屬設定檔</string>
+    <string name="apps_category_all">所有應用程式</string>
+    <string name="apps_none_found">找不到應用程式</string>
+    <string name="app_uses_default">預設（%1$s）</string>
+    <string name="app_default_option">使用預設設定檔</string>
+    <string name="app_default_option_desc">依照預設設定檔，目前為%1$s</string>
+    <string name="app_footer">應用程式顯示在螢幕上時會使用其設定檔，分割畫面和子母畫面模式下也一樣（以最後開啟的應用程式為準）。其他情況以及螢幕關閉時，會套用預設設定檔。切換大約需要一秒。</string>
+</resources>

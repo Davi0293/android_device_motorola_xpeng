@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">פרופיל תרמי</string>
+    <string name="thermal_footer">בחירה איך הטלפון מאזן בין חום למהירות: כמה מוקדם ובאיזו מידה המעבד וה-GPU מאטים ככל שגב הטלפון מתחמם. השינויים חלים מיד. מגבלות טעינת הסוללה, הגנת המודם ומגבלות הטמפרטורה של החומרה זהות בכל הפרופילים.</string>
+    <string name="profile_cool">קריר</string>
+    <string name="profile_cool_desc">מאט מוקדם יותר ויותר. הקריר ביותר להחזקה והעדין ביותר לסוללה בעומס, עם ביצועים מתמשכים נמוכים יותר.</string>
+    <string name="profile_balanced">מאוזן</string>
+    <string name="profile_balanced_desc">ברירת המחדל. מכוונן לשימוש יומיומי: מהירות מלאה בפרצים קצרים, מגבלות הדרגתיות ככל שהטלפון מתחמם.</string>
+    <string name="profile_performance">ביצועים</string>
+    <string name="profile_performance_desc">ללא מגבלות תרמיות על המעבד וה-GPU: מהירות מלאה עד שההגנה של השבב עצמו נכנסת לפעולה. מיועד לשימוש עם מקרר חיצוני; בלעדיו הטלפון מתחמם מאוד בשימוש ממושך.</string>
+    <string name="profile_gaming">משחקים</string>
+    <string name="profile_gaming_desc">מרסן מעט את ליבות המעבד המהירות ביותר כדי להשאיר יותר תקציב חום ל-GPU, ומאט את הגרפיקה מאוחר יותר מאשר מאוזן. חם יותר.</string>
+    <string name="apply_failed">לא ניתן לשנות את הפרופיל</string>
+    <string name="navigate_up">חזרה</string>
+    <string name="bypass_title">טעינה עוקפת</string>
+    <string name="bypass_summary">הפעלת הטלפון מהמטען בלי לטעון את הסוללה</string>
+    <string name="bypass_intro">כשמטען מחובר, הטלפון פועל ישירות ממנו והסוללה לא בשימוש. פחות חום במשחקים ובשימוש ממושך, ופחות בלאי של הסוללה.</string>
+    <string name="bypass_switch">שימוש בטעינה עוקפת</string>
+    <string name="bypass_how">בזמן טעינה</string>
+    <string name="bypass_how_desc">הסוללה מפסיקה להיטען והמטען מזין את הטלפון. אם המטען מספק פחות ממה שהטלפון צורך, הסוללה משלימה את ההפרש.</string>
+    <string name="bypass_floor">הסוללה נשמרת מעל %1$d %%</string>
+    <string name="bypass_floor_desc">מתחת ל-%1$d %% הסוללה נטענת שוב עד %2$d %%, ואז הטעינה העוקפת ממשיכה.</string>
+    <string name="bypass_footer">נכנס לתוקף תוך כמה שניות. יש לכבות כדי לטעון את הסוללה כרגיל. פועל יחד עם בקרת הטעינה.</string>
+    <string name="thermal_category_default">פרופיל ברירת מחדל</string>
+    <string name="thermal_category_apps">פרופילים לפי אפליקציה</string>
+    <string name="apps_title">פרופילי אפליקציות</string>
+    <string name="apps_entry_none">אפשר לתת למשחק או לאפליקציה פרופיל משלהם, שמשמש בזמן שהם מוצגים במסך</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">ל-%d אפליקציה יש פרופיל משלה</item>
+        <item quantity="two">ל-%d אפליקציות יש פרופיל משלהן</item>
+        <item quantity="other">ל-%d אפליקציות יש פרופיל משלהן</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d פרופיל אפליקציה</item>
+        <item quantity="two">%1$s · %2$d פרופילי אפליקציות</item>
+        <item quantity="other">%1$s · %2$d פרופילי אפליקציות</item>
+    </plurals>
+    <string name="apps_search">חיפוש אפליקציות</string>
+    <string name="apps_category_custom">עם פרופיל משלהן</string>
+    <string name="apps_category_all">כל האפליקציות</string>
+    <string name="apps_none_found">לא נמצאו אפליקציות</string>
+    <string name="app_uses_default">ברירת מחדל (%1$s)</string>
+    <string name="app_default_option">שימוש בברירת המחדל</string>
+    <string name="app_default_option_desc">לפי פרופיל ברירת המחדל, כרגע %1$s</string>
+    <string name="app_footer">הפרופיל של האפליקציה משמש בזמן שהיא מוצגת במסך, גם במסך מפוצל ובתמונה בתוך תמונה (האפליקציה שנפתחה אחרונה קובעת). בכל מקום אחר, וכשהמסך כבוי, חל פרופיל ברירת המחדל. המעבר נמשך כשנייה.</string>
+</resources>

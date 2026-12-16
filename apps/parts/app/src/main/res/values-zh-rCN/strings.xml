@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">温控配置</string>
+    <string name="thermal_footer">选择手机如何在发热和速度之间取舍：随着手机背面变热，CPU 和 GPU 多早降速、降多少。更改会立即生效。电池充电限制、调制解调器保护和硬件温度上限在所有配置中都相同。</string>
+    <string name="profile_cool">清凉</string>
+    <string name="profile_cool_desc">更早、更多地降速。握持最凉爽，高负载时对电池最友好，但持续性能较低。</string>
+    <string name="profile_balanced">均衡</string>
+    <string name="profile_balanced_desc">默认配置。针对日常使用调校：短时间全速运行，手机变热后逐步限制。</string>
+    <string name="profile_performance">性能</string>
+    <string name="profile_performance_desc">CPU 和 GPU 无温控限制：全速运行，直到芯片自身的保护介入。适合搭配外置散热器使用；没有散热器时，长时间使用手机会非常烫。</string>
+    <string name="profile_gaming">游戏</string>
+    <string name="profile_gaming_desc">稍微压制最快的 CPU 核心，把更多热量预算留给 GPU，并比均衡模式更晚降低图形速度。温度更高。</string>
+    <string name="apply_failed">无法更改配置</string>
+    <string name="navigate_up">返回</string>
+    <string name="bypass_title">旁路充电</string>
+    <string name="bypass_summary">由充电器直接为手机供电，不给电池充电</string>
+    <string name="bypass_intro">连接充电器时，手机直接由充电器供电，电池不参与工作。玩游戏和长时间使用时发热更少，电池损耗也更小。</string>
+    <string name="bypass_switch">使用旁路充电</string>
+    <string name="bypass_how">充电时</string>
+    <string name="bypass_how_desc">电池停止充电，由充电器为手机供电。如果充电器提供的电量少于手机消耗，差额由电池补足。</string>
+    <string name="bypass_floor">电池电量保持在 %1$d %% 以上</string>
+    <string name="bypass_floor_desc">低于 %1$d %% 时电池会重新充电至 %2$d %%，然后恢复旁路。</string>
+    <string name="bypass_footer">几秒内生效。关闭后电池正常充电。可与充电控制配合使用。</string>
+    <string name="thermal_category_default">默认配置</string>
+    <string name="thermal_category_apps">按应用配置</string>
+    <string name="apps_title">应用配置</string>
+    <string name="apps_entry_none">为游戏或应用设置专属配置，在其显示于屏幕上时使用</string>
+    <plurals name="apps_entry_count">
+        <item quantity="other">%d 个应用有专属配置</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="other">%1$s · %2$d 个应用配置</item>
+    </plurals>
+    <string name="apps_search">搜索应用</string>
+    <string name="apps_category_custom">有专属配置</string>
+    <string name="apps_category_all">所有应用</string>
+    <string name="apps_none_found">未找到应用</string>
+    <string name="app_uses_default">默认（%1$s）</string>
+    <string name="app_default_option">使用默认配置</string>
+    <string name="app_default_option_desc">跟随默认配置，当前为%1$s</string>
+    <string name="app_footer">应用显示在屏幕上时使用其配置，分屏和画中画模式下同样适用（以最后打开的应用为准）。其他情况下以及屏幕关闭时，使用默认配置。切换大约需要一秒。</string>
+</resources>

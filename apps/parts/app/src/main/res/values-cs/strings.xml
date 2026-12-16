@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Teplotní profil</string>
+    <string name="thermal_footer">Zvolte, jak telefon vyvažuje teplo a rychlost: jak brzy a jak moc CPU a GPU zpomalí, když se zadní strana telefonu zahřeje. Změny platí okamžitě. Limity nabíjení baterie, ochrana modemu a hardwarové teplotní limity jsou ve všech profilech stejné.</string>
+    <string name="profile_cool">Chladný</string>
+    <string name="profile_cool_desc">Zpomaluje dříve a víc. Nejchladnější do ruky a nejšetrnější k baterii při zátěži, s nižším trvalým výkonem.</string>
+    <string name="profile_balanced">Vyvážený</string>
+    <string name="profile_balanced_desc">Výchozí. Vyladěný pro každodenní použití: plná rychlost v krátkých nárazech, postupné limity, jak se telefon zahřívá.</string>
+    <string name="profile_performance">Výkon</string>
+    <string name="profile_performance_desc">Žádné teplotní limity CPU a GPU: plná rychlost, dokud nezasáhne vlastní ochrana čipu. Určeno pro použití s externím chladičem; bez něj se telefon při dlouhém používání velmi zahřeje.</string>
+    <string name="profile_gaming">Hraní</string>
+    <string name="profile_gaming_desc">Mírně přibrzdí nejrychlejší jádra CPU, aby GPU zbylo víc tepelné rezervy, a grafiku zpomaluje později než Vyvážený. Hřeje víc.</string>
+    <string name="apply_failed">Profil se nepodařilo změnit</string>
+    <string name="navigate_up">Zpět</string>
+    <string name="bypass_title">Bypass nabíjení</string>
+    <string name="bypass_summary">Napájet telefon z nabíječky bez nabíjení baterie</string>
+    <string name="bypass_intro">Když je připojena nabíječka, telefon běží přímo z ní a baterie zůstává v klidu. Méně tepla při hraní a dlouhém používání a menší opotřebení baterie.</string>
+    <string name="bypass_switch">Používat bypass nabíjení</string>
+    <string name="bypass_how">Během nabíjení</string>
+    <string name="bypass_how_desc">Baterie se přestane nabíjet a telefon napájí nabíječka. Pokud nabíječka dodává méně, než telefon spotřebuje, rozdíl pokryje baterie.</string>
+    <string name="bypass_floor">Baterie udržována nad %1$d %%</string>
+    <string name="bypass_floor_desc">Pod %1$d %% se baterie znovu nabije na %2$d %% a pak bypass pokračuje.</string>
+    <string name="bypass_footer">Projeví se během několika sekund. Vypněte pro běžné nabíjení baterie. Funguje společně s řízením nabíjení.</string>
+    <string name="thermal_category_default">Výchozí profil</string>
+    <string name="thermal_category_apps">Profily aplikací</string>
+    <string name="apps_title">Profily aplikací</string>
+    <string name="apps_entry_none">Přiřaďte hře nebo aplikaci vlastní profil, který se použije, když je na obrazovce</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d aplikace má vlastní profil</item>
+        <item quantity="few">%d aplikace mají vlastní profil</item>
+        <item quantity="many">%d aplikace má vlastní profil</item>
+        <item quantity="other">%d aplikací má vlastní profil</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d profil aplikace</item>
+        <item quantity="few">%1$s · %2$d profily aplikací</item>
+        <item quantity="many">%1$s · %2$d profilu aplikací</item>
+        <item quantity="other">%1$s · %2$d profilů aplikací</item>
+    </plurals>
+    <string name="apps_search">Hledat aplikace</string>
+    <string name="apps_category_custom">S vlastním profilem</string>
+    <string name="apps_category_all">Všechny aplikace</string>
+    <string name="apps_none_found">Nebyly nalezeny žádné aplikace</string>
+    <string name="app_uses_default">Výchozí (%1$s)</string>
+    <string name="app_default_option">Použít výchozí</string>
+    <string name="app_default_option_desc">Řídí se výchozím profilem, nyní %1$s</string>
+    <string name="app_footer">Profil aplikace se používá, když je aplikace na obrazovce, i v rozdělené obrazovce a v režimu obraz v obraze (rozhoduje naposledy otevřená aplikace). Jinde a při vypnuté obrazovce platí výchozí profil. Přepnutí trvá asi sekundu.</string>
+</resources>

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">الملف الحراري</string>
+    <string name="thermal_footer">اختر كيف يوازن الهاتف بين الحرارة والسرعة: متى ومقدار إبطاء المعالج ووحدة الرسومات مع ارتفاع حرارة ظهر الهاتف. تُطبَّق التغييرات فورًا. حدود شحن البطارية وحماية المودم وحدود الحرارة في العتاد متماثلة في كل الملفات.</string>
+    <string name="profile_cool">بارد</string>
+    <string name="profile_cool_desc">يُبطئ مبكرًا وبدرجة أكبر. الأبرد في اليد والألطف على البطارية تحت الضغط، مع أداء مستمر أقل.</string>
+    <string name="profile_balanced">متوازن</string>
+    <string name="profile_balanced_desc">الافتراضي. مضبوط للاستخدام اليومي: سرعة كاملة لفترات قصيرة، وحدود تدريجية مع ارتفاع حرارة الهاتف.</string>
+    <string name="profile_performance">الأداء</string>
+    <string name="profile_performance_desc">بدون حدود حرارية للمعالج ووحدة الرسومات: سرعة كاملة حتى تتدخل حماية الشريحة نفسها. مخصص للاستخدام مع مبرد خارجي؛ بدونه يسخن الهاتف كثيرًا في الجلسات الطويلة.</string>
+    <string name="profile_gaming">الألعاب</string>
+    <string name="profile_gaming_desc">يكبح أسرع أنوية المعالج قليلًا ليترك هامشًا حراريًا أكبر لوحدة الرسومات، ويُبطئ الرسومات في وقت متأخر أكثر من المتوازن. أكثر سخونة.</string>
+    <string name="apply_failed">تعذّر تغيير الملف</string>
+    <string name="navigate_up">رجوع</string>
+    <string name="bypass_title">الشحن المباشر</string>
+    <string name="bypass_summary">تشغيل الهاتف من الشاحن بدون شحن البطارية</string>
+    <string name="bypass_intro">أثناء توصيل الشاحن، يعمل الهاتف مباشرة منه وتُترك البطارية دون استخدام. حرارة أقل أثناء الألعاب والجلسات الطويلة، وتآكل أقل للبطارية.</string>
+    <string name="bypass_switch">استخدام الشحن المباشر</string>
+    <string name="bypass_how">أثناء الشحن</string>
+    <string name="bypass_how_desc">تتوقف البطارية عن الشحن ويغذي الشاحن الهاتف. إذا كان الشاحن يوفر أقل مما يستهلكه الهاتف، تغطي البطارية الفرق.</string>
+    <string name="bypass_floor">تبقى البطارية فوق %1$d %%</string>
+    <string name="bypass_floor_desc">تحت %1$d %% تُشحن البطارية مجددًا حتى %2$d %%، ثم يُستأنف الشحن المباشر.</string>
+    <string name="bypass_footer">يسري خلال ثوانٍ. أوقفه لشحن البطارية بشكل طبيعي. يعمل مع التحكم في الشحن.</string>
+    <string name="thermal_category_default">الملف الافتراضي</string>
+    <string name="thermal_category_apps">ملفات لكل تطبيق</string>
+    <string name="apps_title">ملفات التطبيقات</string>
+    <string name="apps_entry_none">امنح لعبة أو تطبيقًا ملفًا خاصًا به، يُستخدم أثناء ظهوره على الشاشة</string>
+    <plurals name="apps_entry_count">
+        <item quantity="zero">لا تطبيقات لها ملف خاص (%d)</item>
+        <item quantity="one">تطبيق واحد له ملف خاص (%d)</item>
+        <item quantity="two">تطبيقان لهما ملف خاص (%d)</item>
+        <item quantity="few">%d تطبيقات لها ملف خاص</item>
+        <item quantity="many">%d تطبيقًا لها ملف خاص</item>
+        <item quantity="other">%d تطبيق لها ملف خاص</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="zero">%1$s · %2$d ملف تطبيقات</item>
+        <item quantity="one">%1$s · ملف تطبيق واحد (%2$d)</item>
+        <item quantity="two">%1$s · ملفا تطبيقين (%2$d)</item>
+        <item quantity="few">%1$s · %2$d ملفات تطبيقات</item>
+        <item quantity="many">%1$s · %2$d ملفًا للتطبيقات</item>
+        <item quantity="other">%1$s · %2$d ملف تطبيقات</item>
+    </plurals>
+    <string name="apps_search">البحث في التطبيقات</string>
+    <string name="apps_category_custom">التي لها ملف خاص</string>
+    <string name="apps_category_all">كل التطبيقات</string>
+    <string name="apps_none_found">لم يتم العثور على تطبيقات</string>
+    <string name="app_uses_default">افتراضي (%1$s)</string>
+    <string name="app_default_option">استخدام الافتراضي</string>
+    <string name="app_default_option_desc">يتبع الملف الافتراضي، حاليًا %1$s</string>
+    <string name="app_footer">يُستخدم ملف التطبيق أثناء ظهوره على الشاشة، وكذلك في وضع تقسيم الشاشة وصورة داخل صورة (يحدد ذلك آخر تطبيق تم فتحه). في كل الحالات الأخرى، ومع إطفاء الشاشة، يُطبَّق الملف الافتراضي. يستغرق التبديل نحو ثانية.</string>
+</resources>

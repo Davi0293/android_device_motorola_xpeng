@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">थर्मल प्रोफ़ाइल</string>
+    <string name="thermal_footer">चुनें कि फ़ोन गर्मी और स्पीड के बीच संतुलन कैसे बनाए: फ़ोन का पिछला हिस्सा गर्म होने पर CPU और GPU कितनी जल्दी और कितना धीमे हों. बदलाव तुरंत लागू होते हैं. बैटरी चार्जिंग की सीमाएं, मॉडेम सुरक्षा और हार्डवेयर तापमान सीमाएं हर प्रोफ़ाइल में एक जैसी रहती हैं.</string>
+    <string name="profile_cool">ठंडा</string>
+    <string name="profile_cool_desc">पहले और ज़्यादा धीमा होता है. हाथ में सबसे ठंडा और लोड में बैटरी के लिए सबसे हल्का, पर लगातार परफ़ॉर्मेंस कम.</string>
+    <string name="profile_balanced">संतुलित</string>
+    <string name="profile_balanced_desc">डिफ़ॉल्ट. रोज़ाना इस्तेमाल के लिए: थोड़े समय के लिए पूरी स्पीड, फ़ोन गर्म होने पर धीरे-धीरे सीमाएं.</string>
+    <string name="profile_performance">परफ़ॉर्मेंस</string>
+    <string name="profile_performance_desc">CPU और GPU पर कोई थर्मल सीमा नहीं: चिप की अपनी सुरक्षा शुरू होने तक पूरी स्पीड. बाहरी कूलर के साथ इस्तेमाल के लिए; उसके बिना लंबे सेशन में फ़ोन बहुत गर्म हो जाता है.</string>
+    <string name="profile_gaming">गेमिंग</string>
+    <string name="profile_gaming_desc">GPU के लिए ज़्यादा थर्मल गुंजाइश छोड़ने के लिए सबसे तेज़ CPU कोर को थोड़ा रोकता है और ग्राफ़िक्स को संतुलित से देर से धीमा करता है. ज़्यादा गर्म चलता है.</string>
+    <string name="apply_failed">प्रोफ़ाइल नहीं बदली जा सकी</string>
+    <string name="navigate_up">वापस जाएं</string>
+    <string name="bypass_title">बायपास चार्जिंग</string>
+    <string name="bypass_summary">बैटरी चार्ज किए बिना फ़ोन को चार्जर से चलाएं</string>
+    <string name="bypass_intro">चार्जर जुड़ा होने पर फ़ोन सीधे उससे चलता है और बैटरी इस्तेमाल नहीं होती. गेम और लंबे सेशन में कम गर्मी और बैटरी की कम घिसावट.</string>
+    <string name="bypass_switch">बायपास चार्जिंग इस्तेमाल करें</string>
+    <string name="bypass_how">चार्जिंग के दौरान</string>
+    <string name="bypass_how_desc">बैटरी चार्ज होना बंद हो जाती है और चार्जर फ़ोन को पावर देता है. अगर चार्जर फ़ोन की खपत से कम पावर देता है, तो बाकी बैटरी देती है.</string>
+    <string name="bypass_floor">बैटरी %1$d %% से ऊपर रखी जाती है</string>
+    <string name="bypass_floor_desc">%1$d %% से नीचे बैटरी फिर से %2$d %% तक चार्ज होती है, फिर बायपास शुरू हो जाता है.</string>
+    <string name="bypass_footer">कुछ सेकंड में लागू होता है. बैटरी को सामान्य रूप से चार्ज करने के लिए इसे बंद करें. चार्जिंग कंट्रोल के साथ काम करता है.</string>
+    <string name="thermal_category_default">डिफ़ॉल्ट प्रोफ़ाइल</string>
+    <string name="thermal_category_apps">हर ऐप की प्रोफ़ाइल</string>
+    <string name="apps_title">ऐप प्रोफ़ाइल</string>
+    <string name="apps_entry_none">किसी गेम या ऐप को उसकी अपनी प्रोफ़ाइल दें, जो उसके स्क्रीन पर रहने के दौरान इस्तेमाल होगी</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d ऐप की अपनी प्रोफ़ाइल है</item>
+        <item quantity="other">%d ऐप की अपनी प्रोफ़ाइल है</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d ऐप प्रोफ़ाइल</item>
+        <item quantity="other">%1$s · %2$d ऐप प्रोफ़ाइल</item>
+    </plurals>
+    <string name="apps_search">ऐप खोजें</string>
+    <string name="apps_category_custom">अपनी प्रोफ़ाइल वाले</string>
+    <string name="apps_category_all">सभी ऐप</string>
+    <string name="apps_none_found">कोई ऐप नहीं मिला</string>
+    <string name="app_uses_default">डिफ़ॉल्ट (%1$s)</string>
+    <string name="app_default_option">डिफ़ॉल्ट इस्तेमाल करें</string>
+    <string name="app_default_option_desc">डिफ़ॉल्ट प्रोफ़ाइल का पालन करता है, अभी %1$s</string>
+    <string name="app_footer">ऐप की प्रोफ़ाइल तब इस्तेमाल होती है जब ऐप स्क्रीन पर हो, स्प्लिट स्क्रीन और पिक्चर-इन-पिक्चर में भी (आखिर में खोला गया ऐप तय करता है). बाकी हर जगह, और स्क्रीन बंद होने पर, डिफ़ॉल्ट प्रोफ़ाइल लागू होती है. बदलने में करीब एक सेकंड लगता है.</string>
+</resources>

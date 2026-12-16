@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">サーマルプロファイル</string>
+    <string name="thermal_footer">スマートフォンが発熱と速度をどう両立させるかを選びます。背面が熱くなるにつれて CPU と GPU をどれだけ早く、どれだけ減速させるかが変わります。変更はすぐに適用されます。バッテリーの充電制限、モデムの保護、ハードウェアの温度上限はどのプロファイルでも同じです。</string>
+    <string name="profile_cool">クール</string>
+    <string name="profile_cool_desc">早めに大きく減速します。持ったときに最も涼しく、高負荷時のバッテリーへの負担も最も少なくなりますが、持続性能は低くなります。</string>
+    <string name="profile_balanced">バランス</string>
+    <string name="profile_balanced_desc">デフォルトです。普段使い向けに調整されており、短時間はフルスピードで動作し、温まるにつれて段階的に制限します。</string>
+    <string name="profile_performance">パフォーマンス</string>
+    <string name="profile_performance_desc">CPU と GPU の温度制限なし。チップ自体の保護機能が働くまでフルスピードで動作します。外付けクーラーとの併用を想定しており、なしで長時間使うと非常に熱くなります。</string>
+    <string name="profile_gaming">ゲーム</string>
+    <string name="profile_gaming_desc">最速の CPU コアを少し抑えて GPU に熱の余裕を回し、バランスよりもグラフィックスの減速を遅らせます。より温かくなります。</string>
+    <string name="apply_failed">プロファイルを変更できませんでした</string>
+    <string name="navigate_up">戻る</string>
+    <string name="bypass_title">バイパス充電</string>
+    <string name="bypass_summary">バッテリーを充電せずに充電器から直接給電します</string>
+    <string name="bypass_intro">充電器の接続中はスマートフォンが充電器から直接動作し、バッテリーは使われません。ゲームや長時間の使用で発熱が減り、バッテリーの劣化も抑えられます。</string>
+    <string name="bypass_switch">バイパス充電を使用</string>
+    <string name="bypass_how">充電中</string>
+    <string name="bypass_how_desc">バッテリーの充電を停止し、充電器がスマートフォンに給電します。充電器の供給量が消費量より少ない場合は、差分をバッテリーが補います。</string>
+    <string name="bypass_floor">バッテリーを %1$d %% 以上に維持</string>
+    <string name="bypass_floor_desc">%1$d %% を下回ると %2$d %% まで再充電し、その後バイパスを再開します。</string>
+    <string name="bypass_footer">数秒以内に反映されます。通常どおり充電するにはオフにしてください。充電制御と併用できます。</string>
+    <string name="thermal_category_default">デフォルトのプロファイル</string>
+    <string name="thermal_category_apps">アプリ別のプロファイル</string>
+    <string name="apps_title">アプリのプロファイル</string>
+    <string name="apps_entry_none">ゲームやアプリに専用のプロファイルを設定し、画面に表示中に使用します</string>
+    <plurals name="apps_entry_count">
+        <item quantity="other">%d 個のアプリに専用のプロファイルがあります</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="other">%1$s · アプリのプロファイル %2$d 件</item>
+    </plurals>
+    <string name="apps_search">アプリを検索</string>
+    <string name="apps_category_custom">専用プロファイルあり</string>
+    <string name="apps_category_all">すべてのアプリ</string>
+    <string name="apps_none_found">アプリが見つかりません</string>
+    <string name="app_uses_default">デフォルト（%1$s）</string>
+    <string name="app_default_option">デフォルトを使用</string>
+    <string name="app_default_option_desc">デフォルトのプロファイルに従います（現在: %1$s）</string>
+    <string name="app_footer">アプリのプロファイルは、そのアプリが画面に表示されている間に使用されます。分割画面やピクチャー イン ピクチャーでも同様です（最後に開いたアプリが優先されます）。それ以外の場合や画面オフ時はデフォルトのプロファイルが適用されます。切り替えには約 1 秒かかります。</string>
+</resources>

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Thermisch profiel</string>
+    <string name="thermal_footer">Kies hoe de telefoon warmte afweegt tegen snelheid: hoe vroeg en hoeveel de CPU en GPU vertragen naarmate de achterkant warm wordt. Wijzigingen gelden direct. Laadlimieten van de batterij, modembescherming en de temperatuurlimieten van de hardware zijn in elk profiel hetzelfde.</string>
+    <string name="profile_cool">Koel</string>
+    <string name="profile_cool_desc">Vertraagt eerder en meer. Het koelst in de hand en het zuinigst voor de batterij onder belasting, met lagere aanhoudende prestaties.</string>
+    <string name="profile_balanced">Gebalanceerd</string>
+    <string name="profile_balanced_desc">De standaard. Afgestemd op dagelijks gebruik: volle snelheid in korte pieken, geleidelijke limieten als de telefoon warm wordt.</string>
+    <string name="profile_performance">Prestaties</string>
+    <string name="profile_performance_desc">Geen thermische limieten voor CPU en GPU: volle snelheid tot de eigen beveiliging van de chip ingrijpt. Bedoeld voor gebruik met een externe koeler; zonder koeler wordt de telefoon bij lange sessies erg heet.</string>
+    <string name="profile_gaming">Gaming</string>
+    <string name="profile_gaming_desc">Houdt de snelste CPU-kernen iets in om meer warmtebudget aan de GPU te laten en vertraagt de graphics later dan Gebalanceerd. Wordt warmer.</string>
+    <string name="apply_failed">Kan het profiel niet wijzigen</string>
+    <string name="navigate_up">Terug</string>
+    <string name="bypass_title">Bypass-laden</string>
+    <string name="bypass_summary">Laat de telefoon op de lader draaien zonder de batterij te laden</string>
+    <string name="bypass_intro">Zolang er een lader is aangesloten, draait de telefoon er rechtstreeks op en blijft de batterij met rust. Minder warmte tijdens games en lange sessies, en minder slijtage van de batterij.</string>
+    <string name="bypass_switch">Bypass-laden gebruiken</string>
+    <string name="bypass_how">Tijdens het laden</string>
+    <string name="bypass_how_desc">De batterij stopt met laden en de lader voedt de telefoon. Levert de lader minder dan de telefoon verbruikt, dan vult de batterij het verschil aan.</string>
+    <string name="bypass_floor">Batterij boven %1$d %% gehouden</string>
+    <string name="bypass_floor_desc">Onder %1$d %% laadt de batterij weer op tot %2$d %%, daarna gaat bypass verder.</string>
+    <string name="bypass_footer">Werkt binnen enkele seconden. Zet het uit om de batterij normaal te laden. Werkt samen met laadbeheer.</string>
+    <string name="thermal_category_default">Standaardprofiel</string>
+    <string name="thermal_category_apps">Profielen per app</string>
+    <string name="apps_title">App-profielen</string>
+    <string name="apps_entry_none">Geef een game of app een eigen profiel, gebruikt zolang deze op het scherm staat</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d app heeft een eigen profiel</item>
+        <item quantity="other">%d apps hebben een eigen profiel</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d app-profiel</item>
+        <item quantity="other">%1$s · %2$d app-profielen</item>
+    </plurals>
+    <string name="apps_search">Apps zoeken</string>
+    <string name="apps_category_custom">Met een eigen profiel</string>
+    <string name="apps_category_all">Alle apps</string>
+    <string name="apps_none_found">Geen apps gevonden</string>
+    <string name="app_uses_default">Standaard (%1$s)</string>
+    <string name="app_default_option">Standaard gebruiken</string>
+    <string name="app_default_option_desc">Volgt het standaardprofiel, nu %1$s</string>
+    <string name="app_footer">Het profiel van de app wordt gebruikt zolang de app op het scherm staat, ook bij gesplitst scherm en scherm-in-scherm (de laatst geopende app beslist). Overal elders, en met het scherm uit, geldt het standaardprofiel. Wisselen duurt ongeveer een seconde.</string>
+</resources>

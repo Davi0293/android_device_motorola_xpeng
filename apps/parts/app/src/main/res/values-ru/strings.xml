@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Тепловой профиль</string>
+    <string name="thermal_footer">Выберите, как телефон балансирует нагрев и скорость: как рано и насколько сильно замедляются CPU и GPU по мере нагрева задней панели. Изменения применяются сразу. Ограничения зарядки аккумулятора, защита модема и аппаратные пределы температуры одинаковы во всех профилях.</string>
+    <string name="profile_cool">Прохладный</string>
+    <string name="profile_cool_desc">Замедляется раньше и сильнее. Самый прохладный в руке и самый щадящий для аккумулятора под нагрузкой, но с меньшей длительной производительностью.</string>
+    <string name="profile_balanced">Сбалансированный</string>
+    <string name="profile_balanced_desc">По умолчанию. Настроен для повседневного использования: полная скорость короткими рывками, плавные ограничения по мере нагрева.</string>
+    <string name="profile_performance">Производительность</string>
+    <string name="profile_performance_desc">Без тепловых ограничений для CPU и GPU: полная скорость, пока не сработает собственная защита чипа. Рассчитан на использование с внешним охлаждением; без него телефон сильно нагревается при долгой работе.</string>
+    <string name="profile_gaming">Игровой</string>
+    <string name="profile_gaming_desc">Немного сдерживает самые быстрые ядра CPU, оставляя больше теплового бюджета для GPU, и замедляет графику позже, чем Сбалансированный. Нагревается сильнее.</string>
+    <string name="apply_failed">Не удалось изменить профиль</string>
+    <string name="navigate_up">Назад</string>
+    <string name="bypass_title">Зарядка в обход аккумулятора</string>
+    <string name="bypass_summary">Питание телефона от зарядного устройства без зарядки аккумулятора</string>
+    <string name="bypass_intro">Пока подключено зарядное устройство, телефон работает напрямую от него, а аккумулятор не используется. Меньше нагрева в играх и при долгой работе и меньше износ аккумулятора.</string>
+    <string name="bypass_switch">Использовать зарядку в обход</string>
+    <string name="bypass_how">Во время зарядки</string>
+    <string name="bypass_how_desc">Аккумулятор перестаёт заряжаться, и телефон питается от зарядного устройства. Если зарядка выдаёт меньше, чем потребляет телефон, разницу покрывает аккумулятор.</string>
+    <string name="bypass_floor">Заряд поддерживается выше %1$d %%</string>
+    <string name="bypass_floor_desc">Ниже %1$d %% аккумулятор снова заряжается до %2$d %%, затем режим обхода возобновляется.</string>
+    <string name="bypass_footer">Вступает в силу через несколько секунд. Выключите, чтобы заряжать аккумулятор как обычно. Работает вместе с управлением зарядкой.</string>
+    <string name="thermal_category_default">Профиль по умолчанию</string>
+    <string name="thermal_category_apps">Профили приложений</string>
+    <string name="apps_title">Профили приложений</string>
+    <string name="apps_entry_none">Назначьте игре или приложению собственный профиль, который используется, пока оно на экране</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">У %d приложения свой профиль</item>
+        <item quantity="few">У %d приложений свой профиль</item>
+        <item quantity="many">У %d приложений свой профиль</item>
+        <item quantity="other">У %d приложения свой профиль</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d профиль приложения</item>
+        <item quantity="few">%1$s · %2$d профиля приложений</item>
+        <item quantity="many">%1$s · %2$d профилей приложений</item>
+        <item quantity="other">%1$s · %2$d профиля приложений</item>
+    </plurals>
+    <string name="apps_search">Поиск приложений</string>
+    <string name="apps_category_custom">Со своим профилем</string>
+    <string name="apps_category_all">Все приложения</string>
+    <string name="apps_none_found">Приложения не найдены</string>
+    <string name="app_uses_default">По умолчанию (%1$s)</string>
+    <string name="app_default_option">Использовать по умолчанию</string>
+    <string name="app_default_option_desc">Следует профилю по умолчанию, сейчас %1$s</string>
+    <string name="app_footer">Профиль приложения используется, пока оно на экране, в том числе в режиме разделённого экрана и «картинка в картинке» (решает последнее открытое приложение). Во всех остальных случаях и при выключенном экране действует профиль по умолчанию. Переключение занимает около секунды.</string>
+</resources>

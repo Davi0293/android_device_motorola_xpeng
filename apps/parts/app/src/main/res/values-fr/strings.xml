@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Profil thermique</string>
+    <string name="thermal_footer">Choisissez comment le téléphone arbitre entre chaleur et vitesse : quand et combien le CPU et le GPU ralentissent à mesure que le dos du téléphone chauffe. Les changements s\'appliquent immédiatement. Les limites de charge de la batterie, la protection du modem et les limites de température matérielles sont identiques dans tous les profils.</string>
+    <string name="profile_cool">Frais</string>
+    <string name="profile_cool_desc">Ralentit plus tôt et davantage. Le plus frais en main et le plus doux pour la batterie en charge, avec des performances soutenues plus faibles.</string>
+    <string name="profile_balanced">Équilibré</string>
+    <string name="profile_balanced_desc">Par défaut. Réglé pour un usage quotidien : pleine vitesse par courtes rafales, limites progressives à mesure que le téléphone chauffe.</string>
+    <string name="profile_performance">Performances</string>
+    <string name="profile_performance_desc">Aucune limite thermique sur le CPU et le GPU : pleine vitesse jusqu\'à ce que la protection propre de la puce intervienne. Prévu pour un refroidisseur externe ; sans lui, le téléphone devient très chaud lors de longues sessions.</string>
+    <string name="profile_gaming">Jeu</string>
+    <string name="profile_gaming_desc">Retient un peu les cœurs CPU les plus rapides pour laisser davantage de marge thermique au GPU, et ralentit les graphismes plus tard qu\'Équilibré. Chauffe davantage.</string>
+    <string name="apply_failed">Impossible de changer de profil</string>
+    <string name="navigate_up">Retour</string>
+    <string name="bypass_title">Charge bypass</string>
+    <string name="bypass_summary">Alimenter le téléphone par le chargeur sans charger la batterie</string>
+    <string name="bypass_intro">Lorsqu\'un chargeur est branché, le téléphone fonctionne directement sur celui-ci et la batterie est laissée de côté. Moins de chaleur pendant les jeux et les longues sessions, et moins d\'usure de la batterie.</string>
+    <string name="bypass_switch">Utiliser la charge bypass</string>
+    <string name="bypass_how">Pendant la charge</string>
+    <string name="bypass_how_desc">La batterie cesse de se charger et le chargeur alimente le téléphone. Si le chargeur fournit moins que ce que consomme le téléphone, la batterie compense la différence.</string>
+    <string name="bypass_floor">Batterie maintenue au-dessus de %1$d %%</string>
+    <string name="bypass_floor_desc">En dessous de %1$d %%, la batterie se recharge jusqu\'à %2$d %%, puis le bypass reprend.</string>
+    <string name="bypass_footer">Prend effet en quelques secondes. Désactivez-le pour charger la batterie normalement. Fonctionne avec le contrôle de charge.</string>
+    <string name="thermal_category_default">Profil par défaut</string>
+    <string name="thermal_category_apps">Profils par application</string>
+    <string name="apps_title">Profils d\'application</string>
+    <string name="apps_entry_none">Attribuez à un jeu ou une application son propre profil, utilisé lorsqu\'il est à l\'écran</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d application a son propre profil</item>
+        <item quantity="many">%d applications ont leur propre profil</item>
+        <item quantity="other">%d applications ont leur propre profil</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d profil d\'application</item>
+        <item quantity="many">%1$s · %2$d profils d\'application</item>
+        <item quantity="other">%1$s · %2$d profils d\'application</item>
+    </plurals>
+    <string name="apps_search">Rechercher des applications</string>
+    <string name="apps_category_custom">Avec leur propre profil</string>
+    <string name="apps_category_all">Toutes les applications</string>
+    <string name="apps_none_found">Aucune application trouvée</string>
+    <string name="app_uses_default">Par défaut (%1$s)</string>
+    <string name="app_default_option">Utiliser le profil par défaut</string>
+    <string name="app_default_option_desc">Suit le profil par défaut, actuellement %1$s</string>
+    <string name="app_footer">Le profil de l\'application est utilisé lorsqu\'elle est à l\'écran, y compris en écran partagé et en mode Picture-in-picture (la dernière application ouverte décide). Partout ailleurs, et écran éteint, le profil par défaut s\'applique. Le changement prend environ une seconde.</string>
+</resources>

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Termisk profil</string>
+    <string name="thermal_footer">Vælg, hvordan telefonen afvejer varme mod hastighed: hvor tidligt og hvor meget CPU og GPU sænker farten, når telefonens bagside bliver varm. Ændringer træder i kraft med det samme. Batteriets opladningsgrænser, modembeskyttelse og hardwarens temperaturgrænser er de samme i alle profiler.</string>
+    <string name="profile_cool">Kølig</string>
+    <string name="profile_cool_desc">Sænker farten tidligere og mere. Køligst at holde og mest skånsom mod batteriet under belastning, med lavere vedvarende ydeevne.</string>
+    <string name="profile_balanced">Balanceret</string>
+    <string name="profile_balanced_desc">Standard. Tilpasset hverdagsbrug: fuld fart i korte stød, gradvise grænser, når telefonen bliver varm.</string>
+    <string name="profile_performance">Ydeevne</string>
+    <string name="profile_performance_desc">Ingen termiske grænser for CPU og GPU: fuld fart, indtil chippens egen beskyttelse griber ind. Beregnet til brug med en ekstern køler; uden den bliver telefonen meget varm ved lange sessioner.</string>
+    <string name="profile_gaming">Gaming</string>
+    <string name="profile_gaming_desc">Holder de hurtigste CPU-kerner lidt tilbage for at give GPU\'en mere varmebudget og sænker grafikken senere end Balanceret. Bliver varmere.</string>
+    <string name="apply_failed">Profilen kunne ikke ændres</string>
+    <string name="navigate_up">Tilbage</string>
+    <string name="bypass_title">Bypass-opladning</string>
+    <string name="bypass_summary">Kør telefonen fra opladeren uden at oplade batteriet</string>
+    <string name="bypass_intro">Mens en oplader er tilsluttet, kører telefonen direkte på den, og batteriet bliver ikke brugt. Mindre varme under spil og lange sessioner og mindre slid på batteriet.</string>
+    <string name="bypass_switch">Brug bypass-opladning</string>
+    <string name="bypass_how">Under opladning</string>
+    <string name="bypass_how_desc">Batteriet stopper med at lade, og opladeren forsyner telefonen. Hvis opladeren leverer mindre, end telefonen bruger, dækker batteriet forskellen.</string>
+    <string name="bypass_floor">Batteriet holdes over %1$d %%</string>
+    <string name="bypass_floor_desc">Under %1$d %% oplades batteriet igen op til %2$d %%, hvorefter bypass genoptages.</string>
+    <string name="bypass_footer">Træder i kraft inden for få sekunder. Slå det fra for at oplade batteriet normalt. Fungerer sammen med opladningskontrol.</string>
+    <string name="thermal_category_default">Standardprofil</string>
+    <string name="thermal_category_apps">Profiler pr. app</string>
+    <string name="apps_title">Appprofiler</string>
+    <string name="apps_entry_none">Giv et spil eller en app sin egen profil, der bruges, mens den vises på skærmen</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d app har sin egen profil</item>
+        <item quantity="other">%d apps har deres egen profil</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d appprofil</item>
+        <item quantity="other">%1$s · %2$d appprofiler</item>
+    </plurals>
+    <string name="apps_search">Søg efter apps</string>
+    <string name="apps_category_custom">Med egen profil</string>
+    <string name="apps_category_all">Alle apps</string>
+    <string name="apps_none_found">Ingen apps fundet</string>
+    <string name="app_uses_default">Standard (%1$s)</string>
+    <string name="app_default_option">Brug standard</string>
+    <string name="app_default_option_desc">Følger standardprofilen, lige nu %1$s</string>
+    <string name="app_footer">Appens profil bruges, mens appen vises på skærmen, også i opdelt skærm og billede-i-billede (den senest åbnede app bestemmer). Alle andre steder, og når skærmen er slukket, gælder standardprofilen. Skiftet tager omkring et sekund.</string>
+</resources>

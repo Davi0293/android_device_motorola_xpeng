@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">โปรไฟล์ความร้อน</string>
+    <string name="thermal_footer">เลือกว่าโทรศัพท์จะชั่งระหว่างความร้อนกับความเร็วอย่างไร: CPU และ GPU จะลดความเร็วเร็วแค่ไหนและมากแค่ไหนเมื่อด้านหลังโทรศัพท์อุ่นขึ้น การเปลี่ยนแปลงมีผลทันที ขีดจำกัดการชาร์จแบตเตอรี่ การป้องกันโมเด็ม และขีดจำกัดอุณหภูมิของฮาร์ดแวร์เหมือนกันในทุกโปรไฟล์</string>
+    <string name="profile_cool">เย็น</string>
+    <string name="profile_cool_desc">ลดความเร็วเร็วขึ้นและมากขึ้น เย็นที่สุดเมื่อถือและถนอมแบตเตอรี่ที่สุดเมื่อใช้งานหนัก แต่ประสิทธิภาพต่อเนื่องต่ำกว่า</string>
+    <string name="profile_balanced">สมดุล</string>
+    <string name="profile_balanced_desc">ค่าเริ่มต้น ปรับมาเพื่อการใช้งานทุกวัน: ความเร็วสูงสุดในช่วงสั้นๆ และจำกัดทีละน้อยเมื่อโทรศัพท์อุ่นขึ้น</string>
+    <string name="profile_performance">ประสิทธิภาพ</string>
+    <string name="profile_performance_desc">ไม่มีขีดจำกัดความร้อนสำหรับ CPU และ GPU: ความเร็วสูงสุดจนกว่าระบบป้องกันของชิปจะทำงาน เหมาะสำหรับใช้กับพัดลมระบายความร้อนภายนอก หากไม่มีโทรศัพท์จะร้อนมากเมื่อใช้งานนาน</string>
+    <string name="profile_gaming">เกม</string>
+    <string name="profile_gaming_desc">ลดคอร์ CPU ที่เร็วที่สุดลงเล็กน้อยเพื่อเหลืองบความร้อนให้ GPU มากขึ้น และลดความเร็วกราฟิกช้ากว่าโหมดสมดุล จะอุ่นกว่า</string>
+    <string name="apply_failed">เปลี่ยนโปรไฟล์ไม่ได้</string>
+    <string name="navigate_up">กลับ</string>
+    <string name="bypass_title">การชาร์จแบบบายพาส</string>
+    <string name="bypass_summary">ใช้ไฟจากที่ชาร์จโดยไม่ชาร์จแบตเตอรี่</string>
+    <string name="bypass_intro">ขณะเสียบที่ชาร์จ โทรศัพท์จะใช้ไฟจากที่ชาร์จโดยตรงและไม่ใช้แบตเตอรี่ ร้อนน้อยลงขณะเล่นเกมและใช้งานนาน และแบตเตอรี่เสื่อมน้อยลง</string>
+    <string name="bypass_switch">ใช้การชาร์จแบบบายพาส</string>
+    <string name="bypass_how">ขณะชาร์จ</string>
+    <string name="bypass_how_desc">แบตเตอรี่หยุดชาร์จและที่ชาร์จจ่ายไฟให้โทรศัพท์ หากที่ชาร์จจ่ายไฟน้อยกว่าที่โทรศัพท์ใช้ แบตเตอรี่จะชดเชยส่วนต่าง</string>
+    <string name="bypass_floor">รักษาแบตเตอรี่ไว้เหนือ %1$d %%</string>
+    <string name="bypass_floor_desc">เมื่อต่ำกว่า %1$d %% แบตเตอรี่จะชาร์จอีกครั้งจนถึง %2$d %% จากนั้นบายพาสจะทำงานต่อ</string>
+    <string name="bypass_footer">มีผลภายในไม่กี่วินาที ปิดเพื่อชาร์จแบตเตอรี่ตามปกติ ทำงานร่วมกับการควบคุมการชาร์จ</string>
+    <string name="thermal_category_default">โปรไฟล์เริ่มต้น</string>
+    <string name="thermal_category_apps">โปรไฟล์รายแอป</string>
+    <string name="apps_title">โปรไฟล์แอป</string>
+    <string name="apps_entry_none">กำหนดโปรไฟล์เฉพาะให้เกมหรือแอป ซึ่งจะใช้ขณะแสดงบนหน้าจอ</string>
+    <plurals name="apps_entry_count">
+        <item quantity="other">%d แอปมีโปรไฟล์ของตัวเอง</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="other">%1$s · โปรไฟล์แอป %2$d รายการ</item>
+    </plurals>
+    <string name="apps_search">ค้นหาแอป</string>
+    <string name="apps_category_custom">มีโปรไฟล์ของตัวเอง</string>
+    <string name="apps_category_all">แอปทั้งหมด</string>
+    <string name="apps_none_found">ไม่พบแอป</string>
+    <string name="app_uses_default">ค่าเริ่มต้น (%1$s)</string>
+    <string name="app_default_option">ใช้ค่าเริ่มต้น</string>
+    <string name="app_default_option_desc">ใช้ตามโปรไฟล์เริ่มต้น ขณะนี้คือ %1$s</string>
+    <string name="app_footer">โปรไฟล์ของแอปจะใช้ขณะแอปแสดงบนหน้าจอ รวมถึงในโหมดแยกหน้าจอและภาพซ้อนภาพ (แอปที่เปิดล่าสุดเป็นตัวกำหนด) ในกรณีอื่นทั้งหมดและเมื่อปิดหน้าจอ จะใช้โปรไฟล์เริ่มต้น การสลับใช้เวลาประมาณหนึ่งวินาที</string>
+</resources>

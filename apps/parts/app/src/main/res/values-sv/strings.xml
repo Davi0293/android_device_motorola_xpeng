@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Värmeprofil</string>
+    <string name="thermal_footer">Välj hur telefonen väger värme mot hastighet: hur tidigt och hur mycket CPU:n och GPU:n saktar ner när telefonens baksida blir varm. Ändringar gäller direkt. Laddningsgränser för batteriet, modemskydd och hårdvarans temperaturgränser är desamma i alla profiler.</string>
+    <string name="profile_cool">Sval</string>
+    <string name="profile_cool_desc">Saktar ner tidigare och mer. Svalast att hålla och skonsammast mot batteriet under belastning, med lägre uthållig prestanda.</string>
+    <string name="profile_balanced">Balanserad</string>
+    <string name="profile_balanced_desc">Standard. Anpassad för vardagsbruk: full fart i korta stötar, gradvisa gränser när telefonen blir varm.</string>
+    <string name="profile_performance">Prestanda</string>
+    <string name="profile_performance_desc">Inga värmegränser för CPU och GPU: full fart tills chippets eget skydd träder in. Avsedd att användas med en extern kylare; utan den blir telefonen mycket varm under långa pass.</string>
+    <string name="profile_gaming">Spel</string>
+    <string name="profile_gaming_desc">Håller tillbaka de snabbaste CPU-kärnorna lite för att lämna mer värmebudget åt GPU:n, och saktar ner grafiken senare än Balanserad. Blir varmare.</string>
+    <string name="apply_failed">Det gick inte att byta profil</string>
+    <string name="navigate_up">Tillbaka</string>
+    <string name="bypass_title">Bypass-laddning</string>
+    <string name="bypass_summary">Driv telefonen från laddaren utan att ladda batteriet</string>
+    <string name="bypass_intro">När en laddare är ansluten drivs telefonen direkt av den och batteriet lämnas ifred. Mindre värme vid spel och långa pass, och mindre slitage på batteriet.</string>
+    <string name="bypass_switch">Använd bypass-laddning</string>
+    <string name="bypass_how">Under laddning</string>
+    <string name="bypass_how_desc">Batteriet slutar laddas och laddaren driver telefonen. Om laddaren ger mindre än telefonen förbrukar täcker batteriet skillnaden.</string>
+    <string name="bypass_floor">Batteriet hålls över %1$d %%</string>
+    <string name="bypass_floor_desc">Under %1$d %% laddas batteriet igen upp till %2$d %%, sedan återupptas bypass.</string>
+    <string name="bypass_footer">Börjar gälla inom några sekunder. Stäng av för att ladda batteriet som vanligt. Fungerar tillsammans med laddningskontroll.</string>
+    <string name="thermal_category_default">Standardprofil</string>
+    <string name="thermal_category_apps">Profiler per app</string>
+    <string name="apps_title">Appprofiler</string>
+    <string name="apps_entry_none">Ge ett spel eller en app en egen profil som används när den visas på skärmen</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d app har en egen profil</item>
+        <item quantity="other">%d appar har en egen profil</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d appprofil</item>
+        <item quantity="other">%1$s · %2$d appprofiler</item>
+    </plurals>
+    <string name="apps_search">Sök efter appar</string>
+    <string name="apps_category_custom">Med egen profil</string>
+    <string name="apps_category_all">Alla appar</string>
+    <string name="apps_none_found">Inga appar hittades</string>
+    <string name="app_uses_default">Standard (%1$s)</string>
+    <string name="app_default_option">Använd standard</string>
+    <string name="app_default_option_desc">Följer standardprofilen, just nu %1$s</string>
+    <string name="app_footer">Appens profil används när appen visas på skärmen, även i delad skärm och bild-i-bild (den senast öppnade appen avgör). Överallt annars, och med skärmen avstängd, gäller standardprofilen. Bytet tar ungefär en sekund.</string>
+</resources>

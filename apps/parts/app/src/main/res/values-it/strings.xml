@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Profilo termico</string>
+    <string name="thermal_footer">Scegli come il telefono bilancia calore e velocità: quanto presto e quanto CPU e GPU rallentano mentre il retro del telefono si scalda. Le modifiche si applicano subito. I limiti di ricarica della batteria, la protezione del modem e i limiti di temperatura dell\'hardware sono gli stessi in tutti i profili.</string>
+    <string name="profile_cool">Fresco</string>
+    <string name="profile_cool_desc">Rallenta prima e di più. Il più fresco da tenere in mano e il più delicato con la batteria sotto carico, con prestazioni sostenute inferiori.</string>
+    <string name="profile_balanced">Bilanciato</string>
+    <string name="profile_balanced_desc">Quello predefinito. Pensato per l\'uso quotidiano: massima velocità a brevi raffiche, limiti graduali man mano che il telefono si scalda.</string>
+    <string name="profile_performance">Prestazioni</string>
+    <string name="profile_performance_desc">Nessun limite termico su CPU e GPU: massima velocità finché non interviene la protezione del chip. Pensato per l\'uso con un dissipatore esterno; senza, il telefono diventa molto caldo nelle sessioni lunghe.</string>
+    <string name="profile_gaming">Gaming</string>
+    <string name="profile_gaming_desc">Frena un po\' i core CPU più veloci per lasciare più margine termico alla GPU e rallenta la grafica più tardi di Bilanciato. Scalda di più.</string>
+    <string name="apply_failed">Impossibile cambiare il profilo</string>
+    <string name="navigate_up">Indietro</string>
+    <string name="bypass_title">Ricarica bypass</string>
+    <string name="bypass_summary">Alimenta il telefono dal caricabatterie senza ricaricare la batteria</string>
+    <string name="bypass_intro">Con il caricabatterie collegato, il telefono funziona direttamente con esso e la batteria non viene usata. Meno calore durante i giochi e le sessioni lunghe e meno usura della batteria.</string>
+    <string name="bypass_switch">Usa ricarica bypass</string>
+    <string name="bypass_how">Durante la ricarica</string>
+    <string name="bypass_how_desc">La batteria smette di ricaricarsi e il caricabatterie alimenta il telefono. Se il caricabatterie fornisce meno di quanto consuma il telefono, la batteria copre la differenza.</string>
+    <string name="bypass_floor">Batteria mantenuta sopra il %1$d %%</string>
+    <string name="bypass_floor_desc">Sotto il %1$d %% la batteria si ricarica fino al %2$d %%, poi il bypass riprende.</string>
+    <string name="bypass_footer">Ha effetto in pochi secondi. Disattivalo per ricaricare normalmente la batteria. Funziona insieme al controllo della ricarica.</string>
+    <string name="thermal_category_default">Profilo predefinito</string>
+    <string name="thermal_category_apps">Profili per app</string>
+    <string name="apps_title">Profili app</string>
+    <string name="apps_entry_none">Assegna a un gioco o a un\'app un proprio profilo, usato mentre è sullo schermo</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d app ha un proprio profilo</item>
+        <item quantity="many">%d app hanno un proprio profilo</item>
+        <item quantity="other">%d app hanno un proprio profilo</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d profilo app</item>
+        <item quantity="many">%1$s · %2$d profili app</item>
+        <item quantity="other">%1$s · %2$d profili app</item>
+    </plurals>
+    <string name="apps_search">Cerca app</string>
+    <string name="apps_category_custom">Con profilo proprio</string>
+    <string name="apps_category_all">Tutte le app</string>
+    <string name="apps_none_found">Nessuna app trovata</string>
+    <string name="app_uses_default">Predefinito (%1$s)</string>
+    <string name="app_default_option">Usa il predefinito</string>
+    <string name="app_default_option_desc">Segue il profilo predefinito, ora %1$s</string>
+    <string name="app_footer">Il profilo dell\'app viene usato mentre l\'app è sullo schermo, anche in schermo diviso e picture-in-picture (decide l\'ultima app aperta). Altrove, e a schermo spento, si applica il profilo predefinito. Il passaggio richiede circa un secondo.</string>
+</resources>

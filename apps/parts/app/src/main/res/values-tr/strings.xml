@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Termal profil</string>
+    <string name="thermal_footer">Telefonun ısı ile hız arasında nasıl denge kuracağını seçin: telefonun arkası ısındıkça CPU ve GPU\'nun ne kadar erken ve ne kadar yavaşlayacağı. Değişiklikler hemen uygulanır. Pil şarj sınırları, modem koruması ve donanım sıcaklık sınırları her profilde aynıdır.</string>
+    <string name="profile_cool">Serin</string>
+    <string name="profile_cool_desc">Daha erken ve daha fazla yavaşlar. Elde en serin olanı ve yük altında pile en nazik olanıdır; sürekli performansı daha düşüktür.</string>
+    <string name="profile_balanced">Dengeli</string>
+    <string name="profile_balanced_desc">Varsayılan. Günlük kullanım için ayarlanmıştır: kısa sürelerde tam hız, telefon ısındıkça kademeli sınırlar.</string>
+    <string name="profile_performance">Performans</string>
+    <string name="profile_performance_desc">CPU ve GPU\'da termal sınır yok: çipin kendi koruması devreye girene kadar tam hız. Harici bir soğutucuyla kullanım içindir; soğutucu olmadan telefon uzun oturumlarda çok ısınır.</string>
+    <string name="profile_gaming">Oyun</string>
+    <string name="profile_gaming_desc">GPU\'ya daha fazla ısı payı bırakmak için en hızlı CPU çekirdeklerini biraz geride tutar ve grafikleri Dengeli\'den daha geç yavaşlatır. Daha sıcak çalışır.</string>
+    <string name="apply_failed">Profil değiştirilemedi</string>
+    <string name="navigate_up">Geri</string>
+    <string name="bypass_title">Bypass şarj</string>
+    <string name="bypass_summary">Pili şarj etmeden telefonu şarj cihazından çalıştırın</string>
+    <string name="bypass_intro">Şarj cihazı bağlıyken telefon doğrudan ondan çalışır ve pile dokunulmaz. Oyunlarda ve uzun oturumlarda daha az ısı, daha az pil yıpranması.</string>
+    <string name="bypass_switch">Bypass şarjı kullan</string>
+    <string name="bypass_how">Şarj sırasında</string>
+    <string name="bypass_how_desc">Pil şarj olmayı bırakır ve telefonu şarj cihazı besler. Şarj cihazı telefonun tükettiğinden az verirse aradaki farkı pil karşılar.</string>
+    <string name="bypass_floor">Pil %%%1$d üzerinde tutulur</string>
+    <string name="bypass_floor_desc">%%%1$d altında pil tekrar %%%2$d seviyesine kadar şarj olur, ardından bypass devam eder.</string>
+    <string name="bypass_footer">Birkaç saniye içinde etkili olur. Pili normal şekilde şarj etmek için kapatın. Şarj kontrolüyle birlikte çalışır.</string>
+    <string name="thermal_category_default">Varsayılan profil</string>
+    <string name="thermal_category_apps">Uygulamaya özel profiller</string>
+    <string name="apps_title">Uygulama profilleri</string>
+    <string name="apps_entry_none">Bir oyuna veya uygulamaya, ekrandayken kullanılacak kendi profilini verin</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d uygulamanın kendi profili var</item>
+        <item quantity="other">%d uygulamanın kendi profili var</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d uygulama profili</item>
+        <item quantity="other">%1$s · %2$d uygulama profili</item>
+    </plurals>
+    <string name="apps_search">Uygulama ara</string>
+    <string name="apps_category_custom">Kendi profili olanlar</string>
+    <string name="apps_category_all">Tüm uygulamalar</string>
+    <string name="apps_none_found">Uygulama bulunamadı</string>
+    <string name="app_uses_default">Varsayılan (%1$s)</string>
+    <string name="app_default_option">Varsayılanı kullan</string>
+    <string name="app_default_option_desc">Varsayılan profili izler, şu an %1$s</string>
+    <string name="app_footer">Uygulamanın profili, uygulama ekrandayken kullanılır; bölünmüş ekranda ve pencere içinde pencerede de (en son açılan uygulama belirler). Diğer her durumda ve ekran kapalıyken varsayılan profil geçerlidir. Geçiş yaklaşık bir saniye sürer.</string>
+</resources>

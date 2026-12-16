@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Lämpöprofiili</string>
+    <string name="thermal_footer">Valitse, miten puhelin tasapainottaa lämpöä ja nopeutta: kuinka aikaisin ja kuinka paljon suoritin ja grafiikkasuoritin hidastuvat, kun puhelimen takaosa lämpenee. Muutokset tulevat voimaan heti. Akun latausrajat, modeemin suojaus ja laitteiston lämpötilarajat ovat samat kaikissa profiileissa.</string>
+    <string name="profile_cool">Viileä</string>
+    <string name="profile_cool_desc">Hidastaa aikaisemmin ja enemmän. Viilein pitää kädessä ja hellävaraisin akulle kuormituksessa, mutta pitkäkestoinen suorituskyky on pienempi.</string>
+    <string name="profile_balanced">Tasapainoinen</string>
+    <string name="profile_balanced_desc">Oletus. Viritetty arkikäyttöön: täysi nopeus lyhyissä jaksoissa, asteittaiset rajoitukset puhelimen lämmetessä.</string>
+    <string name="profile_performance">Suorituskyky</string>
+    <string name="profile_performance_desc">Ei lämpörajoituksia suorittimelle ja grafiikkasuorittimelle: täysi nopeus, kunnes piirin oma suojaus puuttuu peliin. Tarkoitettu käytettäväksi ulkoisen jäähdyttimen kanssa; ilman sitä puhelin kuumenee pitkissä käyttöjaksoissa hyvin kuumaksi.</string>
+    <string name="profile_gaming">Pelaaminen</string>
+    <string name="profile_gaming_desc">Hillitsee nopeimpia suoritinytimiä hieman, jotta grafiikkasuorittimelle jää enemmän lämpövaraa, ja hidastaa grafiikkaa myöhemmin kuin Tasapainoinen. Lämpenee enemmän.</string>
+    <string name="apply_failed">Profiilia ei voitu vaihtaa</string>
+    <string name="navigate_up">Takaisin</string>
+    <string name="bypass_title">Ohituslataus</string>
+    <string name="bypass_summary">Käytä puhelinta laturista lataamatta akkua</string>
+    <string name="bypass_intro">Kun laturi on kytkettynä, puhelin toimii suoraan sen varassa eikä akkua käytetä. Vähemmän lämpöä pelatessa ja pitkissä käyttöjaksoissa sekä vähemmän akun kulumista.</string>
+    <string name="bypass_switch">Käytä ohituslatausta</string>
+    <string name="bypass_how">Latauksen aikana</string>
+    <string name="bypass_how_desc">Akku lakkaa latautumasta ja laturi syöttää virtaa puhelimelle. Jos laturi antaa vähemmän kuin puhelin kuluttaa, akku kattaa erotuksen.</string>
+    <string name="bypass_floor">Akku pidetään yli %1$d %%:n</string>
+    <string name="bypass_floor_desc">Alle %1$d %%:n akku latautuu taas %2$d %%:iin, minkä jälkeen ohitus jatkuu.</string>
+    <string name="bypass_footer">Tulee voimaan muutamassa sekunnissa. Laita pois päältä, jos haluat ladata akun tavalliseen tapaan. Toimii yhdessä latauksen hallinnan kanssa.</string>
+    <string name="thermal_category_default">Oletusprofiili</string>
+    <string name="thermal_category_apps">Sovelluskohtaiset profiilit</string>
+    <string name="apps_title">Sovellusprofiilit</string>
+    <string name="apps_entry_none">Anna pelille tai sovellukselle oma profiili, jota käytetään sen ollessa näytöllä</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d sovelluksella on oma profiili</item>
+        <item quantity="other">%d sovelluksella on oma profiili</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d sovellusprofiili</item>
+        <item quantity="other">%1$s · %2$d sovellusprofiilia</item>
+    </plurals>
+    <string name="apps_search">Hae sovelluksia</string>
+    <string name="apps_category_custom">Oma profiili</string>
+    <string name="apps_category_all">Kaikki sovellukset</string>
+    <string name="apps_none_found">Sovelluksia ei löytynyt</string>
+    <string name="app_uses_default">Oletus (%1$s)</string>
+    <string name="app_default_option">Käytä oletusta</string>
+    <string name="app_default_option_desc">Noudattaa oletusprofiilia, nyt %1$s</string>
+    <string name="app_footer">Sovelluksen profiilia käytetään, kun sovellus on näytöllä, myös jaetulla näytöllä ja kuva kuvassa ‑tilassa (viimeksi avattu sovellus ratkaisee). Kaikkialla muualla ja näytön ollessa pois päältä käytetään oletusprofiilia. Vaihto kestää noin sekunnin.</string>
+</resources>

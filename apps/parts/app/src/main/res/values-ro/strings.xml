@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thermal_title">Profil termic</string>
+    <string name="thermal_footer">Alege cum echilibrează telefonul căldura și viteza: cât de devreme și cât de mult încetinesc CPU și GPU pe măsură ce spatele telefonului se încălzește. Modificările se aplică imediat. Limitele de încărcare a bateriei, protecția modemului și limitele de temperatură ale hardware-ului sunt aceleași în toate profilurile.</string>
+    <string name="profile_cool">Răcoros</string>
+    <string name="profile_cool_desc">Încetinește mai devreme și mai mult. Cel mai răcoros în mână și cel mai blând cu bateria sub sarcină, cu performanță susținută mai mică.</string>
+    <string name="profile_balanced">Echilibrat</string>
+    <string name="profile_balanced_desc">Cel implicit. Reglat pentru uzul zilnic: viteză maximă în rafale scurte, limite treptate pe măsură ce telefonul se încălzește.</string>
+    <string name="profile_performance">Performanță</string>
+    <string name="profile_performance_desc">Fără limite termice pentru CPU și GPU: viteză maximă până intervine protecția proprie a cipului. Gândit pentru folosirea cu un răcitor extern; fără el, telefonul se încălzește foarte tare în sesiunile lungi.</string>
+    <string name="profile_gaming">Jocuri</string>
+    <string name="profile_gaming_desc">Frânează puțin nucleele CPU cele mai rapide pentru a lăsa mai mult buget termic GPU-ului și încetinește grafica mai târziu decât Echilibrat. Se încălzește mai mult.</string>
+    <string name="apply_failed">Profilul nu a putut fi schimbat</string>
+    <string name="navigate_up">Înapoi</string>
+    <string name="bypass_title">Încărcare bypass</string>
+    <string name="bypass_summary">Alimentează telefonul de la încărcător fără a încărca bateria</string>
+    <string name="bypass_intro">Cât timp un încărcător este conectat, telefonul funcționează direct de la acesta, iar bateria nu este folosită. Mai puțină căldură în jocuri și sesiuni lungi și mai puțină uzură a bateriei.</string>
+    <string name="bypass_switch">Folosește încărcarea bypass</string>
+    <string name="bypass_how">În timpul încărcării</string>
+    <string name="bypass_how_desc">Bateria nu se mai încarcă, iar încărcătorul alimentează telefonul. Dacă încărcătorul furnizează mai puțin decât consumă telefonul, bateria acoperă diferența.</string>
+    <string name="bypass_floor">Bateria menținută peste %1$d %%</string>
+    <string name="bypass_floor_desc">Sub %1$d %% bateria se încarcă din nou până la %2$d %%, apoi bypassul se reia.</string>
+    <string name="bypass_footer">Intră în vigoare în câteva secunde. Dezactivează-l pentru a încărca bateria normal. Funcționează împreună cu controlul încărcării.</string>
+    <string name="thermal_category_default">Profil implicit</string>
+    <string name="thermal_category_apps">Profiluri pe aplicație</string>
+    <string name="apps_title">Profiluri de aplicații</string>
+    <string name="apps_entry_none">Atribuie unui joc sau unei aplicații propriul profil, folosit cât timp este pe ecran</string>
+    <plurals name="apps_entry_count">
+        <item quantity="one">%d aplicație are propriul profil</item>
+        <item quantity="few">%d aplicații au propriul profil</item>
+        <item quantity="other">%d de aplicații au propriul profil</item>
+    </plurals>
+    <plurals name="tile_summary_apps">
+        <item quantity="one">%1$s · %2$d profil de aplicație</item>
+        <item quantity="few">%1$s · %2$d profiluri de aplicații</item>
+        <item quantity="other">%1$s · %2$d de profiluri de aplicații</item>
+    </plurals>
+    <string name="apps_search">Caută aplicații</string>
+    <string name="apps_category_custom">Cu propriul profil</string>
+    <string name="apps_category_all">Toate aplicațiile</string>
+    <string name="apps_none_found">Nu s-au găsit aplicații</string>
+    <string name="app_uses_default">Implicit (%1$s)</string>
+    <string name="app_default_option">Folosește profilul implicit</string>
+    <string name="app_default_option_desc">Urmează profilul implicit, acum %1$s</string>
+    <string name="app_footer">Profilul aplicației este folosit cât timp aplicația este pe ecran, inclusiv în ecran împărțit și picture-in-picture (decide ultima aplicație deschisă). În rest, și cu ecranul stins, se aplică profilul implicit. Comutarea durează aproximativ o secundă.</string>
+</resources>
