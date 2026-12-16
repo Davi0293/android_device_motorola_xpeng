@@ -349,11 +349,11 @@ class VideoRecorder {
     private fun bitrate(c: Config): Int {
         val pixelsPerSecond = c.size.width.toLong() * c.size.height * c.captureFps
         val bpp = when {
-            c.slowMotion -> 0.06 // many near-identical frames per second
+            c.captureFps >= 120 -> if (c.codec == VideoCodec.HEVC) 0.14 else 0.18
             c.codec == VideoCodec.HEVC -> 0.12
             else -> 0.17
         }
-        return (pixelsPerSecond * bpp).toLong().coerceIn(12_000_000L, 200_000_000L).toInt()
+        return (pixelsPerSecond * bpp).toLong().coerceIn(12_000_000L, 160_000_000L).toInt()
     }
 
     /** AudioRecord (camcorder mic, 48 kHz stereo) into AAC, on its own thread. */

@@ -57,7 +57,46 @@ object NativeLib {
     /** Hint after a push: the next frames are at k / factor (k = 1 until factor); the GPU renders them ahead. */
     @JvmStatic external fun interpPrepare(handle: Long, factor: Int)
 
+    /** Enables NPU-first mode (skips GPU block-matching pyramid construction on push). */
+    @JvmStatic external fun interpSetNeuralMode(handle: Long, on: Boolean)
+
+    /** Downsamples prev (which=0) or cur (which=1) into [out] as [ow] x [oh] RGBA8888 for the NPU VFI model. */
+    @JvmStatic external fun interpPackRgba(handle: Long, which: Int, out: ByteBuffer, ow: Int, oh: Int): Boolean
+
+    /** Supplies NPU optical flow + occlusion mask (5 x [fw] x [fh] float32 planes) for neural warping. */
+    @JvmStatic external fun interpSetFlowMask(handle: Long, flowMask: ByteBuffer, fw: Int, fh: Int): Boolean
+
+    @JvmStatic external fun interpClearFlowMask(handle: Long)
+
     @JvmStatic external fun interpDestroy(handle: Long)
+
+    // pipelined slow-motion frame pool + zero-copy direct YUV transfer
+    @JvmStatic external fun yuvPoolCreate(width: Int, height: Int, count: Int): Long
+
+    @JvmStatic external fun yuvPoolPush(
+        pool: Long, slot: Int, y: ByteBuffer, yRowStride: Int, u: ByteBuffer, v: ByteBuffer, uvRowStride: Int, uvPixelStride: Int,
+    ): Boolean
+
+    @JvmStatic external fun yuvPoolPackRgba(pool: Long, slot: Int, out: ByteBuffer, ow: Int, oh: Int): Boolean
+
+    @JvmStatic external fun yuvPoolWrite(
+        pool: Long, slot: Int, y: ByteBuffer, yRowStride: Int, u: ByteBuffer, v: ByteBuffer, uvRowStride: Int, uvPixelStride: Int,
+    ): Boolean
+
+    @JvmStatic external fun yuvPoolPrepareFlow(pool: Long, flowMask: ByteBuffer, fw: Int, fh: Int): Boolean
+
+    @JvmStatic external fun yuvPoolWarpNeural(
+        pool: Long, slot0: Int, slot1: Int, t: Float,
+        y: ByteBuffer, yRowStride: Int, u: ByteBuffer, v: ByteBuffer, uvRowStride: Int, uvPixelStride: Int,
+    ): Boolean
+
+    @JvmStatic external fun yuvPoolDestroy(pool: Long)
+
+    @JvmStatic external fun copyYuvDirect(
+        width: Int, height: Int,
+        sy: ByteBuffer, syRowStride: Int, su: ByteBuffer, sv: ByteBuffer, suvRowStride: Int, suvPixelStride: Int,
+        dy: ByteBuffer, dyRowStride: Int, du: ByteBuffer, dv: ByteBuffer, duvRowStride: Int, duvPixelStride: Int,
+    ): Boolean
 
     // portrait (cpp/portrait.cpp)
     /** The depth model's input: [bitmap] stretched to [ow] x [oh] RGBA and turned upright ([rotation] degrees clockwise). */

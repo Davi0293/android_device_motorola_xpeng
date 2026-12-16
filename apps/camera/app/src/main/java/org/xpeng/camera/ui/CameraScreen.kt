@@ -89,6 +89,8 @@ import org.xpeng.camera.ui.components.ProPanel
 import org.xpeng.camera.ui.components.TopBarHeight
 import org.xpeng.camera.ui.components.TopBar
 import org.xpeng.camera.ui.components.QuickPanel
+import org.xpeng.camera.ui.components.SlowMotionDialog
+import org.xpeng.camera.ui.components.SlowMotionProcessingDialog
 import org.xpeng.camera.ui.components.Viewfinder
 import org.xpeng.camera.ui.components.rememberIconRotation
 
@@ -297,7 +299,7 @@ fun CameraScreen(vm: CameraViewModel) {
             LensSelector(
                 lenses = state.lenses,
                 selected = state.lens,
-                zoom = state.zoom,
+                zoom = state.displayZoom,
                 iconRotation = rotation,
                 onSelect = {
                     freeze.capture { vm.selectLens(it) }
@@ -358,6 +360,21 @@ fun CameraScreen(vm: CameraViewModel) {
             exit = slideOutVertically { it / 3 } + fadeOut(),
         ) {
             SettingsScreen(settings = state.settings, onUpdate = { vm.updateSettings(it) }, onBack = { vm.showSettings(false) })
+        }
+
+        state.pendingSlowMo?.let { pending ->
+            SlowMotionDialog(
+                pending = pending,
+                onSave = vm::savePendingSlowMo,
+                onDiscard = vm::discardPendingSlowMo,
+            )
+        }
+
+        state.slowMoExport?.let { export ->
+            SlowMotionProcessingDialog(
+                state = export,
+                onCancel = vm::cancelSlowMoExport,
+            )
         }
     }
 }

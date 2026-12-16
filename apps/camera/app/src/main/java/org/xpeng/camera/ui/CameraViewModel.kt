@@ -68,6 +68,7 @@ import org.xpeng.camera.model.PhotoResolution
 import org.xpeng.camera.model.ProSettings
 import org.xpeng.camera.model.SlowMotionProfile
 import org.xpeng.camera.model.TimerMode
+import org.xpeng.camera.model.VideoCodec
 import org.xpeng.camera.model.VideoProfile
 import org.xpeng.camera.model.VolumeKeyAction
 import kotlin.math.abs
@@ -80,6 +81,30 @@ data class ProCaps(
     val minFocusDiopters: Float,
     val evRange: Range<Int>,
     val evStep: Float,
+)
+
+/** Recorded high-speed clip awaiting the user's slow-motion segment selection. */
+data class PendingSlowMo(
+    val file: java.io.File,
+    val profile: SlowMotionProfile,
+    val codec: VideoCodec,
+    val durationMs: Long,
+    val rotation: Int,
+    val hasAudio: Boolean,
+    val location: android.location.Location?,
+    val npuAvailable: Boolean,
+)
+
+/** Live state of the blocking slow-motion processing dialog. */
+data class SlowMoExportState(
+    val profile: SlowMotionProfile,
+    val npuAvailable: Boolean,
+    val startedAtMs: Long,
+    val progress: Float = 0f,
+    val framesDone: Int = 0,
+    val totalFrames: Int = 0,
+    val stage: SuperSlowMotion.ExportStage = SuperSlowMotion.ExportStage.VIDEO,
+    val cancelling: Boolean = false,
 )
 
 data class UiState(
@@ -124,8 +149,16 @@ data class UiState(
     val code: String? = null,
     /** Camera torch strength levels org.xpeng.parts offers; null when that app is not there. */
     val torchLevels: List<Int>? = null,
+    /** Recorded slow-motion clip awaiting range selection in the post-recording popup. */
+    val pendingSlowMo: PendingSlowMo? = null,
+    /** Active slow-motion export shown in a blocking modal progress dialog. */
+    val slowMoExport: SlowMoExportState? = null,
 ) {
     val mode: CameraMode get() = settings.mode
+
+    /** Zoom ratio shown in the lens bar (1x-equivalent FOV; physical ultrawide runs at 1x hardware zoom = 0.5x). */
+    val displayZoom: Float
+        get() = if (lens == Lens.ULTRAWIDE && zoomRange.start >= 1f) zoom * Lens.ULTRAWIDE.zoom else zoom
 }
 
 class CameraViewModel(app: Application) : AndroidViewModel(app) {
@@ -155,8 +188,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val location = org.xpeng.camera.camera.LocationTracker(app)
 
     private fun geotag() = if (_ui.value.settings.saveLocation) location.current() else null
-    /** Super slow motion: the 240 fps scratch recording being written. */
-    private var superSlowFile: java.io.File? = null
+    /** Slow motion: the high-speed scratch recording being written (saved after range selection). */
+    private var slowMoScratchFile: java.io.File? = null
+    private var slowMoScratchProfile: SlowMotionProfile? = null
+    private var slowMoScratchLocation: android.location.Location? = null
+    private var slowMoCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
 
     // gyroscope: "steady" after 1.5 s without rotation above 0.03 rad/s (a tripod, a table, a wall), on the rate
     // smoothed over ~40 ms (at 200 Hz single samples spike past it even on a table); the last 20 s of samples for
@@ -275,6 +311,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         ProcessingQueue.attach(app)
+        // Clean up any orphaned slow-motion scratch files left behind if the app was killed mid-popup.
+        viewModelScope.launch(Dispatchers.IO) {
+            if (ProcessingQueue.processing.value == 0) {
+                ctx.cacheDir.listFiles { _, name ->
+                    (name.startsWith("slowmo-") || name.startsWith("superslow-")) && name.endsWith(".mp4")
+                }?.forEach { it.delete() }
+            }
+        }
         // the encoder taken away by the system (8K: MediaProvider's thumbnail decoder needs the video hardware): end
         // the clip and make a new encoder (retried while the decoder holds the hardware)
         recorder.onEncoderLost = {
@@ -419,6 +463,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         syncDepthService(false)
+        syncVfiService(false)
+        _ui.value.pendingSlowMo?.file?.delete()
         stopStabDump()
         orientationListener.disable()
         engine.release()
@@ -434,6 +480,17 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     /** Portrait mode holds the NPU depth service (warm, at this app's priority) while it is on screen. */
     private var holdsDepth = false
     private var depthMissingShown = false
+    private var holdsVfi = false
+
+    private fun syncVfiService(want: Boolean) {
+        if (want == holdsVfi) return
+        if (want) {
+            holdsVfi = NnService.acquire(ctx, NnService.VFI)
+        } else {
+            NnService.release(NnService.VFI)
+            holdsVfi = false
+        }
+    }
 
     private fun syncDepthService(want: Boolean) {
         if (!want) depthMissingShown = false
@@ -454,6 +511,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun applyConfiguration() {
         val st = _ui.value
         syncDepthService(resumed && st.settingsLoaded && st.mode == CameraMode.PORTRAIT)
+        syncVfiService(
+            resumed && st.settingsLoaded && st.mode == CameraMode.SLOW_MOTION &&
+                (st.settings.slowMotion.factor > 1 || st.pendingSlowMo?.profile?.factor?.let { it > 1 } == true ||
+                    st.slowMoExport?.profile?.factor?.let { it > 1 } == true),
+        )
         val s = surface
         if (!resumed || s == null || !st.settingsLoaded || probing) {
             if (st.recording) stopRecordingInternal()
@@ -950,6 +1012,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onShutter() {
         val st = _ui.value
+        if (st.pendingSlowMo != null || st.slowMoExport != null) return
         when {
             st.countdown > 0 -> cancelCountdown()
             st.mode.isVideo && st.recording -> viewModelScope.launch { stopRecordingInternal() }
@@ -1530,13 +1593,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     // video
 
     private fun recorderConfig(spec: SessionSpec, orientation: Int, audio: Boolean): VideoRecorder.Config {
-        val highSpeed = spec.kind == SessionSpec.Kind.HIGH_SPEED
         return VideoRecorder.Config(
             size = spec.recordSize!!,
             captureFps = spec.fps.upper,
-            playbackFps = if (highSpeed) 30 else spec.fps.upper,
+            // Slow motion records at 1x real-time with audio into a scratch file; the post-recording popup picks the
+            // slowed segment and exports the final 30 fps clip.
+            playbackFps = spec.fps.upper,
             codec = _ui.value.settings.videoCodec,
-            audio = audio && !highSpeed,
+            audio = audio,
             orientationHint = orientation,
             timelapse = if (_ui.value.mode == CameraMode.TIMELAPSE) _ui.value.settings.timelapseSpeed else 1,
         )
@@ -1552,12 +1616,16 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
         val time = System.currentTimeMillis()
         val st0 = _ui.value
-        val superSlow = st0.mode == CameraMode.SLOW_MOTION && st0.settings.slowMotion.factor > 1
+        val isSlowMo = st0.mode == CameraMode.SLOW_MOTION
+        val geo = geotag()
         val pending = withContext(Dispatchers.IO) {
-            if (superSlow) {
-                // 960: record 240 fps to a scratch file; the gallery gets the interpolated video
-                val file = java.io.File(ctx.cacheDir, "superslow-$time.mp4")
-                superSlowFile = file
+            if (isSlowMo) {
+                // Record high-speed clip at 1x real-time to a scratch file; the popup lets the user pick which
+                // segment (or full video) to slow down.
+                val file = java.io.File(ctx.cacheDir, "slowmo-$time.mp4")
+                slowMoScratchFile = file
+                slowMoScratchProfile = st0.settings.slowMotion
+                slowMoScratchLocation = geo
                 MediaSaver.PendingVideo(
                     Uri.EMPTY,
                     android.os.ParcelFileDescriptor.open(
@@ -1567,7 +1635,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                     ),
                 )
             } else {
-                superSlowFile = null
+                slowMoScratchFile = null
+                slowMoScratchProfile = null
+                slowMoScratchLocation = null
                 MediaSaver.createVideo(ctx, time)
             }
         } ?: run {
@@ -1581,7 +1651,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             spec, jpegOrientation(), audio = _ui.value.settings.recordAudio && micGranted && stabProps["stab_black"] != "1",
         )
         try {
-            recorder.start(config.orientationHint, config.audio, pending.pfd.fileDescriptor, geotag())
+            recorder.start(config.orientationHint, config.audio, pending.pfd.fileDescriptor, geo)
             recordingOrientation = config.orientationHint
             stabilizer?.let {
                 it.stats() // from here on: this recording's counters
@@ -1592,19 +1662,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             pendingVideo = pending
             if (_ui.value.settings.shutterSound) sound.play(MediaActionSound.START_VIDEO_RECORDING)
             _ui.update { it.copy(recording = true, recordingStartedAt = SystemClock.elapsedRealtime()) }
-            if (superSlow) {
-                // super slow motion is a short burst of time (2 s here is ~1 minute of video)
-                viewModelScope.launch {
-                    delay(SUPER_SLOW_MAX_MS)
-                    if (pendingVideo === pending) stopRecordingInternal()
-                }
-            }
         } catch (e: Exception) {
             Log.e(TAG, "start recording failed", e)
             recorder.stop()
             pending.pfd.close()
-            superSlowFile?.delete() ?: MediaSaver.delete(ctx, pending.uri)
-            superSlowFile = null
+            slowMoScratchFile?.delete() ?: MediaSaver.delete(ctx, pending.uri)
+            slowMoScratchFile = null
+            slowMoScratchProfile = null
+            slowMoScratchLocation = null
             _ui.update { it.copy(message = ctx.getString(R.string.error_recorder, e.message ?: "")) }
         }
     }
@@ -1685,8 +1750,12 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             Log.i(TAG, s.stats())
             s.thumbnail(recordingOrientation)
         }
-        val scratch = superSlowFile
-        superSlowFile = null
+        val scratch = slowMoScratchFile
+        val scratchProfile = slowMoScratchProfile
+        val scratchLoc = slowMoScratchLocation
+        slowMoScratchFile = null
+        slowMoScratchProfile = null
+        slowMoScratchLocation = null
         withContext(Dispatchers.IO) {
             pending.pfd.close()
             if (scratch == null) {
@@ -1696,29 +1765,34 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.settings.shutterSound) sound.play(MediaActionSound.STOP_VIDEO_RECORDING)
         _ui.update { it.copy(recording = false) }
         if (scratch != null) {
-            if (!ok) {
+            if (!ok || scratchProfile == null) {
                 scratch.delete()
                 return
             }
-            // interpolate in the background (tens of seconds for a 2 s clip)
-            val profile = _ui.value.settings.slowMotion
-            val codec = _ui.value.settings.videoCodec
-            ProcessingQueue.reserve()
-            ProcessingQueue.submit(MediaSaver.MIME_MP4) {
-                try {
-                    try {
-                        SuperSlowMotion.process(ctx, scratch, profile.factor, codec)
-                    } catch (e: Exception) {
-                        // the hardware decoder rarely fails mid-stream ("Unsupported input buffer" in the vendor
-                        // driver); the recording is intact and a failed attempt leaves nothing behind
-                        Log.w(TAG, "super slow motion failed, retrying once", e)
-                        SuperSlowMotion.process(ctx, scratch, profile.factor, codec)
-                    }
-                } finally {
-                    scratch.delete()
-                }
+            val clip = withContext(Dispatchers.IO) {
+                runCatching { SuperSlowMotion.probe(scratch) }.getOrNull()
             }
-            _ui.update { it.copy(message = ctx.getString(R.string.super_slow_processing)) }
+            if (clip == null) {
+                scratch.delete()
+                _ui.update { it.copy(message = ctx.getString(R.string.error_save)) }
+                return
+            }
+            val codec = _ui.value.settings.videoCodec
+            val npuOk = scratchProfile.factor > 1 && NnService.available(ctx)
+            _ui.update {
+                it.copy(
+                    pendingSlowMo = PendingSlowMo(
+                        file = scratch,
+                        profile = scratchProfile,
+                        codec = codec,
+                        durationMs = clip.durationMs,
+                        rotation = clip.rotation,
+                        hasAudio = clip.hasAudio,
+                        location = scratchLoc,
+                        npuAvailable = npuOk,
+                    ),
+                )
+            }
             return
         }
         if (ok) {
@@ -1783,8 +1857,85 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------------------------------------------------
     // hardware keys
 
+    /** Saves the pending slow-motion recording with a blocking live-progress processing popup. */
+    fun savePendingSlowMo(startFraction: Float, endFraction: Float) {
+        val pending = _ui.value.pendingSlowMo ?: return
+        val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        slowMoCancelFlag = cancelFlag
+        _ui.update {
+            it.copy(
+                pendingSlowMo = null,
+                slowMoExport = SlowMoExportState(
+                    profile = pending.profile,
+                    npuAvailable = pending.npuAvailable,
+                    startedAtMs = SystemClock.elapsedRealtime(),
+                ),
+            )
+        }
+        viewModelScope.launch {
+            ProcessingQueue.reserve()
+            ProcessingQueue.submit(MediaSaver.MIME_MP4) {
+                var savedUri: Uri? = null
+                val onProgress: (SuperSlowMotion.Progress) -> Unit = { p ->
+                    _ui.update { st ->
+                        st.copy(
+                            slowMoExport = st.slowMoExport?.copy(
+                                progress = p.fraction,
+                                framesDone = p.framesDone,
+                                totalFrames = p.totalFrames,
+                                stage = p.stage,
+                            ),
+                        )
+                    }
+                }
+                try {
+                    savedUri = try {
+                        SuperSlowMotion.process(
+                            ctx, pending.file, pending.profile, pending.codec,
+                            startFraction, endFraction, pending.location, cancelFlag, onProgress,
+                        )
+                    } catch (e: Exception) {
+                        if (cancelFlag.get()) {
+                            null
+                        } else {
+                            Log.w(TAG, "slow motion export failed, retrying once", e)
+                            SuperSlowMotion.process(
+                                ctx, pending.file, pending.profile, pending.codec,
+                                startFraction, endFraction, pending.location, cancelFlag, onProgress,
+                            )
+                        }
+                    }
+                    savedUri
+                } finally {
+                    pending.file.delete()
+                    if (slowMoCancelFlag === cancelFlag) slowMoCancelFlag = null
+                    _ui.update { st ->
+                        st.copy(
+                            slowMoExport = null,
+                            message = if (savedUri != null) ctx.getString(R.string.slow_mo_saved) else st.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Cancels an active slow-motion export cleanly. */
+    fun cancelSlowMoExport() {
+        slowMoCancelFlag?.set(true)
+        _ui.update { it.copy(slowMoExport = it.slowMoExport?.copy(cancelling = true)) }
+    }
+
+    /** Discards the pending slow-motion scratch recording without saving. */
+    fun discardPendingSlowMo() {
+        val pending = _ui.value.pendingSlowMo ?: return
+        _ui.update { it.copy(pendingSlowMo = null) }
+        viewModelScope.launch(Dispatchers.IO) { pending.file.delete() }
+    }
+
     /** Returns true when the key was used. */
     fun onVolumeKey(up: Boolean): Boolean {
+        if (_ui.value.pendingSlowMo != null || _ui.value.slowMoExport != null) return true
         return when (_ui.value.settings.volumeKeys) {
             VolumeKeyAction.SHUTTER -> {
                 onShutter(); true
@@ -1807,9 +1958,6 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
         /** Highest manual ISO (the sensor's analog ceiling); the rest of the gain is applied after the merge. */
         const val NIGHT_MAX_ISO = 1600
-
-        /** Super slow motion records at most this long (2 s at 240 fps = 64 s of 960 fps video at 30). */
-        const val SUPER_SLOW_MAX_MS = 2_000L
 
         /** Auto HDR: when more than this share of the newest frame is clipped, add this many frames 2 EV darker. */
         const val HDR_CLIP_SHARE = 0.01f

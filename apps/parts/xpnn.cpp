@@ -63,18 +63,21 @@ Taps makeTaps(int src, int dst) {
 }
 
 size_t elementSize(ONNXTensorElementDataType t) {
-    return t == ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT16 ? 2 : t == ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8 ? 1 : 0;
+    return t == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ? 4
+           : t == ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT16 ? 2
+           : t == ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8 ? 1
+           : 0;
 }
 
 struct Net {
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, kTag};
     std::unique_ptr<Ort::Session> session;
-    std::string inName, outName;
-    std::vector<int64_t> inShape, outShape;  // NCHW, N = 1
-    ONNXTensorElementDataType inType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED, outType = inType;
-    int inW = 0, inH = 0, outW = 0, outH = 0, outC = 1;  // outC 3: an image-to-image model
+    std::string inName, outName, outName2;
+    std::vector<int64_t> inShape, outShape, outShape2;  // NCHW, N = 1
+    ONNXTensorElementDataType inType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED, outType = inType, outType2 = inType;
+    int inC = 3, inW = 0, inH = 0, outW = 0, outH = 0, outC = 1;  // outC 3: image-to-image, 5: VFI flow+mask
     double inScale = 1, inZp = 0, outScale = 1, outZp = 0;
-    std::vector<uint8_t> inBuf, outBuf;  // quantised tensors (uint8 or uint16)
+    std::vector<uint8_t> inBuf, outBuf;  // input/output tensors (uint8, uint16, or float32)
     std::vector<float> rows;             // horizontal pass: srcH x inW x 3
 };
 
@@ -180,8 +183,10 @@ JNIEXPORT jlong JNICALL Java_org_xpeng_parts_nn_XpNn_open(JNIEnv* env, jclass, j
         const double t0 = nowUs();
         n->session = std::make_unique<Ort::Session>(n->env, model.c_str(), so);
         Ort::AllocatorWithDefaultOptions alloc;
-        if (n->session->GetInputCount() != 1 || n->session->GetOutputCount() != 1)
-            throw std::runtime_error("model must have one input and one output");
+        const size_t nIn = n->session->GetInputCount();
+        const size_t nOut = n->session->GetOutputCount();
+        if (nIn != 1 || (nOut != 1 && nOut != 2))
+            throw std::runtime_error("model must have one input and one or two outputs");
         n->inName = n->session->GetInputNameAllocated(0, alloc).get();
         n->outName = n->session->GetOutputNameAllocated(0, alloc).get();
         // the shape infos point into their TypeInfo: keep those alive while reading
@@ -191,18 +196,32 @@ JNIEXPORT jlong JNICALL Java_org_xpeng_parts_nn_XpNn_open(JNIEnv* env, jclass, j
         n->outShape = outInfo.GetShape();
         n->inType = inInfo.GetElementType();
         n->outType = outInfo.GetElementType();
-        if (n->inShape.size() != 4 || n->inShape[0] != 1 || n->inShape[1] != 3)
-            throw std::runtime_error("input must be [1,3,H,W]");
+        if (n->inShape.size() != 4 || n->inShape[0] != 1 || (n->inShape[1] != 3 && n->inShape[1] != 6))
+            throw std::runtime_error("input must be [1,3,H,W] or [1,6,H,W]");
         if (n->outShape.size() < 2) throw std::runtime_error("output must be at least 2-D");
         if (!elementSize(n->inType) || !elementSize(n->outType))
-            throw std::runtime_error("input and output must be quantised (uint8 or uint16)");
+            throw std::runtime_error("unsupported input or output element type");
+        n->inC = int(n->inShape[1]);
         n->inH = int(n->inShape[2]);
         n->inW = int(n->inShape[3]);
         n->outH = int(n->outShape[n->outShape.size() - 2]);
         n->outW = int(n->outShape.back());
         size_t outCount = 1;
         for (int64_t d : n->outShape) outCount *= size_t(d);
-        if (outCount == size_t(3) * n->outW * n->outH && n->outShape.size() == 4 && n->outShape[1] == 3) {
+        if (nOut == 2) {
+            n->outName2 = n->session->GetOutputNameAllocated(1, alloc).get();
+            Ort::TypeInfo outTi2 = n->session->GetOutputTypeInfo(1);
+            auto outInfo2 = outTi2.GetTensorTypeAndShapeInfo();
+            n->outShape2 = outInfo2.GetShape();
+            n->outType2 = outInfo2.GetElementType();
+            if (n->inC != 6 || n->inType != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+                n->outType != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || n->outType2 != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+                n->outShape.size() != 4 || n->outShape[1] != 4 || n->outShape2.size() != 4 || n->outShape2[1] != 1 ||
+                n->outShape2[2] != n->outH || n->outShape2[3] != n->outW) {
+                throw std::runtime_error("two-output model must be VFI float32 [1,6,H,W] -> [1,4,H,W] + [1,1,H,W]");
+            }
+            n->outC = 5;
+        } else if (outCount == size_t(3) * n->outW * n->outH && n->outShape.size() == 4 && n->outShape[1] == 3) {
             if (n->outW != n->inW || n->outH != n->inH) throw std::runtime_error("an RGB output must match the input size");
             n->outC = 3;
         } else if (outCount != size_t(n->outW) * n->outH) {
@@ -212,8 +231,8 @@ JNIEXPORT jlong JNICALL Java_org_xpeng_parts_nn_XpNn_open(JNIEnv* env, jclass, j
         n->inZp = inZp;
         n->outScale = outScale;
         n->outZp = outZp;
-        n->inBuf.resize(size_t(3) * n->inW * n->inH * elementSize(n->inType));
-        n->outBuf.resize(outCount * elementSize(n->outType));
+        n->inBuf.resize(size_t(n->inC) * n->inW * n->inH * elementSize(n->inType));
+        if (nOut == 1) n->outBuf.resize(outCount * elementSize(n->outType));
         __android_log_print(ANDROID_LOG_INFO, kTag, "loaded %s: %dx%d -> %dx%dx%d in %.0f ms", model.c_str(), n->inW,
                             n->inH, n->outW, n->outH, n->outC, (nowUs() - t0) / 1000);
         return reinterpret_cast<jlong>(n.release());
@@ -393,6 +412,110 @@ JNIEXPORT jfloatArray JNICALL Java_org_xpeng_parts_nn_XpNn_tiles(JNIEnv* env, jc
         return a;
     } catch (const std::exception& e) {
         throwJava(env, std::string("tiles: ") + e.what());
+        return nullptr;
+    }
+}
+
+// vfi(net, rgba0, rgba1, width, height, stride, out): bidirectional optical flow + mask for a frame pair.
+// out receives 5 float32 planes of outW x outH (f0x, f0y, f1x, f1y, mask). Returns [pre us, run us, post us].
+JNIEXPORT jfloatArray JNICALL Java_org_xpeng_parts_nn_XpNn_vfi(JNIEnv* env, jclass, jlong h, jobject jrgba0,
+                                                               jobject jrgba1, jint w, jint ht, jint stride,
+                                                               jobject jout) {
+    Net& n = *reinterpret_cast<Net*>(h);
+    if (n.inC != 6 || n.outC != 5 || n.inType != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+        throwJava(env, "vfi: not a VFI flow+mask model");
+        return nullptr;
+    }
+    const auto* src0 = static_cast<const uint8_t*>(env->GetDirectBufferAddress(jrgba0));
+    const auto* src1 = static_cast<const uint8_t*>(env->GetDirectBufferAddress(jrgba1));
+    auto* out = static_cast<float*>(env->GetDirectBufferAddress(jout));
+    if (!src0 || !src1 || !out) {
+        throwJava(env, "vfi: direct buffers expected");
+        return nullptr;
+    }
+    const jlong needIn = jlong(stride) * (ht - 1) + jlong(w) * 4;
+    const jlong needOut = jlong(5) * n.outW * n.outH * 4;
+    if (w < 1 || ht < 1 || stride < w * 4 || env->GetDirectBufferCapacity(jrgba0) < needIn ||
+        env->GetDirectBufferCapacity(jrgba1) < needIn || env->GetDirectBufferCapacity(jout) < needOut) {
+        throwJava(env, "vfi: buffer sizes do not match");
+        return nullptr;
+    }
+    try {
+        const double t0 = nowUs();
+        const size_t plane = size_t(n.inW) * n.inH;
+        float* dst = reinterpret_cast<float*>(n.inBuf.data());
+        float lut[256];
+        for (int v = 0; v < 256; ++v) lut[v] = float(v) * (1.f / 255.f);
+        auto packFrame = [&](const uint8_t* src, float* outBase) {
+            if (w == n.inW && ht == n.inH) {
+                float* r0 = outBase;
+                float* g0 = outBase + plane;
+                float* b0 = outBase + 2 * plane;
+                for (int y = 0; y < n.inH; ++y) {
+                    const uint8_t* p = src + size_t(y) * stride;
+                    const size_t row = size_t(y) * n.inW;
+                    for (int x = 0; x < n.inW; ++x, p += 4) {
+                        r0[row + x] = lut[p[0]];
+                        g0[row + x] = lut[p[1]];
+                        b0[row + x] = lut[p[2]];
+                    }
+                }
+            } else {
+                const Taps tx = makeTaps(w, n.inW), ty = makeTaps(ht, n.inH);
+                n.rows.resize(size_t(ht) * n.inW * 3);
+                for (int y = 0; y < ht; ++y) {
+                    const uint8_t* row = src + size_t(y) * stride;
+                    float* o = &n.rows[size_t(y) * n.inW * 3];
+                    for (int i = 0; i < n.inW; ++i) {
+                        const float* wt = &tx.w[size_t(i) * tx.stride];
+                        const uint8_t* p = row + size_t(tx.start[i]) * 4;
+                        float r = 0, g = 0, b = 0;
+                        for (int k = 0; k < tx.count[i]; ++k, p += 4) {
+                            r += wt[k] * p[0];
+                            g += wt[k] * p[1];
+                            b += wt[k] * p[2];
+                        }
+                        o[i * 3] = r;
+                        o[i * 3 + 1] = g;
+                        o[i * 3 + 2] = b;
+                    }
+                }
+                for (int j = 0; j < n.inH; ++j) {
+                    const float* wt = &ty.w[size_t(j) * ty.stride];
+                    for (int i = 0; i < n.inW; ++i) {
+                        float acc[3] = {0, 0, 0};
+                        for (int k = 0; k < ty.count[j]; ++k) {
+                            const float* p = &n.rows[(size_t(ty.start[j] + k) * n.inW + i) * 3];
+                            acc[0] += wt[k] * p[0];
+                            acc[1] += wt[k] * p[1];
+                            acc[2] += wt[k] * p[2];
+                        }
+                        for (int c = 0; c < 3; ++c)
+                            outBase[size_t(c) * plane + size_t(j) * n.inW + i] = std::clamp(acc[c] * (1.f / 255.f), 0.f, 1.f);
+                    }
+                }
+            }
+        };
+        packFrame(src0, dst);
+        packFrame(src1, dst + 3 * plane);
+        const double t1 = nowUs();
+        auto mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+        Ort::Value in = Ort::Value::CreateTensor<float>(mem, dst, size_t(6) * plane, n.inShape.data(), n.inShape.size());
+        const size_t outPlane = size_t(n.outW) * n.outH;
+        Ort::Value outs[2] = {
+            Ort::Value::CreateTensor<float>(mem, out, 4 * outPlane, n.outShape.data(), n.outShape.size()),
+            Ort::Value::CreateTensor<float>(mem, out + 4 * outPlane, outPlane, n.outShape2.data(), n.outShape2.size()),
+        };
+        const char* inNames[] = {n.inName.c_str()};
+        const char* outNames[] = {n.outName.c_str(), n.outName2.c_str()};
+        n.session->Run(Ort::RunOptions{nullptr}, inNames, &in, 1, outNames, outs, 2);
+        const double t2 = nowUs();
+        const jfloat r[3] = {float(t1 - t0), float(t2 - t1), 0.f};
+        jfloatArray a = env->NewFloatArray(3);
+        env->SetFloatArrayRegion(a, 0, 3, r);
+        return a;
+    } catch (const std::exception& e) {
+        throwJava(env, std::string("vfi: ") + e.what());
         return nullptr;
     }
 }

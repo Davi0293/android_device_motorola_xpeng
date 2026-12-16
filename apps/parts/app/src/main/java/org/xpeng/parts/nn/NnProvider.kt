@@ -90,6 +90,7 @@ class NnProvider : ContentProvider() {
             "warmup" -> model(arg).let { m -> attempt { putFloat("load_ms", synchronized(lock) { loadLocked(m) }) } }
             "depth" -> depth(extras ?: throw IllegalArgumentException("depth: extras expected"))
             "denoise" -> denoise(extras ?: throw IllegalArgumentException("denoise: extras expected"))
+            "vfi" -> vfi(extras ?: throw IllegalArgumentException("vfi: extras expected"))
             "release" -> {
                 synchronized(lock) {
                     if (arg == null) models.values.forEach { unloadLocked(it, "release") } else unloadLocked(model(arg), "release")
@@ -114,7 +115,14 @@ class NnProvider : ContentProvider() {
         putInt("input_height", m.int("input_height"))
         putInt("output_width", m.int("output_width"))
         putInt("output_height", m.int("output_height"))
-        putString("output", if (m.name == "depth") "float32 relative inverse depth (larger = nearer), row major" else "RGBA8888")
+        putString(
+            "output",
+            when (m.name) {
+                "depth" -> "float32 relative inverse depth (larger = nearer), row major"
+                "vfi" -> "float32 5 x H x W (f0x, f0y, f1x, f1y, mask)"
+                else -> "RGBA8888"
+            },
+        )
         putBoolean("loaded", synchronized(lock) { m.net != 0L })
         putString("lib_dir", libDir().path)
     }
@@ -231,6 +239,45 @@ class NnProvider : ContentProvider() {
         }
     }
 
+    private fun vfi(extras: Bundle): Bundle {
+        val rgba0 = extras.getParcelable("rgba0", SharedMemory::class.java)
+        val rgba1 = extras.getParcelable("rgba1", SharedMemory::class.java)
+        val out = extras.getParcelable("out", SharedMemory::class.java)
+        try {
+            require(rgba0 != null && rgba1 != null && out != null) { "vfi: rgba0, rgba1 and out (SharedMemory) expected" }
+            val (w, h, stride) = imageArgs("vfi", extras, rgba0)
+            require(rgba1.size.toLong() >= stride.toLong() * (h - 1) + w * 4L) { "vfi: rgba1 is smaller than the image" }
+            val m = model("vfi")
+            return attempt {
+                val t0 = SystemClock.elapsedRealtimeNanos()
+                synchronized(lock) {
+                    val load = loadLocked(m)
+                    if (load > 0) putFloat("load_ms", load)
+                    require(out.size.toLong() >= 5L * m.outW * m.outH * 4) { "vfi: out must hold 5x${m.outW}x${m.outH} floats" }
+                    val src0 = rgba0.mapReadOnly()
+                    val src1 = rgba1.mapReadOnly()
+                    val dst = out.mapReadWrite()
+                    try {
+                        val r = XpNn.vfi(m.net, src0, src1, w, h, stride, dst)
+                        putInt("output_width", m.outW)
+                        putInt("output_height", m.outH)
+                        putFloat("pre_ms", r[0] / 1000)
+                        putFloat("run_ms", r[1] / 1000)
+                    } finally {
+                        SharedMemory.unmap(src0)
+                        SharedMemory.unmap(src1)
+                        SharedMemory.unmap(dst)
+                    }
+                }
+                putFloat("total_ms", (SystemClock.elapsedRealtimeNanos() - t0) / 1e6f)
+            }
+        } finally {
+            rgba0?.close()
+            rgba1?.close()
+            out?.close()
+        }
+    }
+
     private fun selftest(m: Model): Bundle = attempt {
         val w = 640
         val h = 480
@@ -250,7 +297,12 @@ class NnProvider : ContentProvider() {
             putFloat("load_ms", load)
             repeat(3) {
                 val t0 = SystemClock.elapsedRealtimeNanos()
-                if (m.outC == 3) {
+                if (m.outC == 5) {
+                    val out = ByteBuffer.allocateDirect(5 * m.outW * m.outH * 4).order(ByteOrder.nativeOrder())
+                    val r = XpNn.vfi(m.net, img, img, w, h, w * 4, out)
+                    runs.append("pre %.1f run %.1f total %.1f ms; ".format(
+                        r[0] / 1000, r[1] / 1000, (SystemClock.elapsedRealtimeNanos() - t0) / 1e6f))
+                } else if (m.outC == 3) {
                     val out = ByteBuffer.allocateDirect(w * h * 4)
                     val r = XpNn.tiles(m.net, img, w, h, w * 4, out, w * 4, 32)
                     runs.append("%d tiles: NPU %.1f total %.1f ms; ".format(
@@ -319,9 +371,9 @@ class NnProvider : ContentProvider() {
     companion object {
         const val AUTHORITY = "org.xpeng.parts.nn"
         const val CAMERA = "org.xpeng.camera"
-        /** 1: depth only (Parts 1.9); 2: models by name, denoise */
-        const val VERSION = 2
-        val MODELS = listOf("depth", "denoise")
+        /** 1: depth only (Parts 1.9); 2: models by name, denoise; 3: vfi (RIFE flow+mask) */
+        const val VERSION = 3
+        val MODELS = listOf("depth", "denoise", "vfi")
         private const val TAG = "XpengNn"
         private const val MODEL_ROOT = "/system_ext/etc/xpeng/nn"
         private const val IDLE_MS = 60_000L

@@ -188,6 +188,35 @@ Java_org_xpeng_camera_nativelib_NativeLib_interpPrepare(JNIEnv*, jclass, jlong h
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_interpSetNeuralMode(JNIEnv*, jclass, jlong h, jboolean on) {
+    if (auto* ip = interp(h)) ip->setNeuralMode(on == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_interpPackRgba(JNIEnv* env, jclass, jlong h, jint which, jobject out,
+                                                         jint ow, jint oh) {
+    auto* ip = interp(h);
+    auto* dst = addr(env, out);
+    if (!ip || !dst || ow <= 0 || oh <= 0 || env->GetDirectBufferCapacity(out) < jlong(ow) * oh * 4) return JNI_FALSE;
+    return ip->packRgba(which, dst, ow, oh) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_interpSetFlowMask(JNIEnv* env, jclass, jlong h, jobject flowMask,
+                                                            jint fw, jint fh) {
+    auto* ip = interp(h);
+    const auto* fm = static_cast<const float*>(env->GetDirectBufferAddress(flowMask));
+    if (!ip || !fm || fw <= 0 || fh <= 0 || env->GetDirectBufferCapacity(flowMask) < jlong(5) * fw * fh * 4)
+        return JNI_FALSE;
+    return ip->setNeuralFlow(fm, fw, fh) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_interpClearFlowMask(JNIEnv*, jclass, jlong h) {
+    if (auto* ip = interp(h)) ip->clearNeuralFlow();
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_org_xpeng_camera_nativelib_NativeLib_interpDestroy(JNIEnv*, jclass, jlong h) {
     if (auto* ip = interp(h)) {
         const auto& s = ip->stats();
@@ -195,6 +224,109 @@ Java_org_xpeng_camera_nativelib_NativeLib_interpDestroy(JNIEnv*, jclass, jlong h
               s.flow, s.motion, s.warp, s.copy, ip->onGpu() ? "GPU" : "CPU");
     }
     delete interp(h);
+}
+
+// --- pipelined slow-motion frame pool + direct YUV copy -----------------------------------------------------
+
+namespace {
+struct YuvPool {
+    int w = 0, h = 0;
+    std::vector<xp::Yuv420> slots;
+    // Consumer-owned filtered 6-plane flow+mask+occ buffer (prepared once per pair, reused for t = 0.25/0.50/0.75)
+    int fw = 0, fh = 0;
+    std::vector<float> filteredFlow;
+};
+YuvPool* yuvPool(jlong h) { return reinterpret_cast<YuvPool*>(h); }
+} // namespace
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_yuvPoolCreate(JNIEnv*, jclass, jint w, jint h, jint count) {
+    if (w <= 0 || h <= 0 || count <= 0 || count > 16) return 0;
+    auto* p = new YuvPool();
+    p->w = w & ~1;
+    p->h = h & ~1;
+    p->slots.resize(size_t(count));
+    for (auto& s : p->slots) s.resize(p->w, p->h);
+    return reinterpret_cast<jlong>(p);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_yuvPoolPush(JNIEnv* env, jclass, jlong h, jint slot, jobject y, jint yRow,
+                                                      jobject u, jobject v, jint uvRow, jint uvPix) {
+    auto* p = yuvPool(h);
+    uint8_t *py = addr(env, y), *pu = addr(env, u), *pv = addr(env, v);
+    if (!p || slot < 0 || size_t(slot) >= p->slots.size() || !py || !pu || !pv) return JNI_FALSE;
+    xp::Interpolator::copyFromImage(p->slots[size_t(slot)], py, yRow, pu, pv, uvRow, uvPix,
+                                    size_t(env->GetDirectBufferCapacity(y)), size_t(env->GetDirectBufferCapacity(u)),
+                                    size_t(env->GetDirectBufferCapacity(v)));
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_yuvPoolPackRgba(JNIEnv* env, jclass, jlong h, jint slot, jobject out,
+                                                          jint ow, jint oh) {
+    auto* p = yuvPool(h);
+    auto* dst = addr(env, out);
+    if (!p || slot < 0 || size_t(slot) >= p->slots.size() || !dst || ow <= 0 || oh <= 0 ||
+        env->GetDirectBufferCapacity(out) < jlong(ow) * oh * 4)
+        return JNI_FALSE;
+    xp::Interpolator::packRgbaFromYuv(p->slots[size_t(slot)], dst, ow, oh);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_yuvPoolWrite(JNIEnv* env, jclass, jlong h, jint slot, jobject y, jint yRow,
+                                                       jobject u, jobject v, jint uvRow, jint uvPix) {
+    auto* p = yuvPool(h);
+    uint8_t *py = addr(env, y), *pu = addr(env, u), *pv = addr(env, v);
+    if (!p || slot < 0 || size_t(slot) >= p->slots.size() || !py || !pu || !pv) return JNI_FALSE;
+    xp::Interpolator::writeYuvOut(p->slots[size_t(slot)], py, yRow, pu, pv, uvRow, uvPix);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_yuvPoolPrepareFlow(JNIEnv* env, jclass, jlong h, jobject flowMask, jint fw,
+                                                             jint fh) {
+    auto* p = yuvPool(h);
+    const auto* fm = static_cast<const float*>(env->GetDirectBufferAddress(flowMask));
+    if (!p || !fm || fw <= 0 || fh <= 0 || env->GetDirectBufferCapacity(flowMask) < jlong(5) * fw * fh * 4)
+        return JNI_FALSE;
+    p->fw = fw;
+    p->fh = fh;
+    xp::Interpolator::filterNeuralFlow(fm, fw, fh, p->w, p->h, p->filteredFlow);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_yuvPoolWarpNeural(JNIEnv* env, jclass, jlong h, jint slot0, jint slot1,
+                                                            jfloat t, jobject y, jint yRow, jobject u, jobject v,
+                                                            jint uvRow, jint uvPix) {
+    auto* p = yuvPool(h);
+    uint8_t *py = addr(env, y), *pu = addr(env, u), *pv = addr(env, v);
+    if (!p || slot0 < 0 || slot1 < 0 || size_t(slot0) >= p->slots.size() || size_t(slot1) >= p->slots.size() ||
+        p->fw <= 0 || p->fh <= 0 || p->filteredFlow.empty() || !py || !pu || !pv)
+        return JNI_FALSE;
+    xp::Interpolator::warpNeuralDirect(p->slots[size_t(slot0)], p->slots[size_t(slot1)], p->filteredFlow.data(), p->fw,
+                                       p->fh, t, py, yRow, pu, pv, uvRow, uvPix);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_yuvPoolDestroy(JNIEnv*, jclass, jlong h) {
+    delete yuvPool(h);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_xpeng_camera_nativelib_NativeLib_copyYuvDirect(JNIEnv* env, jclass, jint w, jint h, jobject sy, jint syRow,
+                                                        jobject su, jobject sv, jint suvRow, jint suvPix, jobject dy,
+                                                        jint dyRow, jobject du, jobject dv, jint duvRow, jint duvPix) {
+    uint8_t *psy = addr(env, sy), *psu = addr(env, su), *psv = addr(env, sv);
+    uint8_t *pdy = addr(env, dy), *pdu = addr(env, du), *pdv = addr(env, dv);
+    if (w <= 0 || h <= 0 || !psy || !psu || !psv || !pdy || !pdu || !pdv) return JNI_FALSE;
+    xp::Interpolator::copyYuvDirect(w & ~1, h & ~1, psy, syRow, psu, psv, suvRow, suvPix,
+                                    size_t(env->GetDirectBufferCapacity(sy)), size_t(env->GetDirectBufferCapacity(su)),
+                                    size_t(env->GetDirectBufferCapacity(sv)), pdy, dyRow, pdu, pdv, duvRow, duvPix);
+    return JNI_TRUE;
 }
 
 // --- portrait: depth model input and the blur ---------------------------------------------------------------

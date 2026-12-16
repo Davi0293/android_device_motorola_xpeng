@@ -27,21 +27,25 @@ object NnService {
     private const val AUTHORITY = "org.xpeng.parts.nn"
     const val DEPTH = "depth"
     const val DENOISE = "denoise"
+    const val VFI = "vfi"
 
-    /** The depth model's input and output sizes. */
+    /** Model input and output sizes. */
     data class Sizes(val inW: Int, val inH: Int, val outW: Int, val outH: Int)
 
     data class Result(val width: Int, val height: Int, val runMs: Float, val totalMs: Float, val loadMs: Float)
 
     data class DenoiseResult(val tiles: Int, val runMs: Float, val totalMs: Float, val loadMs: Float)
 
+    data class VfiResult(val width: Int, val height: Int, val preMs: Float, val runMs: Float, val totalMs: Float, val loadMs: Float)
+
     private val calls = Executors.newSingleThreadExecutor { Thread(it, "xpcam-nn") }
     private var resolver: ContentResolver? = null
     private var client: ContentProviderClient? = null
     private val users = HashMap<String, Int>()
-    /** the service's version, asked once per connection (1: depth only, models by name from 2) */
+    /** the service's version, asked once per connection (1: depth only, 2: denoise, 3: vfi) */
     private var version = 0
     @Volatile private var sizes: Sizes? = null
+    @Volatile private var vfiSizesCache: Sizes? = null
 
     /** Whether this ROM has the NPU service (a package manager query: no binder call to the service). */
     fun available(context: Context): Boolean = context.packageManager.resolveContentProvider(AUTHORITY, 0) != null
@@ -141,11 +145,45 @@ object NnService {
         return DenoiseResult(b.getInt("tiles"), b.getFloat("run_ms"), b.getFloat("total_ms"), b.getFloat("load_ms"))
     }
 
-    // on the calls thread: whether the connected service has [model] (version 1 has depth only)
+    /** The VFI model's sizes (asked once); null when unavailable. Call while holding a [VFI] reference. */
+    fun vfiSizes(): Sizes? = vfiSizesCache ?: calls.submit<Bundle?> {
+        if (hasModel(VFI)) call("info", VFI, null) else null
+    }.get()?.let {
+        Sizes(it.getInt("input_width"), it.getInt("input_height"), it.getInt("output_width"), it.getInt("output_height"))
+            .takeIf { s -> s.inW > 0 && s.inH > 0 && s.outW > 0 && s.outH > 0 }
+    }?.also { vfiSizesCache = it }
+
+    /**
+     * Computes bidirectional optical flow + occlusion mask for RGBA frames [rgba0], [rgba1] ([w] x [h], tightly packed)
+     * into [out] (5 x outW x outH float32 planes: f0x, f0y, f1x, f1y, mask). Call while holding a [VFI] reference.
+     */
+    fun vfi(rgba0: SharedMemory, rgba1: SharedMemory, w: Int, h: Int, out: SharedMemory): VfiResult {
+        val extras = Bundle().apply {
+            putParcelable("rgba0", rgba0)
+            putParcelable("rgba1", rgba1)
+            putInt("width", w)
+            putInt("height", h)
+            putParcelable("out", out)
+        }
+        val b = calls.submit<Bundle?> {
+            if (hasModel(VFI)) call("vfi", null, extras) else null
+        }.get() ?: throw IllegalStateException("no vfi service")
+        if (!b.getBoolean("ok")) throw IllegalStateException(b.getString("error") ?: "vfi failed")
+        return VfiResult(
+            b.getInt("output_width"), b.getInt("output_height"), b.getFloat("pre_ms"),
+            b.getFloat("run_ms"), b.getFloat("total_ms"), b.getFloat("load_ms"),
+        )
+    }
+
+    // on the calls thread: whether the connected service has [model] (1: depth, 2: +denoise, 3: +vfi)
     private fun hasModel(model: String): Boolean {
         if (model == DEPTH) return true
         if (version == 0) version = call("info", null, null)?.getInt("version", 1) ?: 0
-        return version >= 2
+        return when (model) {
+            VFI -> version >= 3
+            DENOISE -> version >= 2
+            else -> version >= 2
+        }
     }
 
     // on the calls thread; reconnects once if the service's process died

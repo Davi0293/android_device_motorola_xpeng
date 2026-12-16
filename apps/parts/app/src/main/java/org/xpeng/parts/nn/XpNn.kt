@@ -51,5 +51,14 @@ internal object XpNn {
         net: Long, rgba: ByteBuffer, width: Int, height: Int, stride: Int, out: ByteBuffer, outStride: Int, overlap: Int,
     ): FloatArray
 
+    /**
+     * Video frame interpolation flow+mask model: two RGBA8888 frames ([rgba0], [rgba1]) of [width] x [height]
+     * (rows [stride] bytes apart) -> 5 float32 planes (f0x, f0y, f1x, f1y, mask) of output width x height in [out].
+     * Returns [pre us, run us, post us]; throws on failure.
+     */
+    @JvmStatic external fun vfi(
+        net: Long, rgba0: ByteBuffer, rgba1: ByteBuffer, width: Int, height: Int, stride: Int, out: ByteBuffer,
+    ): FloatArray
+
     @JvmStatic external fun close(net: Long)
 }

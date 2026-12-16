@@ -15,15 +15,19 @@ public:
     static std::unique_ptr<ClWarp> create(int width, int height, int blocksW, int blocksH);
     ~ClWarp();
 
-    // Uploads a frame (planar Y, U, V at half resolution) into slot 0 or 1 and builds its luma pyramid. Asynchronous:
-    // the host planes must not change until waitUpload(slot) (called before the slot's next upload anyway).
-    bool upload(int slot, const uint8_t* y, const uint8_t* u, const uint8_t* v);
+    // Uploads a frame (planar Y, U, V at half resolution) into slot 0 or 1. When buildPyramid is true, also builds
+    // its luma pyramid for block-matching flow (skipped when NPU optical flow is used).
+    bool upload(int slot, const uint8_t* y, const uint8_t* u, const uint8_t* v, bool buildPyramid = true);
     bool waitUpload(int slot);
     // Block-matching flow both ways between slot prevSlot and the other one (same rules as the CPU's).
     bool flow(int prevSlot);
     static constexpr int kOutputs = 4; // output buffers, so several warps can be queued ahead
     // Queues the frame at time ta/256 between slot prevSlot and the other one into output buffer buf.
     bool enqueueWarp(int prevSlot, int ta, int buf);
+    // Uploads NPU dense bidirectional flow + occlusion mask (5 x fw x fh float32 planes: f0x, f0y, f1x, f1y, mask).
+    bool uploadNeuralFlow(const float* flowMask, int fw, int fh);
+    // Queues a full-res warp at fractional time t (0..1) using the uploaded neural flow + occlusion mask.
+    bool enqueueNeuralWarp(int prevSlot, float t, int buf);
     // Waits for buffer buf and maps its planar result for reading until release() (or the next map()).
     bool map(int buf, const uint8_t** y, const uint8_t** u, const uint8_t** v);
     void release();

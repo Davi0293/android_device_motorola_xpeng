@@ -173,6 +173,58 @@ __kernel void warp(read_only image2d_t aY, read_only image2d_t aU, read_only ima
     oU[by * hw + bx] = sampleAt(aU, cU, bx, by, cmx, cmy, ta, tb, occ, nearPrev);
     oV[by * hw + bx] = sampleAt(aV, cV, bx, by, cmx, cmy, ta, tb, occ, nearPrev);
 }
+
+inline float samplePlane(__global const float* p, int fw, int fh, float fx, float fy) {
+    const int x0 = (int)fx, y0 = (int)fy;
+    const int x1 = min(x0 + 1, fw - 1), y1 = min(y0 + 1, fh - 1);
+    const float tx = fx - (float)x0, ty = fy - (float)y0;
+    const float a = p[y0 * fw + x0], b = p[y0 * fw + x1];
+    const float c = p[y1 * fw + x0], d = p[y1 * fw + x1];
+    return (1.f - ty) * ((1.f - tx) * a + tx * b) + ty * ((1.f - tx) * c + tx * d);
+}
+
+inline uchar sampleNeural(read_only image2d_t pa, read_only image2d_t pc, float x, float y,
+                          float dx0, float dy0, float dx1, float dy1, float w0, float w1) {
+    const float v0 = read_imagef(pa, lin, (float2)(x + dx0 + 0.5f, y + dy0 + 0.5f)).x;
+    const float v1 = read_imagef(pc, lin, (float2)(x + dx1 + 0.5f, y + dy1 + 0.5f)).x;
+    return convert_uchar_sat_rte((w0 * v0 + w1 * v1) * 255.f);
+}
+
+// Neural optical-flow + soft-mask warp (RIFE v4.25-lite output from Hexagon V68 NPU -> full-res YUV420).
+__kernel void warpNeural(read_only image2d_t aY, read_only image2d_t aU, read_only image2d_t aV,
+                         read_only image2d_t cY, read_only image2d_t cU, read_only image2d_t cV,
+                         __global const float* fm, __global uchar* out,
+                         int w, int h, int fw, int fh, float t) {
+    const int bx = get_global_id(0), by = get_global_id(1);
+    const int hw = w / 2, hh = h / 2;
+    if (bx >= hw || by >= hh) return;
+    __global uchar* oY = out;
+    __global uchar* oU = out + w * h;
+    __global uchar* oV = oU + hw * hh;
+    const int plane = fw * fh;
+    const float sx = (float)w / (float)fw;
+    const float sy = (float)h / (float)fh;
+    const float fx = clamp((float)(2 * bx + 1) / sx - 0.5f, 0.f, (float)(fw - 1));
+    const float fy = clamp((float)(2 * by + 1) / sy - 0.5f, 0.f, (float)(fh - 1));
+    const float f0x = samplePlane(fm, fw, fh, fx, fy);
+    const float f0y = samplePlane(fm + plane, fw, fh, fx, fy);
+    const float f1x = samplePlane(fm + 2 * plane, fw, fh, fx, fy);
+    const float f1y = samplePlane(fm + 3 * plane, fw, fh, fx, fy);
+    const float m = clamp(samplePlane(fm + 4 * plane, fw, fh, fx, fy), 0.f, 1.f);
+    const float s0 = 2.f * t, s1 = 2.f * (1.f - t);
+    const float dx0 = s0 * f0x * sx, dy0 = s0 * f0y * sy;
+    const float dx1 = s1 * f1x * sx, dy1 = s1 * f1y * sy;
+    const float num = (1.f - t) * m;
+    const float w0 = clamp(num / (num + t * (1.f - m) + 1e-5f), 0.f, 1.f);
+    const float w1 = 1.f - w0;
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            const int x = 2 * bx + i, y = 2 * by + j;
+            oY[y * w + x] = sampleNeural(aY, cY, (float)x, (float)y, dx0, dy0, dx1, dy1, w0, w1);
+        }
+    oU[by * hw + bx] = sampleNeural(aU, cU, (float)bx, (float)by, dx0 * 0.5f, dy0 * 0.5f, dx1 * 0.5f, dy1 * 0.5f, w0, w1);
+    oV[by * hw + bx] = sampleNeural(aV, cV, (float)bx, (float)by, dx0 * 0.5f, dy0 * 0.5f, dx1 * 0.5f, dy1 * 0.5f, w0, w1);
+}
 )CLC";
 
 #define CLW_FUNCS(X)                                                                                                    \
@@ -218,13 +270,15 @@ struct ClWarp::Impl {
     cl_context ctx = nullptr;
     cl_command_queue q = nullptr;
     cl_program prog = nullptr;
-    cl_kernel kWarp = nullptr, kDown = nullptr, kMatch = nullptr, kMedian = nullptr;
+    cl_kernel kWarp = nullptr, kWarpNeural = nullptr, kDown = nullptr, kMatch = nullptr, kMedian = nullptr;
     static constexpr int kLevels = 3; // 1/2, 1/4, 1/8 (as on the CPU)
     Plane frame[2][3];                // per slot: Y, U, V
     Plane level[2][kLevels];          // per slot: luma pyramid
     int gw[kLevels] = {}, gh[kLevels] = {};
     cl_mem grid[kLevels] = {};
     cl_mem fwd = nullptr, bwd = nullptr;
+    cl_mem neuralFlow = nullptr;
+    int nfW = 0, nfH = 0;
     static constexpr int kOut = ClWarp::kOutputs;
     cl_mem out[kOut] = {}; // each: Y, then U, then V
     void* mapped = nullptr;
@@ -353,7 +407,8 @@ struct ClWarp::Impl {
         for (cl_mem m : out) drop(m);
         drop(fwd);
         drop(bwd);
-        for (cl_kernel k : {kWarp, kDown, kMatch, kMedian})
+        drop(neuralFlow);
+        for (cl_kernel k : {kWarp, kWarpNeural, kDown, kMatch, kMedian})
             if (k) cl.clReleaseKernel(k);
         if (prog) cl.clReleaseProgram(prog);
         if (q) cl.clReleaseCommandQueue(q);
@@ -399,10 +454,11 @@ struct ClWarp::Impl {
             return false;
         }
         kWarp = cl.clCreateKernel(prog, "warp", &err);
+        kWarpNeural = cl.clCreateKernel(prog, "warpNeural", &err);
         kDown = cl.clCreateKernel(prog, "down2", &err);
         kMatch = cl.clCreateKernel(prog, "match", &err);
         kMedian = cl.clCreateKernel(prog, "median", &err);
-        if (!kWarp || !kDown || !kMatch || !kMedian) return false;
+        if (!kWarp || !kWarpNeural || !kDown || !kMatch || !kMedian) return false;
         for (auto& s : frame)
             if (!makePlane(s[0], w, h) || !makePlane(s[1], w / 2, h / 2) || !makePlane(s[2], w / 2, h / 2)) return false;
         int sw = w, sh = h;
@@ -441,13 +497,14 @@ std::unique_ptr<ClWarp> ClWarp::create(int width, int height, int blocksW, int b
     return std::unique_ptr<ClWarp>(new ClWarp(std::move(impl)));
 }
 
-bool ClWarp::upload(int slot, const uint8_t* y, const uint8_t* u, const uint8_t* v) {
+bool ClWarp::upload(int slot, const uint8_t* y, const uint8_t* u, const uint8_t* v, bool buildPyramid) {
     Impl& d = *d_;
     Plane* f = d.frame[slot & 1];
     if (!d.waitUpload(slot)) return false;
     // in-order queue: the last write completing means all three did
     if (!d.write(f[0], y) || !d.write(f[1], u) || !d.write(f[2], v, &d.uploaded[slot & 1])) return false;
-    // luma pyramid for the flow
+    if (!buildPyramid) return true;
+    // luma pyramid for block-matching flow
     Plane* lv = d.level[slot & 1];
     for (int l = 0; l < Impl::kLevels; ++l) {
         const Plane& src = l == 0 ? f[0] : lv[l - 1];
@@ -493,6 +550,38 @@ bool ClWarp::enqueueWarp(int prevSlot, int ta, int buf) {
     const size_t local[2] = {32, 8};
     const size_t global[2] = {(size_t(d.w / 2) + 31) / 32 * 32, (size_t(d.h / 2) + 7) / 8 * 8};
     return d.cl.clEnqueueNDRangeKernel(d.q, d.kWarp, 2, nullptr, global, local, 0, nullptr, d.ev(4)) == CL_SUCCESS;
+}
+
+bool ClWarp::uploadNeuralFlow(const float* flowMask, int fw, int fh) {
+    Impl& d = *d_;
+    if (!flowMask || fw <= 0 || fh <= 0) return false;
+    const size_t bytes = size_t(5) * fw * fh * sizeof(float);
+    if (!d.neuralFlow || d.nfW != fw || d.nfH != fh) {
+        if (d.neuralFlow) d.cl.clReleaseMemObject(d.neuralFlow);
+        cl_int err = 0;
+        d.neuralFlow = d.cl.clCreateBuffer(d.ctx, CL_MEM_READ_ONLY, bytes, nullptr, &err);
+        if (!d.neuralFlow || err != CL_SUCCESS) {
+            d.neuralFlow = nullptr;
+            d.nfW = d.nfH = 0;
+            return false;
+        }
+        d.nfW = fw;
+        d.nfH = fh;
+    }
+    return d.cl.clEnqueueWriteBuffer(d.q, d.neuralFlow, CL_TRUE, 0, bytes, flowMask, 0, nullptr, d.ev(0)) == CL_SUCCESS;
+}
+
+bool ClWarp::enqueueNeuralWarp(int prevSlot, float t, int buf) {
+    Impl& d = *d_;
+    if (buf < 0 || buf >= kOutputs || buf == d.mappedBuf || !d.neuralFlow) return false;
+    Plane* a = d.frame[prevSlot & 1];
+    Plane* b = d.frame[(prevSlot + 1) & 1];
+    if (!d.args(d.kWarpNeural, a[0].imgF, a[1].imgF, a[2].imgF, b[0].imgF, b[1].imgF, b[2].imgF,
+                d.neuralFlow, d.out[buf], d.w, d.h, d.nfW, d.nfH, t))
+        return false;
+    const size_t local[2] = {32, 8};
+    const size_t global[2] = {(size_t(d.w / 2) + 31) / 32 * 32, (size_t(d.h / 2) + 7) / 8 * 8};
+    return d.cl.clEnqueueNDRangeKernel(d.q, d.kWarpNeural, 2, nullptr, global, local, 0, nullptr, d.ev(4)) == CL_SUCCESS;
 }
 
 bool ClWarp::map(int buf, const uint8_t** y, const uint8_t** u, const uint8_t** v) {

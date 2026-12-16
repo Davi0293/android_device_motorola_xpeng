@@ -184,6 +184,8 @@ private fun PanelContent(
                 Toggle(Icons.Rounded.VideoStable, R.string.quick_stabilization, set.stabilization) { v ->
                     onUpdate { it.copy(stabilization = v) }
                 }
+            }
+            if (mode == CameraMode.VIDEO || mode == CameraMode.SLOW_MOTION) {
                 Toggle(Icons.Rounded.Mic, R.string.quick_audio, set.recordAudio) { v -> onUpdate { it.copy(recordAudio = v) } }
             }
         }

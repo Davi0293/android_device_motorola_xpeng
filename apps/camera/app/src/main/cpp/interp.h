@@ -43,6 +43,29 @@ public:
     void interpolate(float t, uint8_t* y, int yRowStride, uint8_t* u, uint8_t* v, int uvRowStride, int uvPixelStride);
     // The last pushed frame itself, written with the given layout.
     void current(uint8_t* y, int yRowStride, uint8_t* u, uint8_t* v, int uvRowStride, int uvPixelStride) const;
+    // Downsamples prev_ (which == 0) or cur_ (which == 1) to ow x oh RGBA8888 (BT.709 -> sRGB) for the NPU VFI model.
+    bool packRgba(int which, uint8_t* outRgba, int ow, int oh) const;
+    // Supplies dense bidirectional optical flow + occlusion mask from the NPU (5 x fw x fh float32 planes).
+    bool setNeuralFlow(const float* flowMask, int fw, int fh);
+    void clearNeuralFlow();
+    // Enables NPU-first mode (skips building the GPU block-matching pyramid on push).
+    void setNeuralMode(bool on) { neuralMode_ = on; }
+
+    // Fast stateless helpers for pipelined NPU slow-motion export (zero-copy direct NV12/I420 output).
+    static void copyFromImage(Yuv420& dst, const uint8_t* y, int yRowStride, const uint8_t* u, const uint8_t* v,
+                              int uvRowStride, int uvPixelStride, size_t yCap, size_t uCap, size_t vCap);
+    static void packRgbaFromYuv(const Yuv420& src, uint8_t* outRgba, int ow, int oh);
+    static void writeYuvOut(const Yuv420& src, uint8_t* y, int yRowStride, uint8_t* u, uint8_t* v, int uvRowStride,
+                            int uvPixelStride);
+    // Filters raw 5-plane NPU flow+mask (f0x, f0y, f1x, f1y, mask) into a smoothed, symmetric, anti-wiggle 6-plane
+    // buffer (f0x', f0y', f1x', f1y', mask', occ') to eliminate local ripples and 4-frame mask snapping.
+    static void filterNeuralFlow(const float* rawFm, int fw, int fh, int vidW, int vidH, std::vector<float>& out6);
+    static void warpNeuralDirect(const Yuv420& prev, const Yuv420& cur, const float* fm6, int fw, int fh, float t,
+                                 uint8_t* yOut, int yOutStride, uint8_t* uOut, uint8_t* vOut, int uvOutStride,
+                                 int uvOutPixelStride);
+    static void copyYuvDirect(int w, int h, const uint8_t* sy, int syStride, const uint8_t* su, const uint8_t* sv,
+                              int suvStride, int suvPix, size_t syCap, size_t suCap, size_t svCap,
+                              uint8_t* dy, int dyStride, uint8_t* du, uint8_t* dv, int duvStride, int duvPix);
 
     // accumulated stage times (ms), for logs
     struct Stats {
@@ -88,7 +111,13 @@ private:
     int prepN_ = 0;
     bool ensureGpuFlow();
     bool prevLvOk_ = false, curLvOk_ = false; // CPU pyramids are built (skipped while the GPU does the flow)
+    bool prevGpuPyr_ = false, curGpuPyr_ = false;
+    bool neuralMode_ = false;
+    bool hasNeuralFlow_ = false;
+    int nfW_ = 0, nfH_ = 0;
+    std::vector<float> neuralFlow_;
     bool warpCpu(int ta);
+    bool warpNeuralCpu(float t);
     void writeOut(const uint8_t* sy, const uint8_t* su, const uint8_t* sv, uint8_t* y, int yRowStride, uint8_t* u, uint8_t* v,
                   int uvRowStride, int uvPixelStride) const;
 };

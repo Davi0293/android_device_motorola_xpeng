@@ -147,10 +147,19 @@ public:
         gyroThread_ = std::thread([this, &gyroReady] { gyroLoop(&gyroReady); });
         looper_ = looper.get();
         // VIDEO_ENCODE too: the camera picks its sensor mode by the stream's use (as a GPU-only stream, 8K24 ran on the
-        // binned 4000x3000 mode and was scaled up; as a video stream it gets the native 7680x4320 mode)
-        const uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_VIDEO_ENCODE;
-        const media_status_t st =
-            AImageReader_newWithUsage(cfg_.inW, cfg_.inH, AIMAGE_FORMAT_PRIVATE, usage, maxImages_, &reader_);
+        // binned 4000x3000 mode and was scaled up; as a video stream it gets the native 7680x4320 mode).
+        // VENDOR_0 (GRALLOC_USAGE_PRIVATE_ALLOC_UBWC on QTI gralloc): matches the encoder surface's UBWCNV12 format so
+        // ultrawide's ArcSoft distortion-correction node (com.mot.node.dc_preview) gets matching UBWC input/output
+        // instead of failing with MERR_INVALID_PARAM (2) and leaving all-zero green buffers.
+        const uint64_t baseUsage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_VIDEO_ENCODE;
+        const uint64_t ubwcUsage = baseUsage | AHARDWAREBUFFER_USAGE_VENDOR_0;
+        media_status_t st =
+            AImageReader_newWithUsage(cfg_.inW, cfg_.inH, AIMAGE_FORMAT_PRIVATE, ubwcUsage, maxImages_, &reader_);
+        if (st != AMEDIA_OK || !reader_) {
+            LOGW("image reader %dx%d (UBWC): error %d, retrying linear", cfg_.inW, cfg_.inH, st);
+            reader_ = nullptr;
+            st = AImageReader_newWithUsage(cfg_.inW, cfg_.inH, AIMAGE_FORMAT_PRIVATE, baseUsage, maxImages_, &reader_);
+        }
         if (st != AMEDIA_OK || !reader_) {
             LOGW("image reader %dx%d: error %d", cfg_.inW, cfg_.inH, st);
             reader_ = nullptr;
