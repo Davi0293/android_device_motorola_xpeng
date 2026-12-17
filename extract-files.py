@@ -66,15 +66,23 @@ blob_fixups: blob_fixups_user_type = {
         .regex_replace('/system/', '/system_ext/'),
     'system_ext/priv-app/ims/ims.apk': blob_fixup()
         .apktool_patch('ims-patches'),
-    # xpeng 6.6: the Adreno 762.43 drivers (blob-patches/xpeng_blob_patches.py: exact inputs only)
+    # xpeng 6.6: the Adreno 863.1 drivers (blob-patches/xpeng_blob_patches.py: exact inputs only)
     'vendor/lib64/egl/libGLESv2_adreno.so': blob_fixup()
-        .patch_file('blob-patches/xpeng_blob_patches.py', 'gles762-fsr'),
+        .patch_file('blob-patches/xpeng_blob_patches.py', 'gles863-fsr'),
+    'vendor/lib64/hw/vulkan.adreno.so': blob_fixup()
+        .patch_file('blob-patches/xpeng_blob_patches.py', 'vk863-zclamp'),
     (
         'vendor/lib/libadreno_utils.so',
         'vendor/lib64/libadreno_utils.so',
     ): blob_fixup()
         .patch_file('blob-patches/xpeng_blob_patches.py', 'adreno-utils-align128'),
-    # xpeng 6.6: the camera's OpenCL users on the 762.x OpenCL driver (NV12_512 image order renumbered)
+    # xpeng 6.6: C2D on its own 762.43 libgsl (libgsc.so): the 863.1 one breaks it (proprietary-files.txt)
+    (
+        'vendor/lib64/libC2D2.so',
+        'vendor/lib64/libc2d30_bltlib.so',
+    ): blob_fixup()
+        .replace_needed('libgsl.so', 'libgsc.so'),
+    # xpeng 6.6: the camera's OpenCL users on the 762.x/863.x OpenCL driver (NV12_512 image order renumbered)
     (
         'vendor/lib64/libarcsoft_distortion_correction.so',
         'vendor/lib64/libarcsoft_portrait_distortion_correction.so',

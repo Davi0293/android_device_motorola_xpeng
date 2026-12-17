@@ -1,4 +1,4 @@
-; Adreno 660 Vulkan 1.3 driver configuration (bind-mounted to /data/vendor/gpu/qgl_config.txt)
+; Adreno 660 Vulkan 1.4 driver configuration (bind-mounted to /data/vendor/gpu/qgl_config.txt; xpvk supplies what the A660 lacks)
 ;
 ; Vulkan 1.3 core extensions
 ; VK_KHR_maintenance4
@@ -19,8 +19,8 @@
 0xf4621749=1
 ; VK_KHR_format_feature_flags2
 0xf57a42b3=1
-; Vulkan API minor version: 3
-0x7c2c8f03=3
+; Vulkan API minor version: 4 (863.1 key; 762.43 used 0x7c2c8f03, which 863.1 no longer reads)
+0x439d2990=4
 ;
 ; Additional validated extensions
 ; VK_EXT_4444_formats
@@ -47,3 +47,77 @@
 0x6f66cc6d=1
 ; VK_EXT_calibrated_timestamps
 0x2ad4ee2f=1
+;
+; Vulkan 1.4 core (extensions the 1.4 core needs that 863.1 hides on the A660)
+; VK_KHR_8bit_storage
+0xb75b06d8=1
+; VK_KHR_maintenance5
+0x29391595=1
+; VK_KHR_maintenance6
+0x29391596=1
+; VK_KHR_dynamic_rendering_local_read
+0xac557427=1
+; VK_KHR_load_store_op_none
+0x429d31d1=1
+; VK_KHR_shader_expect_assume
+0x525b14f6=1
+; VK_KHR_shader_float_controls2
+0xd07baf85=1
+; VK_KHR_shader_subgroup_rotate
+0x4eb808b4=1
+; VK_EXT_host_image_copy
+0x52eba4ba=1
+; VK_EXT_pipeline_protected_access
+0x3887f5e3=1
+; VK_KHR_calibrated_timestamps
+0x24556e2f=1
+; VK_EXT_non_seamless_cube_map
+0x973a829d=1
+; VK_EXT_image_2d_view_of_3d
+0xe2c79461=1
+; VK_EXT_attachment_feedback_loop_layout
+0xac40fc5a=1
+; VK_KHR_robustness2
+0xe3367523=1
+; VK_KHR_maintenance7
+0x29391597=1
+;
+; Extensions the driver exposes but does not implement on the A660, repaired by xpvk (ext.c)
+; VK_EXT_memory_budget (driver never fills the budget struct)
+0x628f97bd=1
+; VK_EXT_primitives_generated_query (pools fail to create; served by pipeline-statistics queries)
+0x4a46141e=1
+; VK_EXT_mutable_descriptor_type (MUTABLE bindings fail pipeline creation; declared as a concrete type)
+0x7eb0fe34=1
+; VK_EXT_depth_clamp_zero_one, VK_KHR_depth_clamp_zero_one (driver clamps to the viewport range; served by the
+; A660's own [0, 1] clamp with depth clamp and clipping off)
+0xdf3f8fdb=1
+0xdf4b83db=1
+; VK_EXT_color_write_enable (driver applies neither static nor dynamic enables; folded into write masks / pipeline
+; variants)
+0xab9d82d6=1
+; Verified on the A660 with vkexttest (2026-12-16): VK_EXT_fragment_shader_interlock (the compiler rejects interlock;
+; xpvk strips it, the A660 already orders overlapping fragments of a pixel: no lost update over 4096 overlapping
+; read-modify-write draws), VK_KHR_compute_shader_derivatives, VK_KHR_shader_quad_control,
+; VK_KHR_shader_maximal_reconvergence, VK_KHR_shader_subgroup_uniform_control_flow, VK_EXT_legacy_vertex_attributes,
+; VK_EXT_border_color_swizzle (the sampler swizzles the border itself), VK_EXT_map_memory_placed (range variant off)
+0xe52d692a=1
+0xb0a05755=1
+0x30577f00=1
+0x43812ece=1
+0xf456fa13=1
+0x0dc6ddea=1
+0x8a1af48d=1
+0xaeaea8fa=1
+; VK_EXT_depth_range_unrestricted (xpvk/dru.c: depth clamp to the viewport range, which the vk863-zclamp blob patch
+; stops clamping to [0, 1], with the fragment shader writing gl_FragCoord.z; only for viewports outside [0, 1])
+0x00ccdef0=1
+; VK_KHR_fragment_shader_barycentric (the compiler reads garbage for the barycentric builtins on the A660; xpvk/bary.c
+; adds a pass-through geometry shader that supplies them and the per-vertex inputs)
+0xe432c433=1
+; VK_EXT_conservative_rasterization (the A660 has none; xpvk/bary.c: overestimation through a geometry shader made per
+; viewport; triangles only, as reported in the properties)
+0x2044c68a=1
+;
+; maxPushConstantsSize 256 (the A660 compiler takes 128: offsets >= 128 are served by xpvk)
+0xa2eb45d3=256

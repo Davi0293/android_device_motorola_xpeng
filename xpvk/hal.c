@@ -1,0 +1,576 @@
+// SPDX-License-Identifier: Apache-2.0
+// xpvk: HAL module, dispatch and physical-device reporting. Loaded as vulkan.xpvk.so (ro.hardware.vulkan=xpvk); loads
+// the real driver vulkan.adreno.so from the same directory. persist.vendor.xpvk.disable=1 hands the loader the real
+// driver's entry points unchanged.
+#define LOG_TAG "xpvk"
+#include "xpvk.h"
+#include <hardware/hwvulkan.h>
+#include <cutils/properties.h>
+#include <log/log.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+xp_map g_devices, g_cmd_dev;
+static xp_map g_instances, g_pdevs;	/* VkInstance -> xp_instance, VkPhysicalDevice -> xp_instance */
+int g_log;
+
+static void *real_so;
+static hwvulkan_device_t *real_dev;
+static hwvulkan_device_t xp_dev;
+
+void xp_log(const char *fmt, ...)
+{
+	va_list ap; va_start(ap, fmt);
+	__android_log_vprint(ANDROID_LOG_INFO, LOG_TAG, fmt, ap);
+	va_end(ap);
+}
+
+/* ---- map ---- */
+static unsigned hk(uint64_t k) { k ^= k >> 29; k *= 0xbf58476d1ce4e5b9ull; k ^= k >> 32; return (unsigned)k; }
+void xp_map_init(xp_map *m)
+{
+	memset(m, 0, sizeof(*m));
+	for (int i = 0; i < 16; i++) pthread_mutex_init(&m->s[i].lock, NULL);
+}
+void *xp_map_get(xp_map *m, uint64_t k)
+{
+	unsigned h = hk(k); xp_map_shard *s = &m->s[h & 15]; void *v = NULL;
+	pthread_mutex_lock(&s->lock);
+	for (xp_map_ent *e = s->b[(h >> 4) & 255]; e; e = e->next) if (e->k == k) { v = e->v; break; }
+	pthread_mutex_unlock(&s->lock);
+	return v;
+}
+void xp_map_put(xp_map *m, uint64_t k, void *v)
+{
+	unsigned h = hk(k); xp_map_shard *s = &m->s[h & 15];
+	pthread_mutex_lock(&s->lock);
+	xp_map_ent **pe = &s->b[(h >> 4) & 255], *e;
+	for (e = *pe; e; e = e->next) if (e->k == k) { e->v = v; break; }
+	if (!e) { e = malloc(sizeof(*e)); e->k = k; e->v = v; e->next = *pe; *pe = e; }
+	pthread_mutex_unlock(&s->lock);
+}
+void *xp_map_del(xp_map *m, uint64_t k)
+{
+	unsigned h = hk(k); xp_map_shard *s = &m->s[h & 15]; void *v = NULL;
+	pthread_mutex_lock(&s->lock);
+	for (xp_map_ent **pe = &s->b[(h >> 4) & 255]; *pe; pe = &(*pe)->next)
+		if ((*pe)->k == k) { xp_map_ent *e = *pe; v = e->v; *pe = e->next; free(e); break; }
+	pthread_mutex_unlock(&s->lock);
+	return v;
+}
+
+/* Device lookup on every wrapped command. The Android loader stores its per-device data pointer in the first word of
+ * every dispatchable object of a device (hwvulkan_dispatch_t), so a few (key -> device) entries keyed on that word
+ * answer without the map's lock; the map stays the authority (misses, and a key seen with two devices turns the
+ * cache off). Measured on xpeng: 2000 draws with 4500 wrapped commands, record time +1.5 ms with the map alone. */
+#define XP_KC 8
+typedef struct { _Atomic(uintptr_t) key; xp_device *_Atomic dev; } kc_ent;
+static kc_ent g_kc_cmd[XP_KC], g_kc_dev[XP_KC];
+static atomic_int g_kc_off;
+static pthread_mutex_t g_kc_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static inline xp_device *kc_get(kc_ent *t, uintptr_t k)
+{
+	for (int i = 0; i < XP_KC; i++)
+		if (atomic_load_explicit(&t[i].key, memory_order_acquire) == k) return atomic_load_explicit(&t[i].dev, memory_order_relaxed);
+	return NULL;
+}
+
+static void kc_put(kc_ent *t, uintptr_t k, xp_device *d)
+{
+	pthread_mutex_lock(&g_kc_lock);
+	int slot = -1;
+	for (int i = 0; i < XP_KC; i++) {
+		uintptr_t ki = atomic_load(&t[i].key);
+		if (ki == k) { if (atomic_load(&t[i].dev) != d) atomic_store(&g_kc_off, 1); slot = -2; break; }
+		if (!ki && slot == -1) slot = i;
+	}
+	if (slot >= 0) { atomic_store_explicit(&t[slot].dev, d, memory_order_relaxed); atomic_store_explicit(&t[slot].key, k, memory_order_release); }
+	pthread_mutex_unlock(&g_kc_lock);
+}
+
+static void kc_drop(xp_device *d)
+{
+	pthread_mutex_lock(&g_kc_lock);
+	for (int i = 0; i < XP_KC; i++) {
+		if (atomic_load(&g_kc_cmd[i].dev) == d) { atomic_store(&g_kc_cmd[i].key, 0); atomic_store(&g_kc_cmd[i].dev, NULL); }
+		if (atomic_load(&g_kc_dev[i].dev) == d) { atomic_store(&g_kc_dev[i].key, 0); atomic_store(&g_kc_dev[i].dev, NULL); }
+	}
+	pthread_mutex_unlock(&g_kc_lock);
+}
+
+/* The device when exactly one exists (nearly every app): every handle then belongs to it, so the hot command hooks find
+ * it with a single load. Changed under g_dl_lock before a second device's handles reach the app and before a destroyed
+ * device is freed. */
+_Atomic(xp_device *) g_xp_one;
+static xp_device *g_dlist;
+static int g_ndev;
+static pthread_mutex_t g_dl_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void dl_update(void)
+{
+	atomic_store_explicit(&g_xp_one, g_ndev == 1 ? g_dlist : NULL, memory_order_release);
+}
+
+xp_device *xp_dev_of(VkDevice h)
+{
+	xp_device *o = atomic_load_explicit(&g_xp_one, memory_order_acquire);
+	if (o) return o;
+	uintptr_t k = *(const uintptr_t *)h;
+	if (k == HWVULKAN_DISPATCH_MAGIC) k = 0;	/* not yet set by the loader */
+	xp_device *d = atomic_load_explicit(&g_kc_off, memory_order_relaxed) || !k ? NULL : kc_get(g_kc_dev, k);
+	if (d) return d;
+	d = xp_map_get(&g_devices, (uint64_t)(uintptr_t)h);
+	if (d && k && !atomic_load(&g_kc_off)) kc_put(g_kc_dev, k, d);
+	return d;
+}
+
+xp_device *xp_dev_of_cmd(VkCommandBuffer h)
+{
+	xp_device *o = atomic_load_explicit(&g_xp_one, memory_order_acquire);
+	if (o) return o;
+	uintptr_t k = *(const uintptr_t *)h;
+	if (k == HWVULKAN_DISPATCH_MAGIC) k = 0;
+	xp_device *d = atomic_load_explicit(&g_kc_off, memory_order_relaxed) || !k ? NULL : kc_get(g_kc_cmd, k);
+	if (d) return d;
+	d = xp_map_get(&g_cmd_dev, (uint64_t)(uintptr_t)h);
+	if (d && k && !atomic_load(&g_kc_off)) kc_put(g_kc_cmd, k, d);
+	return d;
+}
+
+/* ---- physical device reporting ---- */
+static void fix_limits(VkPhysicalDeviceLimits *l)
+{
+	if (l->maxBoundDescriptorSets < XP_MAX_SETS) l->maxBoundDescriptorSets = XP_MAX_SETS;
+	if (l->maxPushConstantsSize < XP_MAX_PUSH) l->maxPushConstantsSize = XP_MAX_PUSH;
+}
+
+static void fix_features(void *chain)
+{
+	for (VkBaseOutStructure *s = chain; s; s = s->pNext) {
+		switch (s->sType) {
+		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: {
+			VkPhysicalDeviceVulkan12Features *f = (void *)s;
+			f->storageBuffer8BitAccess = VK_TRUE;	/* spv_8bit.c */
+			f->uniformAndStorageBuffer8BitAccess = VK_FALSE;
+			f->storagePushConstant8 = VK_FALSE;
+			f->shaderInt8 = VK_TRUE;
+			break;
+		}
+		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES: {
+			VkPhysicalDevice8BitStorageFeatures *f = (void *)s;
+			f->storageBuffer8BitAccess = VK_TRUE;
+			f->uniformAndStorageBuffer8BitAccess = VK_FALSE;
+			f->storagePushConstant8 = VK_FALSE;
+			break;
+		}
+		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES:
+			((VkPhysicalDeviceShaderFloat16Int8Features *)s)->shaderInt8 = VK_TRUE;
+			break;
+		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVES_GENERATED_QUERY_FEATURES_EXT: {
+			/* ext.c counts clipping invocations, which stop with rasterizer discard (measured: 0 for 4) */
+			VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT *f = (void *)s;
+			f->primitivesGeneratedQueryWithRasterizerDiscard = VK_FALSE;
+			f->primitivesGeneratedQueryWithNonZeroStreams = VK_FALSE;
+			break;
+		}
+		default: break;
+		}
+	}
+}
+
+xp_instance *xp_inst_of_pd(VkPhysicalDevice pd) { return xp_map_get(&g_pdevs, (uint64_t)(uintptr_t)pd); }
+#define inst_of_pd xp_inst_of_pd
+
+static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceProperties(VkPhysicalDevice pd, VkPhysicalDeviceProperties *p)
+{
+	xp_instance *in = inst_of_pd(pd);
+	in->GetPhysicalDeviceProperties(pd, p);
+	fix_limits(&p->limits);
+}
+
+/* VK_KHR_shader_subgroup_rotate: the driver exposes the extension and both features and compiles
+ * OpGroupNonUniformRotateKHR (plain and clustered) correctly, but leaves the ROTATE bits out of the supported
+ * subgroup operations (measured 2026-12-16: 0xbf). */
+#define XP_ROTATE_OPS (VK_SUBGROUP_FEATURE_ROTATE_BIT_KHR | VK_SUBGROUP_FEATURE_ROTATE_CLUSTERED_BIT_KHR)
+static void fix_props(void *chain)
+{
+	for (VkBaseOutStructure *s = chain; s; s = s->pNext) {
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES)
+			((VkPhysicalDeviceSubgroupProperties *)s)->supportedOperations |= XP_ROTATE_OPS;
+		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES)
+			((VkPhysicalDeviceVulkan11Properties *)s)->subgroupSupportedOperations |= XP_ROTATE_OPS;
+		/* barycentrics come from a geometry shader (bary.c), whose strip vertex order follows the provoking vertex */
+		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_PROPERTIES_KHR)
+			((VkPhysicalDeviceFragmentShaderBarycentricPropertiesKHR *)s)->triStripVertexOrderIndependentOfProvokingVertex = VK_FALSE;
+		/* what the geometry shader of bary.c does: triangles only, overestimation, any extra size */
+		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONSERVATIVE_RASTERIZATION_PROPERTIES_EXT) {
+			VkPhysicalDeviceConservativeRasterizationPropertiesEXT *c = (void *)s;
+			c->primitiveOverestimationSize = 0.5f; c->maxExtraPrimitiveOverestimationSize = 0.75f;
+			c->extraPrimitiveOverestimationSizeGranularity = 0.0f; c->primitiveUnderestimation = VK_FALSE;
+			c->conservativePointAndLineRasterization = VK_FALSE; c->degenerateTrianglesRasterized = VK_FALSE;
+			c->degenerateLinesRasterized = VK_FALSE; c->fullyCoveredFragmentShaderInputVariable = VK_FALSE;
+			c->conservativeRasterizationPostDepthCoverage = VK_FALSE;
+		}
+	}
+}
+
+static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceProperties2(VkPhysicalDevice pd, VkPhysicalDeviceProperties2 *p)
+{
+	xp_instance *in = inst_of_pd(pd);
+	in->GetPhysicalDeviceProperties2(pd, p);
+	fix_limits(&p->properties.limits);
+	fix_props(p->pNext);
+}
+
+/* shaderInt64: the driver reports it unsupported and refuses it at device creation, but the A660 compiler handles
+ * 64-bit integer code correctly: add/mul/div/mod, shifts, signed ops, compares, conversions, min/max, u64vec2, 64-bit
+ * push constants, compute and fragment stages (vkexttest shader_int64, 768 ops + 4096 pixels against the CPU,
+ * 2026-12-16). It is reported here and taken out of the device request. 64-bit atomics stay off: the compiler
+ * accepts them but emits nothing (the buffer is never written). */
+static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceFeatures(VkPhysicalDevice pd, VkPhysicalDeviceFeatures *f)
+{
+	xp_instance *in = inst_of_pd(pd);
+	in->GetPhysicalDeviceFeatures(pd, f);
+	f->shaderInt64 = VK_TRUE;
+}
+
+static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceFeatures2(VkPhysicalDevice pd, VkPhysicalDeviceFeatures2 *f)
+{
+	xp_instance *in = inst_of_pd(pd);
+	in->GetPhysicalDeviceFeatures2(pd, f);
+	f->features.shaderInt64 = VK_TRUE;
+	fix_features(f->pNext);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL xp_EnumeratePhysicalDevices(VkInstance inst, uint32_t *n, VkPhysicalDevice *pds)
+{
+	xp_instance *in = xp_map_get(&g_instances, (uint64_t)(uintptr_t)inst);
+	PFN_vkEnumeratePhysicalDevices f = (PFN_vkEnumeratePhysicalDevices)in->gipa(inst, "vkEnumeratePhysicalDevices");
+	VkResult r = f(inst, n, pds);
+	if (pds && (r == VK_SUCCESS || r == VK_INCOMPLETE))
+		for (uint32_t i = 0; i < *n; i++) xp_map_put(&g_pdevs, (uint64_t)(uintptr_t)pds[i], in);
+	return r;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL xp_EnumeratePhysicalDeviceGroups(VkInstance inst, uint32_t *n, VkPhysicalDeviceGroupProperties *g)
+{
+	xp_instance *in = xp_map_get(&g_instances, (uint64_t)(uintptr_t)inst);
+	PFN_vkEnumeratePhysicalDeviceGroups f = (PFN_vkEnumeratePhysicalDeviceGroups)in->gipa(inst, "vkEnumeratePhysicalDeviceGroups");
+	VkResult r = f(inst, n, g);
+	if (g && (r == VK_SUCCESS || r == VK_INCOMPLETE))
+		for (uint32_t i = 0; i < *n; i++)
+			for (uint32_t j = 0; j < g[i].physicalDeviceCount; j++) xp_map_put(&g_pdevs, (uint64_t)(uintptr_t)g[i].physicalDevices[j], in);
+	return r;
+}
+
+/* ---- device ---- */
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice dev, const char *name);
+
+static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *out)
+{
+	xp_instance *in = inst_of_pd(pd);
+	/* What the wrapper needs from the driver: shaderInt8 for the 8-bit lowering, uniformBufferStandardLayout for the
+	 * push-constant buffer (std430 offsets). Both are supported natively; add them to the app's chain. */
+	VkDeviceCreateInfo c = *ci;
+	VkPhysicalDeviceVulkan12Features own12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+	int have12 = 0, scalar = 0, std_ubo = 0, zero_one = 0;
+	VkPhysicalDeviceDepthClipEnableFeaturesEXT *clip_f = NULL;
+	/* the app's structs are switched on for the driver call and restored afterwards */
+	VkBool32 *restore[16]; VkBool32 saved[16]; int nrestore = 0;
+	/* VK_EXT_depth_range_unrestricted is served with depth clamp and clipping control (dru.c) */
+	int unrestricted = 0;
+	for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) unrestricted |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_DEPTH_RANGE_UNRESTRICTED_EXTENSION_NAME);
+	/* VK_KHR_fragment_shader_barycentric is served with a geometry shader (bary.c) */
+	int bary = 0;
+	for (uint32_t i = 0; i < ci->enabledExtensionCount; i++)
+		bary |= !strcmp(ci->ppEnabledExtensionNames[i], VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME) || !strcmp(ci->ppEnabledExtensionNames[i], VK_NV_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
+	/* VK_EXT_conservative_rasterization: geometry shader variants, fragments outside demoted to helpers */
+	int conservative = 0;
+	for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) conservative |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME);
+#define SET_ON(field) do { restore[nrestore] = &(field); saved[nrestore++] = (field); (field) = VK_TRUE; } while (0)
+	for (VkBaseOutStructure *s = (void *)ci->pNext; s; s = s->pNext) {
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
+			VkPhysicalDeviceVulkan12Features *f = (void *)s;
+			have12 = 1; SET_ON(f->shaderInt8); SET_ON(f->uniformBufferStandardLayout);
+			scalar = f->scalarBlockLayout; std_ubo = 1;
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES && nrestore < 4) {
+			SET_ON(((VkPhysicalDeviceShaderFloat16Int8Features *)s)->shaderInt8);
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES && nrestore < 4) {
+			SET_ON(((VkPhysicalDeviceUniformBufferStandardLayoutFeatures *)s)->uniformBufferStandardLayout); std_ubo = 1;
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES) {
+			scalar = ((VkPhysicalDeviceScalarBlockLayoutFeatures *)s)->scalarBlockLayout;
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLAMP_ZERO_ONE_FEATURES_KHR) {
+			zero_one = ((VkPhysicalDeviceDepthClampZeroOneFeaturesKHR *)s)->depthClampZeroOne;
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT) {
+			clip_f = (VkPhysicalDeviceDepthClipEnableFeaturesEXT *)s;
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 && nrestore < 9) {
+			/* VK_EXT_primitives_generated_query is served by pipeline-statistics queries (ext.c) */
+			VkPhysicalDeviceFeatures *pf = &((VkPhysicalDeviceFeatures2 *)s)->features;
+			SET_ON(pf->pipelineStatisticsQuery);
+			if (unrestricted) SET_ON(pf->depthClamp);
+			if (bary || conservative) SET_ON(pf->geometryShader);
+			restore[nrestore] = &pf->shaderInt64; saved[nrestore++] = pf->shaderInt64; pf->shaderInt64 = VK_FALSE;
+		}
+	}
+#undef SET_ON
+	VkPhysicalDeviceFeatures core;
+	int have_f2 = 0;
+	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) have_f2 |= s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+	if (ci->pEnabledFeatures) { core = *ci->pEnabledFeatures; core.pipelineStatisticsQuery = VK_TRUE; core.shaderInt64 = VK_FALSE; c.pEnabledFeatures = &core; }
+	else if (!have_f2) { memset(&core, 0, sizeof(core)); core.pipelineStatisticsQuery = VK_TRUE; c.pEnabledFeatures = &core; }
+	if (unrestricted && c.pEnabledFeatures) core.depthClamp = VK_TRUE;
+	if ((bary || conservative) && c.pEnabledFeatures) core.geometryShader = VK_TRUE;
+	/* A Vulkan12Features struct may not be chained with the per-extension structs it covers. */
+	int has_ext_struct = 0;
+	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext)
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES || s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES ||
+		    s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES || s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES ||
+		    s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES || s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES ||
+		    s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES || s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES ||
+		    s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES || s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES ||
+		    s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES || s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES ||
+		    s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES || s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES)
+			has_ext_struct = 1;
+	VkPhysicalDeviceShaderFloat16Int8Features own_i8 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
+	VkPhysicalDeviceUniformBufferStandardLayoutFeatures own_ubo = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES };
+	if (!have12 && in->api >= VK_API_VERSION_1_2 && !has_ext_struct) {
+		own12.shaderInt8 = VK_TRUE; own12.uniformBufferStandardLayout = VK_TRUE;
+		own12.pNext = (void *)c.pNext; c.pNext = &own12; std_ubo = 1;
+	} else if (!have12) {
+		int has_i8 = 0, has_ubo = 0;
+		for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) {
+			has_i8 |= s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
+			has_ubo |= s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES;
+		}
+		if (!has_i8) { own_i8.shaderInt8 = VK_TRUE; own_i8.pNext = (void *)c.pNext; c.pNext = &own_i8; }
+		if (!has_ubo) { own_ubo.uniformBufferStandardLayout = VK_TRUE; own_ubo.pNext = (void *)c.pNext; c.pNext = &own_ubo; std_ubo = 1; }
+	}
+	/* depthClampZeroOne is served with depth clipping control (ext.c: xp_zero_one_rs): add VK_EXT_depth_clip_enable */
+	const char **exts = NULL;
+	VkPhysicalDeviceDepthClipEnableFeaturesEXT own_clip = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT, NULL, VK_TRUE };
+	VkBool32 clip_saved = VK_FALSE;
+	if (zero_one || unrestricted) {
+		int have = 0;
+		for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) have |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
+		if (!have && (exts = malloc((ci->enabledExtensionCount + 1) * sizeof(*exts)))) {
+			memcpy(exts, ci->ppEnabledExtensionNames, ci->enabledExtensionCount * sizeof(*exts));
+			exts[ci->enabledExtensionCount] = VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME;
+			c.ppEnabledExtensionNames = exts; c.enabledExtensionCount = ci->enabledExtensionCount + 1;
+		}
+		if (clip_f) { clip_saved = clip_f->depthClipEnable; clip_f->depthClipEnable = VK_TRUE; }
+		else { own_clip.pNext = (void *)c.pNext; c.pNext = &own_clip; }
+	}
+	VkResult r = in->CreateDevice(pd, &c, a, out);
+	for (int i = nrestore - 1; i >= 0; i--) *restore[i] = saved[i];
+	if (clip_f) clip_f->depthClipEnable = clip_saved;
+	free(exts);
+	if (r != VK_SUCCESS) {
+		if (g_log) xp_log("vkCreateDevice with added features = %d, retrying as given", r);
+		r = in->CreateDevice(pd, ci, a, out);
+		std_ubo = 0; zero_one = 0; unrestricted = 0;
+		if (r != VK_SUCCESS) return r;
+	}
+	xp_device *d = calloc(1, sizeof(*d));
+	d->dev = *out; d->pd = pd; d->inst = in;
+	PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)in->gipa(in->inst, "vkGetDeviceProcAddr");
+#define X(n) d->n = (PFN_vk##n)gdpa(*out, "vk" #n);
+	XP_DEVICE_FUNCS(X) XP_DEVICE_FUNCS_OPT(X)
+#undef X
+	if (!d->CmdPushDescriptorSet) d->CmdPushDescriptorSet = (PFN_vkCmdPushDescriptorSet)gdpa(*out, "vkCmdPushDescriptorSetKHR");
+	if (!d->CmdPushDescriptorSetWithTemplate) d->CmdPushDescriptorSetWithTemplate = (PFN_vkCmdPushDescriptorSetWithTemplate)gdpa(*out, "vkCmdPushDescriptorSetWithTemplateKHR");
+	if (!d->CmdBeginRendering) d->CmdBeginRendering = (PFN_vkCmdBeginRendering)gdpa(*out, "vkCmdBeginRenderingKHR");
+	if (!d->CmdEndRendering) d->CmdEndRendering = (PFN_vkCmdEndRendering)gdpa(*out, "vkCmdEndRenderingKHR");
+	if (!d->CmdSetRenderingAttachmentLocations) d->CmdSetRenderingAttachmentLocations = (PFN_vkCmdSetRenderingAttachmentLocations)gdpa(*out, "vkCmdSetRenderingAttachmentLocationsKHR");
+	if (!d->CmdSetRenderingInputAttachmentIndices) d->CmdSetRenderingInputAttachmentIndices = (PFN_vkCmdSetRenderingInputAttachmentIndices)gdpa(*out, "vkCmdSetRenderingInputAttachmentIndicesKHR");
+	in->GetPhysicalDeviceMemoryProperties(pd, &d->memprops);
+	VkPhysicalDeviceProperties pp; in->GetPhysicalDeviceProperties(pd, &pp);
+	d->ubo_align = pp.limits.minUniformBufferOffsetAlignment ? pp.limits.minUniformBufferOffsetAlignment : 256;
+	d->std_ubo_layout = std_ubo; d->scalar_layout = scalar; d->zero_one = zero_one; d->unrestricted = unrestricted; d->bary = bary; d->conservative = conservative;
+	if (!d->CmdSetViewportWithCount) d->CmdSetViewportWithCount = (PFN_vkCmdSetViewportWithCount)gdpa(*out, "vkCmdSetViewportWithCountEXT");
+	pthread_mutex_init(&d->lock, NULL);
+	xp_virt_device_init(d);
+	xp_lr_device_init(d, ci);
+	for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) {
+		d->ext_cwe |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME);
+		d->ext_pgq |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_PRIMITIVES_GENERATED_QUERY_EXTENSION_NAME);
+	}
+	xp_map_put(&g_devices, (uint64_t)(uintptr_t)*out, d);
+	pthread_mutex_lock(&g_dl_lock);
+	d->dnext = g_dlist; g_dlist = d; g_ndev++; dl_update();
+	pthread_mutex_unlock(&g_dl_lock);
+	return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL xp_DestroyDevice(VkDevice dev, const VkAllocationCallbacks *a)
+{
+	xp_device *d = xp_map_del(&g_devices, (uint64_t)(uintptr_t)dev);
+	if (!d) return;
+	pthread_mutex_lock(&g_dl_lock);
+	for (xp_device **p = &g_dlist; *p; p = &(*p)->dnext) if (*p == d) { *p = d->dnext; g_ndev--; break; }
+	dl_update();
+	pthread_mutex_unlock(&g_dl_lock);
+	kc_drop(d);
+	xp_virt_device_destroy(d);
+	xp_lr_device_destroy(d);
+	d->DestroyDevice(dev, a);
+	free(d);
+}
+
+/* Hooks this device can never need: it gets the driver's own entry point, so they cost nothing. (Through
+ * vkGetInstanceProcAddr the hooks are returned; they check the same flags.) The hooks that depend on what the app
+ * creates later (virtual layouts, color-write-enable pipelines) stay and pass through on one load and a test. */
+static int hook_unneeded(const xp_device *d, const char *n)
+{
+	if (!strncmp(n, "vkCmdSetViewport", 16)) return !d->unrestricted && !d->conservative;
+	if (!strcmp(n, "vkCmdSetColorWriteEnableEXT")) return !d->ext_cwe;
+	if (!strncmp(n, "vkCmdBeginRendering", 19) || !strncmp(n, "vkCmdEndRendering", 17) || !strncmp(n, "vkCmdSetRendering", 17) ||
+	    !strcmp(n, "vkCreateImage") || !strcmp(n, "vkDestroyImage") || !strcmp(n, "vkCreateImageView") || !strcmp(n, "vkDestroyImageView"))
+		return !d->local_read;
+	if (!strcmp(n, "vkCreateQueryPool") || !strcmp(n, "vkDestroyQueryPool") || !strcmp(n, "vkCmdBeginQueryIndexedEXT") || !strcmp(n, "vkCmdEndQueryIndexedEXT"))
+		return !d->ext_pgq;
+	return 0;
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice dev, const char *name)
+{
+	if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction)xp_GetDeviceProcAddr;
+	if (!strcmp(name, "vkDestroyDevice")) return (PFN_vkVoidFunction)xp_DestroyDevice;
+	xp_device *d = xp_dev_of(dev);
+	PFN_vkVoidFunction real = d ? d->GetDeviceProcAddr(dev, name) : NULL;
+	if (!real) return NULL;	/* do not expose what the driver does not have */
+	PFN_vkVoidFunction w = xp_ext_device_proc(name);
+	if (!w) w = xp_lr_proc(name);
+	if (!w) w = xp_virt_proc(name);
+	if (w && hook_unneeded(d, name)) w = NULL;
+	return w ? w : real;
+}
+
+/* ---- instance ---- */
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetInstanceProcAddr(VkInstance inst, const char *name);
+
+static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateInstance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *a, VkInstance *out)
+{
+	VkResult r = real_dev->CreateInstance(ci, a, out);
+	if (r != VK_SUCCESS) return r;
+	xp_instance *in = calloc(1, sizeof(*in));
+	in->inst = *out; in->gipa = real_dev->GetInstanceProcAddr;
+	in->api = ci->pApplicationInfo && ci->pApplicationInfo->apiVersion ? ci->pApplicationInfo->apiVersion : VK_API_VERSION_1_0;
+#define G(n) in->n = (PFN_vk##n)in->gipa(*out, "vk" #n);
+	G(DestroyInstance) G(CreateDevice) G(GetPhysicalDeviceProperties) G(GetPhysicalDeviceProperties2) G(GetPhysicalDeviceFeatures)
+	G(GetPhysicalDeviceFeatures2) G(GetPhysicalDeviceMemoryProperties) G(EnumerateDeviceExtensionProperties)
+	G(GetPhysicalDeviceMemoryProperties2)
+#undef G
+	if (!in->GetPhysicalDeviceProperties2) in->GetPhysicalDeviceProperties2 = (PFN_vkGetPhysicalDeviceProperties2)in->gipa(*out, "vkGetPhysicalDeviceProperties2KHR");
+	if (!in->GetPhysicalDeviceMemoryProperties2) in->GetPhysicalDeviceMemoryProperties2 = (PFN_vkGetPhysicalDeviceMemoryProperties2)in->gipa(*out, "vkGetPhysicalDeviceMemoryProperties2KHR");
+	if (!in->GetPhysicalDeviceFeatures2) in->GetPhysicalDeviceFeatures2 = (PFN_vkGetPhysicalDeviceFeatures2)in->gipa(*out, "vkGetPhysicalDeviceFeatures2KHR");
+	xp_map_put(&g_instances, (uint64_t)(uintptr_t)*out, in);
+	return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL xp_DestroyInstance(VkInstance inst, const VkAllocationCallbacks *a)
+{
+	xp_instance *in = xp_map_del(&g_instances, (uint64_t)(uintptr_t)inst);
+	if (!in) return;
+	in->DestroyInstance(inst, a);
+	free(in);	/* stale g_pdevs entries point at freed memory only until the handles are reused by a new instance */
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetInstanceProcAddr(VkInstance inst, const char *name)
+{
+	static const struct { const char *n; PFN_vkVoidFunction f; } tab[] = {
+		{ "vkGetInstanceProcAddr", (PFN_vkVoidFunction)xp_GetInstanceProcAddr },
+		{ "vkCreateInstance", (PFN_vkVoidFunction)xp_CreateInstance },
+		{ "vkDestroyInstance", (PFN_vkVoidFunction)xp_DestroyInstance },
+		{ "vkEnumeratePhysicalDevices", (PFN_vkVoidFunction)xp_EnumeratePhysicalDevices },
+		{ "vkEnumeratePhysicalDeviceGroups", (PFN_vkVoidFunction)xp_EnumeratePhysicalDeviceGroups },
+		{ "vkEnumeratePhysicalDeviceGroupsKHR", (PFN_vkVoidFunction)xp_EnumeratePhysicalDeviceGroups },
+		{ "vkGetPhysicalDeviceProperties", (PFN_vkVoidFunction)xp_GetPhysicalDeviceProperties },
+		{ "vkGetPhysicalDeviceProperties2", (PFN_vkVoidFunction)xp_GetPhysicalDeviceProperties2 },
+		{ "vkGetPhysicalDeviceProperties2KHR", (PFN_vkVoidFunction)xp_GetPhysicalDeviceProperties2 },
+		{ "vkGetPhysicalDeviceFeatures", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFeatures },
+		{ "vkGetPhysicalDeviceFeatures2", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFeatures2 },
+		{ "vkGetPhysicalDeviceFeatures2KHR", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFeatures2 },
+		{ "vkCreateDevice", (PFN_vkVoidFunction)xp_CreateDevice },
+		{ "vkGetDeviceProcAddr", (PFN_vkVoidFunction)xp_GetDeviceProcAddr },
+		{ "vkDestroyDevice", (PFN_vkVoidFunction)xp_DestroyDevice },
+	};
+	PFN_vkVoidFunction real = real_dev->GetInstanceProcAddr(inst, name);
+	for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++)
+		if (!strcmp(name, tab[i].n)) return real || !inst ? tab[i].f : NULL;
+	if (inst && real) {
+		PFN_vkVoidFunction w = xp_ext_instance_proc(name);
+		if (!w) w = xp_ext_device_proc(name);
+		if (!w) w = xp_lr_proc(name);
+		if (!w) w = xp_virt_proc(name);
+		if (w) return w;
+	}
+	return real;
+}
+
+/* ---- module ---- */
+static int load_real(void)
+{
+	if (real_dev) return 0;
+	Dl_info self; dladdr((void *)load_real, &self);
+	static const char *names[] = { "vulkan.adreno.so", "vulkan.real.so" };
+	for (size_t i = 0; i < 2 && !real_so; i++) {
+		void *h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+		if (!h) continue;
+		Dl_info di;
+		void *sym = dlsym(h, HAL_MODULE_INFO_SYM_AS_STR);
+		if (!sym || (dladdr(sym, &di) && self.dli_fbase == di.dli_fbase)) { dlclose(h); continue; }	/* ourselves */
+		real_so = h;
+	}
+	if (!real_so) { ALOGE("cannot load the real Vulkan driver"); return -ENOENT; }
+	hwvulkan_module_t *m = dlsym(real_so, HAL_MODULE_INFO_SYM_AS_STR);
+	if (!m || strcmp(m->common.id, HWVULKAN_HARDWARE_MODULE_ID)) return -EINVAL;
+	m->common.dso = real_so;
+	int r = m->common.methods->open(&m->common, HWVULKAN_DEVICE_0, (hw_device_t **)&real_dev);
+	if (r) { real_dev = NULL; return r; }
+	return 0;
+}
+
+static int xp_close(struct hw_device_t *dev)
+{
+	(void)dev;
+	if (real_dev && real_dev->common.close) real_dev->common.close(&real_dev->common);
+	real_dev = NULL;
+	return 0;
+}
+
+static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_device_t **out)
+{
+	if (strcmp(id, HWVULKAN_DEVICE_0)) return -ENOENT;
+	int r = load_real();
+	if (r) return r;
+	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
+	g_log = property_get_bool("debug.vendor.xpvk.log", 0);
+	xp_dev = *real_dev;
+	xp_dev.common.module = (struct hw_module_t *)mod;
+	xp_dev.common.close = xp_close;
+	if (!property_get_bool("persist.vendor.xpvk.disable", 0)) {
+		xp_dev.CreateInstance = xp_CreateInstance;
+		xp_dev.GetInstanceProcAddr = xp_GetInstanceProcAddr;
+	} else ALOGI("disabled by persist.vendor.xpvk.disable: real driver entry points");
+	*out = &xp_dev.common;
+	return 0;
+}
+
+static struct hw_module_methods_t xp_methods = { .open = xp_open };
+
+__attribute__((visibility("default"))) hwvulkan_module_t HAL_MODULE_INFO_SYM = {
+	.common = {
+		.tag = HARDWARE_MODULE_TAG,
+		.module_api_version = HWVULKAN_MODULE_API_VERSION_0_1,
+		.hal_api_version = HARDWARE_HAL_API_VERSION,
+		.id = HWVULKAN_HARDWARE_MODULE_ID,
+		.name = "xpvk (Adreno 863.1 for A660)",
+		.author = "xpeng",
+		.methods = &xp_methods,
+	},
+};

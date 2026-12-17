@@ -1,0 +1,42 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+// xpvk: Vulkan 1.4 for the A660 on the Adreno 863.1 driver (see xpvk.h). Loaded by libvulkan as
+// /vendor/lib64/hw/vulkan.xpvk.so (ro.hardware.vulkan=xpvk); it loads vulkan.adreno.so.
+//
+
+cc_library_shared {
+    name: "vulkan.xpvk",
+    vendor: true,
+    relative_install_path: "hw",
+    compile_multilib: "64",	// the 863.1 driver is 64-bit only
+    srcs: [
+        "hal.c",
+        "virt.c",
+        "ext.c",
+        "lr.c",
+        "dru.c",
+        "bary.c",
+        "spv.c",
+        "spv_8bit.c",
+        "spv_hints.c",
+        "spv_remap.c",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wno-unused-parameter",
+        "-Wno-missing-field-initializers",
+        "-Wno-sign-compare",
+        "-fvisibility=hidden",
+    ],
+    header_libs: [
+        "hwvulkan_headers",
+        "vulkan_headers",
+    ],
+    shared_libs: [
+        "libcutils",
+        "libdl",
+        "liblog",
+    ],
+}

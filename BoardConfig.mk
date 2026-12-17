@@ -69,7 +69,7 @@ TARGET_KERNEL_EXT_MODULES := \
 TARGET_DTB_LIST_WILDCARD := vendor/qcom/lahaina-moto-base-v2.1
 BOARD_DTBO_CFG := $(DEVICE_PATH)/configs/kernel/dtbo.cfg
 
-# Graphics: Vulkan hwui (Adreno 762.43 Vulkan 1.3)
+# Graphics: Vulkan hwui (Adreno 863.1 Vulkan 1.3)
 TARGET_USES_VULKAN := true
 
 # Platform

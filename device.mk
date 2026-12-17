@@ -264,7 +264,7 @@ PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.usb.host.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.usb.host.xml \
     frameworks/native/data/etc/android.hardware.vulkan.compute-0.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.vulkan.compute-0.xml \
     frameworks/native/data/etc/android.hardware.vulkan.level-1.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.vulkan.level-1.xml \
-    frameworks/native/data/etc/android.hardware.vulkan.version-1_3.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.vulkan.version-1_3.xml \
+    frameworks/native/data/etc/android.hardware.vulkan.version-1_4.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.vulkan.version-1_4.xml \
     frameworks/native/data/etc/android.hardware.wifi.aware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.wifi.aware.xml \
     frameworks/native/data/etc/android.hardware.wifi.direct.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.wifi.direct.xml \
     frameworks/native/data/etc/android.hardware.wifi.passpoint.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.wifi.passpoint.xml \
@@ -450,10 +450,15 @@ PRODUCT_PACKAGES += \
 PRODUCT_COPY_FILES += \
     vendor/motorola/xpeng/proprietary/vendor/firmware/novatek_ts-NT36675-21101302-6044-xpeng.bin:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/lib/firmware/novatek_ts-NT36675-21101302-6044-xpeng.bin
 
-# Adreno 762.43 driver settings (init.xpeng.rc binds /vendor/etc/gpu over /data/vendor/gpu)
+# Adreno 863.1 driver settings (init.xpeng.rc binds /vendor/etc/gpu over /data/vendor/gpu)
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/gpu/esx_config.txt:$(TARGET_COPY_OUT_VENDOR)/etc/gpu/esx_config.txt \
     $(LOCAL_PATH)/configs/gpu/qgl_config.txt:$(TARGET_COPY_OUT_VENDOR)/etc/gpu/qgl_config.txt
+
+# Vulkan 1.4 on the A660: wrapper HAL around vulkan.adreno.so (ro.hardware.vulkan=xpvk in vendor.prop, see xpvk/).
+# persist.vendor.xpvk.disable=1 passes the real driver through unchanged.
+PRODUCT_PACKAGES += \
+    vulkan.xpvk
 
 PRODUCT_PACKAGES += \
     init.ets.rc \

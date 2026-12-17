@@ -8,58 +8,48 @@
 import struct
 from hashlib import sha256
 
-# ---- gles762-fsr: glGetFragmentShadingRatesEXT in the Adreno 762.43 GLES driver (arm64 libGLESv2_adreno.so)
-# gles762-fsr.py: binary fix for glGetFragmentShadingRatesEXT in the Adreno 762.43 GLES driver (arm64
-# libGLESv2_adreno.so, sha256 cc136470...). The driver's implementation is a stub: when the GPU has any
-# shading-rate capability it writes *count = 0 and returns, so GL_EXT_fragment_shading_rate (hidden on the A660,
-# esx_config can expose it) reports no rates although glShadingRateEXT works on the A660: measured fragment-shader
-# invocations per pixel (tools/gpu8xx/glfixprobe) 1x2/2x1 1/2, 2x2 1/4, 4x2 and 4x4 1/8; 1x4, 4x1, 2x4 run at 1x1.
-# The fix returns the rates the same driver's Vulkan side reports for the A660 (vkGetPhysicalDeviceFragmentShadingRatesKHR):
-# 4x2 (1-2 samples), 2x2, 2x1 (up to 4 samples), 1x1 (all), largest first, with the EXT semantics: maxCount 0 ->
-# count = number of rates; otherwise up to maxCount rates written and count = number written.
-#
-# Four sites (text vaddr == file offset in this library):
-#   C1 0x2eb6b0, C2 0x308c10: the two copies of the stub (dispatch tables 3/5 and 4/6). Each has only 64 bytes, so
-#      C1 holds part 1 and C2 jumps to C1, then holds part 2 and the rate table (C2+0x20).
-#   W1 0x3cac1c, W2 0x3fe47c: the stub inlined in the two profiling-hook wrappers (tables 1/2); replaced by a call
-#      to C1 with the wrapper's saved arguments (w1 = samples is still live there; x8 = 1 survives the call).
-# Arguments of the implementation: x0 context, w1 samples, w2 maxCount, x3 count*, x4 rates*.
-#   C1: cbz x3, RET; mov w9,#4; cmp w1,#2; b.le N; mov w9,#3; cmp w1,#4; b.le N; mov w9,#1
-#       N: adr x10, TABLE_END; sub x10, x10, w9, uxtw #1; cmp w2,#1; b.lt STOREN; cmp w2,w9; csel w9,w2,w9,lt
-#       mov w12,w9; b C2+4
-#   C2: b C1; cbz x4, STOREN; LOOP: ldrh w11,[x10],#2; str w11,[x4],#4; subs w12,w12,#1; b.ne LOOP
-#       STOREN: str w9,[x3]; RET: ret; .hword 0x96AC (4x2), 0x96A9 (2x2), 0x96A8 (2x1), 0x96A6 (1x1)
-#   W1/W2: mov w2,w22; mov x3,x21; mov x4,x20; bl C1; nop x8
-# Assembled with clang-r510928 (--target=aarch64-linux-android). The 32-bit library is not patched.
-# Usage: gles762-fsr.py <in libGLESv2_adreno.so> <out>     (refuses any other input: sha256 + original bytes checked)
-IN_SHA256 = 'cc136470436658166fce57f59efa526e176f82008c4f4adc609080b904602dd3'
-STUB = ('090440f9285540f909696bb9c900003482000034640000b4430000b47f0000b9c0035fd60a6d6bb94affff3508716bb908ffff35'
-        'fbffff170000000000000000')
-INLINE = '2d0740f9a95540f92a696bb9aa0000352b6d6bb96b00003529716bb9a900003496000034740000b4550000b4bf0200b9'
-NOP8 = '1f2003d5' * 8
-SITES = [	# name, offset, original bytes, new bytes
-	('C1', 0x2eb6b0, STUB, 'e3ab0eb4890080523f080071ad000054690080523f1000714d000054290080524aab0e104a4529cb5f0400716baa0e545f00096b'
-			       '49b0891aec03092a4a750014'),
-	('C2', 0x308c10, STUB, 'a88aff17a40000b44b2540788b4400b88c050071a1ffff54690000b9c0035fd6ac96a996a896a696' + '00' * 24),
-	('W1', 0x3cac1c, INLINE, 'e203162ae30315aae40314aaa282fc97' + NOP8),
-	('W2', 0x3fe47c, INLINE, 'e203162ae30315aae40314aa8ab4fb97' + NOP8),
-]
+# ---- gles863-fsr: glGetFragmentShadingRatesEXT in the Adreno 863.1 GLES driver (arm64 libGLESv2_adreno.so)
+# The driver's implementation (+0x374a80, reached from every dispatch table, no inlined copies) checks the GPU's
+# shading-rate capability words and then asks the hardware layer for the rate list; the A6xx layer answers with an
+# empty list (mov w0, wzr; ret at +0x35ea00), so GL_EXT_fragment_shading_rate (hidden on the A660, esx_config
+# exposes it) reports no rates although glShadingRateEXT works on the A660: measured fragment-shader invocations per
+# pixel (tools/gpu8xx/glfixprobe) 1x2/2x1 1/2, 2x2 1/4, 4x2 and 4x4 1/8; 1x4, 4x1, 2x4 run at 1x1, the same as 762.43.
+# The fix replaces the function with the rates the Vulkan side reports for the A660
+# (vkGetPhysicalDeviceFragmentShadingRatesKHR): 4x2 (1-2 samples), 2x2, 2x1 (up to 4 samples), 1x1 (all), largest
+# first, with the EXT semantics: maxCount 0 -> count = number of rates; otherwise up to maxCount rates written and
+# count = number written. It is the 762.43 fix (gles762-fsr) in one piece, as the 863 function has room for it.
+# Arguments: x0 context, w1 samples, w2 maxCount, x3 count*, x4 rates*.
+#   cbz x3, RET; mov w9,#4; cmp w1,#2; b.le N; mov w9,#3; cmp w1,#4; b.le N; mov w9,#1
+#   N: adr x10, TABLE_END; sub x10, x10, w9, uxtw #1; cmp w2,#1; b.lt STOREN; cmp w2,w9; csel w9,w2,w9,lt
+#   cbz x4, STOREN; mov w12,w9; LOOP: ldrh w11,[x10],#2; str w11,[x4],#4; subs w12,w12,#1; b.ne LOOP
+#   STOREN: str w9,[x3]; RET: ret; .hword 0x96AC (4x2), 0x96A9 (2x2), 0x96A8 (2x1), 0x96A6 (1x1)
+# Assembled with clang-r596125 (--target=aarch64-linux-android). Text vaddr == file offset in this library.
+# Measured on xpeng (2026-12-16): unpatched glGetFragmentShadingRatesEXT(1 sample) -> 0 rates; patched -> 4 rates
+# 0x96ac 0x96a9 0x96a8 0x96a6, the same as patched 762.43, and the shading rates still take effect.
+GLES863_SHA256 = '69ee8aca132cd34c28cbc9fb8b3626989150f688c55ff5a6fff417dedb4c61c6'
+GLES863_SITE = 0x374a80
+GLES863_OLD = ('fd7bbea9f30b00f9fd030091085440f989379052f30303aa0801098b090140b98901003402010034e40000b4090040f9e30304aa'
+               '2aa542f940013fd6530000b4600200b9f30b40f9fd7bc2a8c0035fd60a0540b98afeff35080940b948feff35f9ffff17')
+GLES863_NEW = ('a30200b4890080523f080071ad000054690080523f1000714d000054290080520a0200104a4529cb5f0400712b0100545f00096b'
+               '49b0891ac40000b4ec03092a4b2540788b4400b88c050071a1ffff54690000b9c0035fd6ac96a996a896a696' + '00' * 4)
 
 
-def gles762_fsr(b: bytearray) -> None:
+def gles863_fsr(b: bytearray) -> None:
     h = sha256(b).hexdigest()
-    if h != IN_SHA256:
-        raise ValueError(f'gles762-fsr: input sha256 {h} is not the 762.43 arm64 libGLESv2_adreno.so')
-    for name, off, old, new in SITES:
-        old, new = bytes.fromhex(old), bytes.fromhex(new)
-        assert len(old) == len(new), name
-        if b[off:off + len(old)] != old:
-            raise ValueError(f'gles762-fsr: {name} at {off:#x}: original bytes differ')
-        b[off:off + len(new)] = new
+    if h != GLES863_SHA256:
+        raise ValueError(f'gles863-fsr: input sha256 {h} is not the 863.1 arm64 libGLESv2_adreno.so')
+    old, new = bytes.fromhex(GLES863_OLD), bytes.fromhex(GLES863_NEW)
+    assert len(old) == len(new)
+    if b[GLES863_SITE:GLES863_SITE + len(old)] != old:
+        raise ValueError(f'gles863-fsr: original bytes differ at {GLES863_SITE:#x}')
+    b[GLES863_SITE:GLES863_SITE + len(new)] = new
 
 
 # ---- adreno-utils-align128: return 128-byte pixel alignment for YV12 chroma stride compatibility under Vulkan
+# get_gpu_pixel_alignment -> mov w0, #128; ret. 863.1 arm64 (0x15f00) and 762.43 arm64/thumb.
 KNOWN = {
+    '0de233a57bda2f647ba929cbdec577d4172df7dc00e674709e38a87c085b3b85':
+        ('arm64', 0x15f00, bytes.fromhex('5ce2ff17' + '00000000'), bytes.fromhex('00108052' + 'c0035fd6')),
     '73b7c435575d8aa88ccb9395133692bc62998c9582cc394d5867ff58c4437efb':
         ('arm64', 0xfc50, bytes.fromhex('58ecff17' + '00000000'), bytes.fromhex('00108052' + 'c0035fd6')),
     '1058d90315baf2c93dc39479f884aa95ee2fd0471c3160b07198addfd47583b3':
@@ -87,6 +77,8 @@ def adreno_utils_align128(b: bytearray) -> None:
 # both accept the 0x413A/0x413B plane views on them with the same geometry, and both decode identical bytes from the
 # same dma-buf through them. (The 5.10 attempt mapped 0x10C4 to plain NV12 0x4133 and the planes to 0x4134/0x4135:
 # a different layout, purple garbage.) The fix: 0x10C4 -> 0x4139 in the four tables; the plane orders stay.
+# 863.1 (2026-12-16, clfmt): same answers as 762.43 (0x10C4 rejected, 0x4139 + 0x413A/0x413B views accepted, same
+# geometry) and the same decoded bytes from the same dma-buf, so the fix holds on 863.1 unchanged.
 # Usage: camera-cl-nv12-512.py <vendor root> <out dir>   writes <out dir>/lib64/<lib> for each patched library;
 #        every input is checked (sha256 of the 5.10 release vendor.img's copy + the 3-word table at each site).
 LIBS = {	# lib64 file: (sha256, [table offsets])
@@ -133,8 +125,35 @@ def qc2_v4l2_ts_underflow(b: bytearray) -> None:
         b[off:off + len(new)] = new
 
 
+# ---- vk863-zclamp: VK_EXT_depth_range_unrestricted in the Adreno 863.1 Vulkan driver (arm64 vulkan.adreno.so)
+# When the driver packs the viewport (+0x292920..), it clamps each viewport's min/max depth to [0, 1]
+# (fminnm v31.2s, v26.2s, v6.2s; fmax v20.2s, v31.2s, v7.2s with v6 = 1.0, v7 = 0.0) before storing the
+# GRAS_CL_VIEWPORT_ZCLAMP range at [x14 + 0x80]. That range is what depth clamping clamps to on the A6xx (Turnip: zclamp
+# = min/max of the viewport depths, the clamp itself = depthClampEnable). The fix moves the values unclamped
+# (mov v31.8b, v26.8b; mov v20.8b, v31.8b), so a clamping pipeline clamps to the viewport range as the spec asks
+# (it is [0, 1] for every viewport inside [0, 1], so nothing changes for them). The wrapper (xpvk/dru.c) relies on it:
+# its depth-range variants write gl_FragCoord.z (not clamped by the hardware) as fragment depth with clamping on.
+# Measured on xpeng (2026-12-17, vkexttest depth_range_unrestricted, D32_SFLOAT, viewport [0, 2]): unpatched, depth
+# written by the fragment shader is clamped to 1.0 with depth clamp on; patched, 1.5 for NDC z 0.75, 0.5 for 0.25,
+# and z 1.2 still clipped; a [0, 1] viewport gives the same results as unpatched.
+VK863_SHA256 = '6198ae003ba124fcfef223a94b6b81fa593638c655e342e9d18fd1897f70aae9'
+VK863_SITES = ((0x292938, '5fc7a60e', '5f1fba0e'), (0x292944, 'f4f7270e', 'f41fbf0e'))
+
+
+def vk863_zclamp(b: bytearray) -> None:
+    h = sha256(b).hexdigest()
+    if h != VK863_SHA256:
+        raise ValueError(f'vk863-zclamp: input sha256 {h} is not the 863.1 arm64 vulkan.adreno.so')
+    for off, old, new in VK863_SITES:
+        if b[off:off + 4] != bytes.fromhex(old):
+            raise ValueError(f'vk863-zclamp: original bytes differ at {off:#x}')
+    for off, old, new in VK863_SITES:
+        b[off:off + 4] = bytes.fromhex(new)
+
+
 FIXES = {
-    'gles762-fsr': lambda b, f: gles762_fsr(b),
+    'gles863-fsr': lambda b, f: gles863_fsr(b),
+    'vk863-zclamp': lambda b, f: vk863_zclamp(b),
     'adreno-utils-align128': lambda b, f: adreno_utils_align128(b),
     'camera-cl-nv12-512': lambda b, f: camera_cl_nv12_512(b, f.split('/')[-1]),
     'qc2-v4l2-ts-underflow': lambda b, f: qc2_v4l2_ts_underflow(b),
