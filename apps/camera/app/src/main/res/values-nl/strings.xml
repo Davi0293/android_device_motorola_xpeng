@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Annuleren</string>
     <string name="slow_mo_export_cancelling">Annuleren…</string>
     <string name="slow_mo_saved">Slow-motionvideo opgeslagen</string>
+    <string name="error_encoder_lost">Opname gestopt: de video-encoder is mislukt</string>
+    <string name="error_storage_low">Onvoldoende opslagruimte om op te nemen</string>
+    <string name="error_storage_stopped">Opname gestopt: onvoldoende opslagruimte</string>
+    <string name="error_storage_save">Onvoldoende opslagruimte om deze video op te slaan. Maak ruimte vrij en probeer het opnieuw</string>
+    <string name="timelapse_summary">%1$s van %2$s versneld → video van %3$s (%4$dx)</string>
+    <string name="timelapse_hint">Sleep de grepen om het versnelde deel te kiezen</string>
+    <string name="timelapse_export_title">Timelapse verwerken</string>
+    <string name="timelapse_saved">Timelapse-video opgeslagen</string>
+    <string name="timelapse_process_note">Ongeveer %1$s verwerkingstijd</string>
     <string name="mode_timelapse">Timelapse</string>
     <string name="setting_location">Locatie opslaan</string>
     <string name="setting_location_summary">Voegt toe waar de foto of video is gemaakt</string>

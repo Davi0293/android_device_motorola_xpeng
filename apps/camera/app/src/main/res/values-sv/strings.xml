@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Avbryt</string>
     <string name="slow_mo_export_cancelling">Avbryter…</string>
     <string name="slow_mo_saved">Slow motion-video sparad</string>
+    <string name="error_encoder_lost">Inspelningen stoppades: videokodaren misslyckades</string>
+    <string name="error_storage_low">Inte tillräckligt med lagringsutrymme för att spela in</string>
+    <string name="error_storage_stopped">Inspelningen stoppades: inte tillräckligt med lagringsutrymme</string>
+    <string name="error_storage_save">Inte tillräckligt med utrymme för att spara videon. Frigör utrymme och försök igen</string>
+    <string name="timelapse_summary">Snabbar upp %1$s av %2$s → %3$s video (%4$dx)</string>
+    <string name="timelapse_hint">Dra i handtagen för att välja den uppsnabbade delen</string>
+    <string name="timelapse_export_title">Bearbetar timelapse</string>
+    <string name="timelapse_saved">Timelapse-video sparad</string>
+    <string name="timelapse_process_note">Ungefär %1$s att bearbeta</string>
     <string name="mode_timelapse">Timelapse</string>
     <string name="setting_location">Spara plats</string>
     <string name="setting_location_summary">Lägger till var bilden eller videon togs</string>

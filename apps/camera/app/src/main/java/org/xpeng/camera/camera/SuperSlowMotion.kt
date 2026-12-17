@@ -15,7 +15,6 @@ import android.util.Log
 import org.xpeng.camera.model.SlowMotionProfile
 import org.xpeng.camera.model.VideoCodec
 import org.xpeng.camera.nativelib.NativeLib
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -65,7 +64,7 @@ object SuperSlowMotion {
      * Configures codec for maximum throughput: realtime priority (0) + 240 fps operating rate so SM8350 Venus video
      * hardware clocks to max OPP instead of throttling at background priority (1).
      */
-    private fun configureFast(codec: MediaCodec, format: MediaFormat, flags: Int) {
+    internal fun configureFast(codec: MediaCodec, format: MediaFormat, flags: Int) {
         val attempts = listOf(0 to 240, 0 to 120, 0 to 0)
         for ((prio, rate) in attempts) {
             try {
@@ -80,6 +79,23 @@ object SuperSlowMotion {
             }
         }
         codec.configure(format, null, null, flags)
+    }
+
+    /**
+     * The selected track's sample times, sorted: a plain array (boxed, 30 min of 240 fps took ~14 MB), grown as it
+     * fills.
+     */
+    internal fun sampleTimes(ex: MediaExtractor): LongArray {
+        var a = LongArray(4096)
+        var n = 0
+        while (true) {
+            val t = ex.sampleTime
+            if (t < 0) break
+            if (n == a.size) a = a.copyOf(a.size * 2)
+            a[n++] = t
+            if (!ex.advance()) break
+        }
+        return a.copyOf(n).also { it.sort() }
     }
 
     fun probe(input: File): ClipInfo {
@@ -735,14 +751,7 @@ object SuperSlowMotion {
             }
             require(vTrack >= 0) { "no video track" }
             ex.selectTrack(vTrack)
-            val ptsList = ArrayList<Long>(512)
-            while (true) {
-                val t = ex.sampleTime
-                if (t < 0) break
-                ptsList.add(t)
-                if (!ex.advance()) break
-            }
-            ptsList.sort()
+            val ptsList = sampleTimes(ex)
             val first = ptsList.firstOrNull()?.coerceAtLeast(0L) ?: 0L
             val last = ptsList.lastOrNull()?.coerceAtLeast(first) ?: first
             val durUs = (last - first).coerceAtLeast(FRAME_US)
@@ -877,7 +886,8 @@ object SuperSlowMotion {
      * Decodes source AAC audio to PCM, plays normal 1x audio outside the slowed segment and linearly time-stretched
      * (pitched-down) slow-motion audio inside [outSlowStartUs..outSlowEndUs] (matching [inSlowStartUs..inSlowEndUs]),
      * streaming chunks directly into the AAC encoder with non-blocking drain (no per-frame timeout stalls and constant
-     * memory even for multi-minute 960 fps videos).
+     * memory even for multi-minute 960 fps videos). The source is streamed too ([PcmStream]): it used to be decoded
+     * whole into memory first (~11.5 MB per minute, held about three times over).
      */
     private fun writeAudioTrack(
         input: File,
@@ -892,80 +902,31 @@ object SuperSlowMotion {
         outDurationUs: Long,
         cancelled: AtomicBoolean,
     ) {
-        val ex = MediaExtractor().apply { setDataSource(input.absolutePath) }
-        ex.selectTrack(audioTrack)
-        val inFmt = ex.getTrackFormat(audioTrack)
-        val mime = inFmt.getString(MediaFormat.KEY_MIME) ?: run { ex.release(); return }
-        val inRate = if (inFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) inFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else AUDIO_SAMPLE_RATE
-        val inCh = if (inFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) inFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else AUDIO_CHANNELS
-        if (inRate != AUDIO_SAMPLE_RATE || inCh != AUDIO_CHANNELS) {
-            ex.release()
-            return
-        }
-
-        val dec = MediaCodec.createDecoderByType(mime)
-        dec.configure(inFmt, null, null, 0)
-        val pcmOut = ByteArrayOutputStream()
-        var firstAudioPtsUs = -1L
+        val stream = PcmStream(input, audioTrack)
         try {
-            dec.start()
-            val info = MediaCodec.BufferInfo()
-            var inDone = false
-            var outDone = false
-            while (!cancelled.get() && !outDone) {
-                var progress = false
-                if (!inDone) {
-                    val idx = dec.dequeueInputBuffer(0L)
-                    if (idx >= 0) {
-                        progress = true
-                        val n = ex.readSampleData(dec.getInputBuffer(idx)!!, 0)
-                        if (n < 0) {
-                            dec.queueInputBuffer(idx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inDone = true
-                        } else {
-                            val pts = ex.sampleTime
-                            if (firstAudioPtsUs < 0) firstAudioPtsUs = pts
-                            dec.queueInputBuffer(idx, 0, n, pts, 0)
-                            ex.advance()
-                        }
-                    }
-                }
-                while (true) {
-                    val outIdx = dec.dequeueOutputBuffer(info, 0L)
-                    if (outIdx < 0) break
-                    progress = true
-                    if (info.size > 0) {
-                        val b = dec.getOutputBuffer(outIdx)!!
-                        b.position(info.offset)
-                        val chunk = ByteArray(info.size)
-                        b.get(chunk)
-                        pcmOut.write(chunk)
-                    }
-                    val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                    dec.releaseOutputBuffer(outIdx, false)
-                    if (eos) {
-                        outDone = true
-                        break
-                    }
-                }
-                if (!progress && !outDone) Thread.sleep(1)
-            }
+            if (stream.rate != AUDIO_SAMPLE_RATE || stream.channels != AUDIO_CHANNELS || !stream.start()) return
+            writeAudioTrackFrom(
+                stream, muxer, muxAudioTrack, stream.firstPtsUs - videoFirstPtsUs,
+                inSlowStartUs, inSlowEndUs, outSlowStartUs, outSlowEndUs, outDurationUs, cancelled,
+            )
         } finally {
-            runCatching { dec.stop() }
-            dec.release()
-            ex.release()
+            stream.close()
         }
-        if (cancelled.get()) return
+    }
 
-        val srcBytes = pcmOut.toByteArray()
-        if (srcBytes.isEmpty()) return
+    private fun writeAudioTrackFrom(
+        stream: PcmStream,
+        muxer: MediaMuxer,
+        muxAudioTrack: Int,
+        audioOffsetUs: Long,
+        inSlowStartUs: Long,
+        inSlowEndUs: Long,
+        outSlowStartUs: Long,
+        outSlowEndUs: Long,
+        outDurationUs: Long,
+        cancelled: AtomicBoolean,
+    ) {
         val bytesPerFrame = AUDIO_CHANNELS * 2 // 16-bit stereo = 4 bytes/frame
-        val srcFrames = srcBytes.size / bytesPerFrame
-        if (srcFrames < 2) return
-        val srcShorts = ShortArray(srcFrames * AUDIO_CHANNELS)
-        ByteBuffer.wrap(srcBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(srcShorts)
-
-        val audioOffsetUs = if (firstAudioPtsUs >= 0) firstAudioPtsUs - videoFirstPtsUs else 0L
         fun usToSrcFrame(relUs: Long): Double = ((relUs - audioOffsetUs) * AUDIO_SAMPLE_RATE.toDouble()) / 1_000_000.0
         fun usToOutFrame(us: Long): Long = ((us * AUDIO_SAMPLE_RATE) / 1_000_000L).coerceAtLeast(0L)
 
@@ -984,12 +945,30 @@ object SuperSlowMotion {
         val xfadeFrames = (AUDIO_SAMPLE_RATE * 30L / 1000L) // 30 ms smooth gain transition at speed changes
 
         fun sampleStereo(pos: Double, ch: Int): Float {
-            if (pos < 0.0 || pos >= srcFrames - 1) return 0f
-            val i0 = pos.toInt()
+            if (pos < 0.0) return 0f
+            val i0 = pos.toLong()
             val frac = (pos - i0).toFloat()
-            val s0 = srcShorts[i0 * 2 + ch].toFloat()
-            val s1 = srcShorts[(i0 + 1) * 2 + ch].toFloat()
+            val s0 = stream.at(i0, ch).toFloat()
+            val s1 = stream.at(i0 + 1, ch).toFloat()
             return s0 + (s1 - s0) * frac
+        }
+
+        /** Source position (frames, fractional) and gain of output frame [f]: normal, slowed, normal again. */
+        fun srcPos(f: Long): Double = when {
+            f < slowStartOutF -> preSrcBase + f
+            f < slowEndOutF -> slowSrcStart + (f - slowStartOutF) * slowStep
+            else -> postSrcBase + (f - slowEndOutF)
+        }
+        fun gainAt(f: Long): Float = when {
+            f < slowStartOutF -> {
+                val dist = slowStartOutF - f
+                if (dist < xfadeFrames) slowGain + (1f - slowGain) * (dist.toFloat() / xfadeFrames) else 1f
+            }
+            f < slowEndOutF -> slowGain
+            else -> {
+                val idxPost = f - slowEndOutF
+                if (idxPost < xfadeFrames) slowGain + (1f - slowGain) * (idxPost.toFloat() / xfadeFrames) else 1f
+            }
         }
 
         val encFmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, AUDIO_SAMPLE_RATE, AUDIO_CHANNELS).apply {
@@ -1024,34 +1003,19 @@ object SuperSlowMotion {
                         } else {
                             val maxByBuf = ib.capacity() / bytesPerFrame
                             val nFrames = minOf(chunkFramesMax.toLong(), maxByBuf.toLong(), totalOutFrames - outF).toInt()
+                            // decode just what this chunk reads (the mapping can step back a little at speed changes)
+                            var lo = Double.MAX_VALUE
+                            var hi = -Double.MAX_VALUE
+                            for (k in 0 until nFrames) {
+                                val p = srcPos(outF + k)
+                                if (p < lo) lo = p
+                                if (p > hi) hi = p
+                            }
+                            stream.fill(lo.toLong().coerceAtLeast(0L) - PcmStream.MARGIN_FRAMES, hi.toLong() + 2, cancelled)
                             for (k in 0 until nFrames) {
                                 val f = outF + k
-                                val srcPos: Double
-                                val gain: Float
-                                when {
-                                    f < slowStartOutF -> {
-                                        srcPos = preSrcBase + f
-                                        val dist = slowStartOutF - f
-                                        gain = if (dist < xfadeFrames) {
-                                            slowGain + (1f - slowGain) * (dist.toFloat() / xfadeFrames)
-                                        } else {
-                                            1f
-                                        }
-                                    }
-                                    f < slowEndOutF -> {
-                                        srcPos = slowSrcStart + (f - slowStartOutF) * slowStep
-                                        gain = slowGain
-                                    }
-                                    else -> {
-                                        val idxPost = f - slowEndOutF
-                                        srcPos = postSrcBase + idxPost
-                                        gain = if (idxPost < xfadeFrames) {
-                                            slowGain + (1f - slowGain) * (idxPost.toFloat() / xfadeFrames)
-                                        } else {
-                                            1f
-                                        }
-                                    }
-                                }
+                                val srcPos = srcPos(f)
+                                val gain = gainAt(f)
                                 val l = (sampleStereo(srcPos, 0) * gain).toInt().coerceIn(-32768, 32767)
                                 val r = (sampleStereo(srcPos, 1) * gain).toInt().coerceIn(-32768, 32767)
                                 chunkShorts[k * 2] = l.toShort()

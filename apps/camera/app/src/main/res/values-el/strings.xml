@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Ακύρωση</string>
     <string name="slow_mo_export_cancelling">Ακύρωση…</string>
     <string name="slow_mo_saved">Το βίντεο αργής κίνησης αποθηκεύτηκε</string>
+    <string name="error_encoder_lost">Η εγγραφή σταμάτησε: ο κωδικοποιητής βίντεο απέτυχε</string>
+    <string name="error_storage_low">Δεν υπάρχει αρκετός χώρος αποθήκευσης για εγγραφή</string>
+    <string name="error_storage_stopped">Η εγγραφή σταμάτησε: δεν υπάρχει αρκετός χώρος αποθήκευσης</string>
+    <string name="error_storage_save">Δεν υπάρχει αρκετός χώρος για την αποθήκευση του βίντεο. Ελευθερώστε χώρο και δοκιμάστε ξανά</string>
+    <string name="timelapse_summary">Επιτάχυνση %1$s από %2$s → βίντεο %3$s (%4$dx)</string>
+    <string name="timelapse_hint">Σύρετε τις λαβές για να επιλέξετε το επιταχυνόμενο τμήμα</string>
+    <string name="timelapse_export_title">Επεξεργασία time-lapse</string>
+    <string name="timelapse_saved">Το βίντεο time-lapse αποθηκεύτηκε</string>
+    <string name="timelapse_process_note">Περίπου %1$s για επεξεργασία</string>
     <string name="mode_timelapse">Time-lapse</string>
     <string name="setting_location">Αποθήκευση τοποθεσίας</string>
     <string name="setting_location_summary">Προσθέτει πού τραβήχτηκε η φωτογραφία ή το βίντεο</string>

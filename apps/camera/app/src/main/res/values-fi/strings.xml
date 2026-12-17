@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Peruuta</string>
     <string name="slow_mo_export_cancelling">Peruutetaan…</string>
     <string name="slow_mo_saved">Hidastusvideo tallennettu</string>
+    <string name="error_encoder_lost">Tallennus pysähtyi: videokooderi epäonnistui</string>
+    <string name="error_storage_low">Tallennustila ei riitä tallentamiseen</string>
+    <string name="error_storage_stopped">Tallennus pysähtyi: tallennustila ei riitä</string>
+    <string name="error_storage_save">Tila ei riitä videon tallentamiseen. Vapauta tilaa ja yritä uudelleen</string>
+    <string name="timelapse_summary">Nopeutetaan %1$s / %2$s → %3$s video (%4$dx)</string>
+    <string name="timelapse_hint">Valitse nopeutettava osa vetämällä kahvoja</string>
+    <string name="timelapse_export_title">Käsitellään timelapsea</string>
+    <string name="timelapse_saved">Timelapse-video tallennettu</string>
+    <string name="timelapse_process_note">Käsittely kestää noin %1$s</string>
     <string name="mode_timelapse">Aikaviive</string>
     <string name="setting_location">Tallenna sijainti</string>
     <string name="setting_location_summary">Lisää paikan, jossa kuva tai video otettiin</string>

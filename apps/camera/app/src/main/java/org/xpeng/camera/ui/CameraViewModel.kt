@@ -54,6 +54,7 @@ import org.xpeng.camera.camera.VideoStabilizer
 import org.xpeng.camera.camera.Portrait
 import org.xpeng.camera.camera.MediaSaver
 import org.xpeng.camera.camera.SuperSlowMotion
+import org.xpeng.camera.camera.TimeLapse
 import org.xpeng.camera.camera.ProcessingQueue
 import org.xpeng.camera.camera.SessionSpec
 import org.xpeng.camera.camera.VideoRecorder
@@ -69,6 +70,7 @@ import org.xpeng.camera.model.Lens
 import org.xpeng.camera.model.PhotoResolution
 import org.xpeng.camera.model.ProSettings
 import org.xpeng.camera.model.SlowMotionProfile
+import org.xpeng.camera.model.TIMELAPSE_SPEEDS
 import org.xpeng.camera.model.TimerMode
 import org.xpeng.camera.model.VideoCodec
 import org.xpeng.camera.model.VideoProfile
@@ -101,6 +103,31 @@ data class PendingSlowMo(
 data class SlowMoExportState(
     val profile: SlowMotionProfile,
     val npuAvailable: Boolean,
+    val startedAtMs: Long,
+    val progress: Float = 0f,
+    val framesDone: Int = 0,
+    val totalFrames: Int = 0,
+    val stage: SuperSlowMotion.ExportStage = SuperSlowMotion.ExportStage.VIDEO,
+    val cancelling: Boolean = false,
+)
+
+/** Recorded clip awaiting the user's time-lapse segment and speed selection. */
+data class PendingTimeLapse(
+    val file: java.io.File,
+    val codec: VideoCodec,
+    val durationMs: Long,
+    val rotation: Int,
+    val hasAudio: Boolean,
+    val location: android.location.Location?,
+    /** The speed the dialog starts with (the quick panel's). */
+    val speed: Int,
+    /** The video's height (its short side): the "1080p" of the popup's badge; 0 = unknown. */
+    val videoHeight: Int = 0,
+)
+
+/** Live state of the blocking time-lapse processing dialog. */
+data class TimeLapseExportState(
+    val speed: Int,
     val startedAtMs: Long,
     val progress: Float = 0f,
     val framesDone: Int = 0,
@@ -155,8 +182,16 @@ data class UiState(
     val pendingSlowMo: PendingSlowMo? = null,
     /** Active slow-motion export shown in a blocking modal progress dialog. */
     val slowMoExport: SlowMoExportState? = null,
+    /** Recorded time-lapse clip awaiting range and speed selection in the post-recording popup. */
+    val pendingTimeLapse: PendingTimeLapse? = null,
+    /** Active time-lapse export shown in a blocking modal progress dialog. */
+    val timeLapseExport: TimeLapseExportState? = null,
 ) {
     val mode: CameraMode get() = settings.mode
+
+    /** A post-recording popup (slow motion or time-lapse: selection or processing) covers the camera. */
+    val postRecordingDialog: Boolean
+        get() = pendingSlowMo != null || slowMoExport != null || pendingTimeLapse != null || timeLapseExport != null
 
     /** Zoom ratio shown in the lens bar (1x-equivalent FOV; physical ultrawide runs at 1x hardware zoom = 0.5x). */
     val displayZoom: Float
@@ -226,6 +261,26 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private var slowMoScratchProfile: SlowMotionProfile? = null
     private var slowMoScratchLocation: android.location.Location? = null
     private var slowMoCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
+    /** The scratch recording is a time-lapse (else, with a scratch file, slow motion). */
+    private var timeLapseScratch = false
+    /** Watches the free space while recording (see [watchStorage]). */
+    private var storageWatch: kotlinx.coroutines.Job? = null
+
+    /**
+     * Where slow-motion and time-lapse recordings wait for the popup. Not the cache: the system empties app caches
+     * when storage runs low, also under a recording or an open popup, and the clip was gone.
+     */
+    private val scratchDir: java.io.File get() = java.io.File(ctx.noBackupFilesDir, "scratch").apply { mkdirs() }
+
+    /** Free space for this app's recordings (app storage and the shared Movies folder are both on /data). */
+    private fun freeBytes(): Long = runCatching { android.os.StatFs(ctx.filesDir.path).availableBytes }.getOrDefault(Long.MAX_VALUE)
+
+    /**
+     * Space a recording leaves free: room for the file's index and for the rest of the system, which misbehaves on a
+     * full /data. 20 s of the recording's own rate, at least 200 MB.
+     */
+    private fun storageReserve(): Long = maxOf(200L shl 20, recorder.bytesPerSecond * 20)
+    private var timeLapseCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
 
     // gyroscope: "steady" after 1.5 s without rotation above 0.03 rad/s (a tripod, a table, a wall), on the rate
     // smoothed over ~40 ms (at 200 Hz single samples spike past it even on a table); the last 20 s of samples for
@@ -347,17 +402,34 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         // Clean up any orphaned slow-motion scratch files left behind if the app was killed mid-popup.
         viewModelScope.launch(Dispatchers.IO) {
             if (ProcessingQueue.processing.value == 0) {
-                ctx.cacheDir.listFiles { _, name ->
-                    (name.startsWith("slowmo-") || name.startsWith("superslow-")) && name.endsWith(".mp4")
-                }?.forEach { it.delete() }
+                // (the cache: where they were before the scratch folder)
+                for (dir in listOf(ctx.cacheDir, scratchDir)) {
+                    dir.listFiles { _, name ->
+                        (name.startsWith("slowmo-") || name.startsWith("superslow-") || name.startsWith("timelapse-")) &&
+                            name.endsWith(".mp4")
+                    }?.forEach { it.delete() }
+                }
             }
         }
         // the encoder taken away by the system (8K: MediaProvider's thumbnail decoder needs the video hardware): end
         // the clip and make a new encoder (retried while the decoder holds the hardware)
         recorder.onEncoderLost = {
             viewModelScope.launch {
-                if (_ui.value.recording) stopRecordingInternal()
+                if (_ui.value.recording) {
+                    // what reached the file is kept; the user is told why the recording ended
+                    stopRecordingInternal()
+                    _ui.update { it.copy(message = ctx.getString(R.string.error_encoder_lost)) }
+                }
                 requestConfigure()
+            }
+        }
+        // the file stopped taking samples (storage full): end the recording before more is lost
+        recorder.onWriteFailed = {
+            viewModelScope.launch {
+                if (_ui.value.recording) {
+                    stopRecordingInternal()
+                    _ui.update { it.copy(message = ctx.getString(R.string.error_storage_stopped)) }
+                }
             }
         }
         // capture results (camera thread): the calibration dump and the stabilizer, when there is one
@@ -501,6 +573,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         syncDepthService(false)
         syncVfiService(false)
         _ui.value.pendingSlowMo?.file?.delete()
+        _ui.value.pendingTimeLapse?.file?.delete()
         stopStabDump()
         orientationListener.disable()
         engine.release()
@@ -1050,7 +1123,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onShutter() {
         val st = _ui.value
-        if (st.pendingSlowMo != null || st.slowMoExport != null) return
+        if (st.postRecordingDialog) return
         if (intentMode != null && !st.recording && !st.busy && st.cameraReady && st.countdown == 0) intentArmed = true
         when {
             st.countdown > 0 -> cancelCountdown()
@@ -1636,13 +1709,12 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         return VideoRecorder.Config(
             size = spec.recordSize!!,
             captureFps = spec.fps.upper,
-            // Slow motion records at 1x real-time with audio into a scratch file; the post-recording popup picks the
-            // slowed segment and exports the final 30 fps clip.
+            // Slow motion and time-lapse record at 1x real-time with audio into a scratch file; the post-recording
+            // popup picks the slowed / sped-up segment and exports the final 30 fps clip.
             playbackFps = spec.fps.upper,
             codec = _ui.value.settings.videoCodec,
             audio = audio,
             orientationHint = orientation,
-            timelapse = if (_ui.value.mode == CameraMode.TIMELAPSE) _ui.value.settings.timelapseSpeed else 1,
         )
     }
 
@@ -1654,18 +1726,25 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(message = ctx.getString(R.string.error_video_busy)) }
             return
         }
+        // not even a few seconds past the reserve: the recording would stop right away
+        if (withContext(Dispatchers.IO) { freeBytes() } < storageReserve() + recorder.bytesPerSecond * 10) {
+            _ui.update { it.copy(message = ctx.getString(R.string.error_storage_low)) }
+            return
+        }
         val time = System.currentTimeMillis()
         val st0 = _ui.value
         val isSlowMo = st0.mode == CameraMode.SLOW_MOTION
+        val isTimeLapse = st0.mode == CameraMode.TIMELAPSE
         val geo = geotag()
         val pending = withContext(Dispatchers.IO) {
-            if (isSlowMo) {
-                // Record high-speed clip at 1x real-time to a scratch file; the popup lets the user pick which
-                // segment (or full video) to slow down.
-                val file = java.io.File(ctx.cacheDir, "slowmo-$time.mp4")
+            if (isSlowMo || isTimeLapse) {
+                // Record the clip at 1x real-time to a scratch file; the popup lets the user pick which segment (or
+                // the full video) to slow down / speed up.
+                val file = java.io.File(scratchDir, "${if (isTimeLapse) "timelapse" else "slowmo"}-$time.mp4")
                 slowMoScratchFile = file
-                slowMoScratchProfile = st0.settings.slowMotion
+                slowMoScratchProfile = if (isSlowMo) st0.settings.slowMotion else null
                 slowMoScratchLocation = geo
+                timeLapseScratch = isTimeLapse
                 MediaSaver.PendingVideo(
                     Uri.EMPTY,
                     android.os.ParcelFileDescriptor.open(
@@ -1678,6 +1757,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 slowMoScratchFile = null
                 slowMoScratchProfile = null
                 slowMoScratchLocation = null
+                timeLapseScratch = false
                 MediaSaver.createVideo(ctx, time)
             }
         } ?: run {
@@ -1702,6 +1782,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             pendingVideo = pending
             if (_ui.value.settings.shutterSound) sound.play(MediaActionSound.START_VIDEO_RECORDING)
             _ui.update { it.copy(recording = true, recordingStartedAt = SystemClock.elapsedRealtime()) }
+            watchStorage()
         } catch (e: Exception) {
             Log.e(TAG, "start recording failed", e)
             recorder.stop()
@@ -1711,6 +1792,29 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             slowMoScratchProfile = null
             slowMoScratchLocation = null
             _ui.update { it.copy(message = ctx.getString(R.string.error_recorder, e.message ?: "")) }
+        }
+    }
+
+    /**
+     * Ends the recording while the file can still be finished: on a full /data the muxer cannot write the index and
+     * the whole clip is lost (and the system starts failing). Checked every 2 s, well inside the reserve's 20 s.
+     */
+    private fun watchStorage() {
+        storageWatch?.cancel()
+        storageWatch = viewModelScope.launch {
+            while (_ui.value.recording) {
+                delay(2_000)
+                if (!_ui.value.recording) break
+                val free = withContext(Dispatchers.IO) { freeBytes() }
+                if (free < storageReserve()) {
+                    Log.w(TAG, "storage almost full (${free shr 20} MB free): stopping the recording")
+                    // not cancelled by the stop below (it is this coroutine)
+                    storageWatch = null
+                    stopRecordingInternal()
+                    _ui.update { it.copy(message = ctx.getString(R.string.error_storage_stopped)) }
+                    break
+                }
+            }
         }
     }
 
@@ -1782,6 +1886,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         pendingVideo = null
+        storageWatch?.cancel()
+        storageWatch = null
         engine.setRecording(false)
         stopStabDump()
         val ok = recorder.stop()
@@ -1793,9 +1899,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val scratch = slowMoScratchFile
         val scratchProfile = slowMoScratchProfile
         val scratchLoc = slowMoScratchLocation
+        val scratchTimeLapse = timeLapseScratch
         slowMoScratchFile = null
         slowMoScratchProfile = null
         slowMoScratchLocation = null
+        timeLapseScratch = false
         withContext(Dispatchers.IO) {
             pending.pfd.close()
             if (scratch == null) {
@@ -1804,6 +1912,29 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (_ui.value.settings.shutterSound) sound.play(MediaActionSound.STOP_VIDEO_RECORDING)
         _ui.update { it.copy(recording = false) }
+        if (scratch != null && scratchTimeLapse) {
+            val clip = if (ok) withContext(Dispatchers.IO) { runCatching { SuperSlowMotion.probe(scratch) }.getOrNull() } else null
+            if (clip == null) {
+                scratch.delete()
+                if (ok) _ui.update { it.copy(message = ctx.getString(R.string.error_save)) }
+                return
+            }
+            _ui.update {
+                it.copy(
+                    pendingTimeLapse = PendingTimeLapse(
+                        file = scratch,
+                        codec = it.settings.videoCodec,
+                        durationMs = clip.durationMs,
+                        rotation = clip.rotation,
+                        hasAudio = clip.hasAudio,
+                        location = scratchLoc,
+                        speed = it.settings.timelapseSpeed,
+                        videoHeight = appliedSpec?.recordSize?.let { sz -> minOf(sz.width, sz.height) } ?: 0,
+                    ),
+                )
+            }
+            return
+        }
         if (scratch != null) {
             if (!ok || scratchProfile == null) {
                 scratch.delete()
@@ -1901,6 +2032,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     /** Saves the pending slow-motion recording with a blocking live-progress processing popup. */
     fun savePendingSlowMo(startFraction: Float, endFraction: Float) {
         val pending = _ui.value.pendingSlowMo ?: return
+        // the slowed part keeps every frame (more with interpolation), the rest one in captureFps / 30
+        val span = (endFraction - startFraction).coerceIn(0f, 1f)
+        if (!roomToExport(pending.file, span * pending.profile.factor.coerceAtLeast(1) + (1f - span))) return
         val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         slowMoCancelFlag = cancelFlag
         _ui.update {
@@ -1974,9 +2108,86 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { pending.file.delete() }
     }
 
+    /** Saves the pending time-lapse recording with a blocking live-progress processing popup. */
+    fun savePendingTimeLapse(startFraction: Float, endFraction: Float, speed: Int) {
+        val pending = _ui.value.pendingTimeLapse ?: return
+        // one frame in [speed] in the range; up to twice the bytes per frame (every frame a key frame)
+        val span = (endFraction - startFraction).coerceIn(0f, 1f)
+        if (!roomToExport(pending.file, 2f * ((1f - span) + span / speed.coerceAtLeast(1)))) return
+        val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        timeLapseCancelFlag = cancelFlag
+        // the speed chosen last is the next popup's (and the quick panel's) default
+        if (speed != _ui.value.settings.timelapseSpeed && speed in TIMELAPSE_SPEEDS) setTimelapseSpeed(speed)
+        _ui.update {
+            it.copy(
+                pendingTimeLapse = null,
+                timeLapseExport = TimeLapseExportState(speed = speed, startedAtMs = SystemClock.elapsedRealtime()),
+            )
+        }
+        viewModelScope.launch {
+            ProcessingQueue.reserve()
+            ProcessingQueue.submit(MediaSaver.MIME_MP4) {
+                var savedUri: Uri? = null
+                try {
+                    // a failure propagates: the queue reports it
+                    savedUri = TimeLapse.process(
+                        ctx, pending.file, pending.codec, startFraction, endFraction, speed, pending.location, cancelFlag,
+                    ) { p ->
+                        _ui.update { st ->
+                            st.copy(
+                                timeLapseExport = st.timeLapseExport?.copy(
+                                    progress = p.fraction,
+                                    framesDone = p.framesDone,
+                                    totalFrames = p.totalFrames,
+                                    stage = p.stage,
+                                ),
+                            )
+                        }
+                    }
+                    savedUri
+                } finally {
+                    pending.file.delete()
+                    if (timeLapseCancelFlag === cancelFlag) timeLapseCancelFlag = null
+                    _ui.update { st ->
+                        st.copy(
+                            timeLapseExport = null,
+                            message = if (savedUri != null) ctx.getString(R.string.timelapse_saved) else st.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether the export of [scratch] fits: about [outFraction] of its size, plus the reserve. If not, the popup stays
+     * open (an export that fills the storage fails, and the recording is gone with it) and the user is told.
+     */
+    private fun roomToExport(scratch: java.io.File, outFraction: Float): Boolean {
+        val need = (scratch.length() * outFraction.toDouble()).toLong() + (200L shl 20)
+        val free = freeBytes()
+        if (free >= need) return true
+        Log.w(TAG, "export needs ~${need shr 20} MB, ${free shr 20} MB free")
+        _ui.update { it.copy(message = ctx.getString(R.string.error_storage_save)) }
+        return false
+    }
+
+    /** Cancels an active time-lapse export cleanly. */
+    fun cancelTimeLapseExport() {
+        timeLapseCancelFlag?.set(true)
+        _ui.update { it.copy(timeLapseExport = it.timeLapseExport?.copy(cancelling = true)) }
+    }
+
+    /** Discards the pending time-lapse scratch recording without saving. */
+    fun discardPendingTimeLapse() {
+        val pending = _ui.value.pendingTimeLapse ?: return
+        _ui.update { it.copy(pendingTimeLapse = null) }
+        viewModelScope.launch(Dispatchers.IO) { pending.file.delete() }
+    }
+
     /** Returns true when the key was used. */
     fun onVolumeKey(up: Boolean): Boolean {
-        if (_ui.value.pendingSlowMo != null || _ui.value.slowMoExport != null) return true
+        if (_ui.value.postRecordingDialog) return true
         return when (_ui.value.settings.volumeKeys) {
             VolumeKeyAction.SHUTTER -> {
                 onShutter(); true

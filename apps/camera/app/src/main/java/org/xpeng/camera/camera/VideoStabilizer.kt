@@ -77,14 +77,30 @@ class VideoStabilizer private constructor(private var handle: Long, val key: Key
     /** Counters since the last call (one recording). */
     fun stats(): String = synchronized(this) { if (handle != 0L) NativeLib.stabStats(handle, true) else "" }
 
-    /** Only once the camera no longer streams to [inputSurface]. */
+    /**
+     * Only once the camera no longer streams to [inputSurface]. The native side joins its GL thread, which can be
+     * waiting for one of the encoder's buffers: normally for a frame or two, up to the stabilizer's dequeue timeout
+     * (1 s) when the encoder died. So it is released on a worker thread, waited for at most [CLOSE_WAIT_MS], and never
+     * under this object's lock (the camera thread's [onResult] takes it): the caller (the UI thread) cannot freeze.
+     */
     override fun close() {
-        synchronized(this) {
+        val h = synchronized(this) {
             val h = handle
             handle = 0
-            if (h != 0L) {
-                Log.i(TAG, NativeLib.stabStats(h, false))
-                NativeLib.stabRelease(h)
+            h
+        }
+        if (h != 0L) {
+            Log.i(TAG, NativeLib.stabStats(h, false))
+            val done = java.util.concurrent.CountDownLatch(1)
+            Thread({
+                try {
+                    NativeLib.stabRelease(h)
+                } finally {
+                    done.countDown()
+                }
+            }, "xpcam-stab-close").start()
+            if (!done.await(CLOSE_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                Log.w(TAG, "stabilizer still stopping after $CLOSE_WAIT_MS ms (encoder gone?): finishing in the background")
             }
         }
         inputSurface.release()
@@ -92,6 +108,8 @@ class VideoStabilizer private constructor(private var handle: Long, val key: Key
 
     companion object {
         private const val TAG = "VideoStabilizer"
+        /** The longest [close] waits for the native side (a live encoder: milliseconds; a dead one: about 1 s). */
+        private const val CLOSE_WAIT_MS = 2500L
         /**
          * Share of the stream the video shows: 10 % margin per side where a larger stream costs nothing (1080p), 7.5 %
          * where the crop is scaled up (4K, 8K).

@@ -91,6 +91,8 @@ import org.xpeng.camera.ui.components.TopBar
 import org.xpeng.camera.ui.components.QuickPanel
 import org.xpeng.camera.ui.components.SlowMotionDialog
 import org.xpeng.camera.ui.components.SlowMotionProcessingDialog
+import org.xpeng.camera.ui.components.TimeLapseDialog
+import org.xpeng.camera.ui.components.TimeLapseProcessingDialog
 import org.xpeng.camera.ui.components.Viewfinder
 import org.xpeng.camera.ui.components.rememberIconRotation
 
@@ -374,6 +376,21 @@ fun CameraScreen(vm: CameraViewModel) {
             SlowMotionProcessingDialog(
                 state = export,
                 onCancel = vm::cancelSlowMoExport,
+            )
+        }
+
+        state.pendingTimeLapse?.let { pending ->
+            TimeLapseDialog(
+                pending = pending,
+                onSave = vm::savePendingTimeLapse,
+                onDiscard = vm::discardPendingTimeLapse,
+            )
+        }
+
+        state.timeLapseExport?.let { export ->
+            TimeLapseProcessingDialog(
+                state = export,
+                onCancel = vm::cancelTimeLapseExport,
             )
         }
     }

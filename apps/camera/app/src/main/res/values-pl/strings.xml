@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Anuluj</string>
     <string name="slow_mo_export_cancelling">Anulowanie…</string>
     <string name="slow_mo_saved">Zapisano film w zwolnionym tempie</string>
+    <string name="error_encoder_lost">Nagrywanie zatrzymane: błąd kodera wideo</string>
+    <string name="error_storage_low">Za mało miejsca na nagrywanie</string>
+    <string name="error_storage_stopped">Nagrywanie zatrzymane: za mało miejsca w pamięci</string>
+    <string name="error_storage_save">Za mało miejsca, aby zapisać ten film. Zwolnij miejsce i spróbuj ponownie</string>
+    <string name="timelapse_summary">Przyspieszanie %1$s z %2$s → film %3$s (%4$dx)</string>
+    <string name="timelapse_hint">Przeciągnij uchwyty, aby wybrać przyspieszoną część</string>
+    <string name="timelapse_export_title">Przetwarzanie timelapse</string>
+    <string name="timelapse_saved">Film timelapse zapisany</string>
+    <string name="timelapse_process_note">Około %1$s przetwarzania</string>
     <string name="mode_timelapse">Timelapse</string>
     <string name="setting_location">Zapisuj lokalizację</string>
     <string name="setting_location_summary">Dodaje miejsce wykonania zdjęcia lub filmu</string>

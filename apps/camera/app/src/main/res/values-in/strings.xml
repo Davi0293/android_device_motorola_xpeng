@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Batal</string>
     <string name="slow_mo_export_cancelling">Membatalkan…</string>
     <string name="slow_mo_saved">Video gerak lambat disimpan</string>
+    <string name="error_encoder_lost">Perekaman berhenti: encoder video gagal</string>
+    <string name="error_storage_low">Ruang penyimpanan tidak cukup untuk merekam</string>
+    <string name="error_storage_stopped">Perekaman berhenti: ruang penyimpanan tidak cukup</string>
+    <string name="error_storage_save">Ruang penyimpanan tidak cukup untuk menyimpan video ini. Kosongkan ruang dan coba lagi</string>
+    <string name="timelapse_summary">Mempercepat %1$s dari %2$s → video %3$s (%4$dx)</string>
+    <string name="timelapse_hint">Seret pegangan untuk memilih bagian yang dipercepat</string>
+    <string name="timelapse_export_title">Memproses time-lapse</string>
+    <string name="timelapse_saved">Video time-lapse disimpan</string>
+    <string name="timelapse_process_note">Sekitar %1$s untuk diproses</string>
     <string name="mode_timelapse">Selang waktu</string>
     <string name="setting_location">Simpan lokasi</string>
     <string name="setting_location_summary">Menambahkan tempat foto atau video diambil</string>

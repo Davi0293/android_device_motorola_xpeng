@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Mégse</string>
     <string name="slow_mo_export_cancelling">Megszakítás…</string>
     <string name="slow_mo_saved">Lassított videó mentve</string>
+    <string name="error_encoder_lost">A felvétel leállt: a videókódoló hibát jelzett</string>
+    <string name="error_storage_low">Nincs elég tárhely a felvételhez</string>
+    <string name="error_storage_stopped">A felvétel leállt: nincs elég tárhely</string>
+    <string name="error_storage_save">Nincs elég tárhely a videó mentéséhez. Szabadíts fel helyet, és próbáld újra</string>
+    <string name="timelapse_summary">%1$s gyorsítva (összesen %2$s) → %3$s videó (%4$dx)</string>
+    <string name="timelapse_hint">Húzd a fogantyúkat a gyorsított rész kiválasztásához</string>
+    <string name="timelapse_export_title">Timelapse feldolgozása</string>
+    <string name="timelapse_saved">Timelapse videó mentve</string>
+    <string name="timelapse_process_note">Körülbelül %1$s a feldolgozás</string>
     <string name="mode_timelapse">Időzített</string>
     <string name="setting_location">Hely mentése</string>
     <string name="setting_location_summary">Hozzáadja, hol készült a fotó vagy a videó</string>

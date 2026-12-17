@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Отмена</string>
     <string name="slow_mo_export_cancelling">Отмена…</string>
     <string name="slow_mo_saved">Замедленное видео сохранено</string>
+    <string name="error_encoder_lost">Запись остановлена: сбой видеокодера</string>
+    <string name="error_storage_low">Недостаточно места для записи</string>
+    <string name="error_storage_stopped">Запись остановлена: недостаточно места</string>
+    <string name="error_storage_save">Недостаточно места для сохранения видео. Освободите место и повторите попытку</string>
+    <string name="timelapse_summary">Ускорение %1$s из %2$s → видео %3$s (%4$dx)</string>
+    <string name="timelapse_hint">Перетащите маркеры, чтобы выбрать ускоряемую часть</string>
+    <string name="timelapse_export_title">Обработка таймлапса</string>
+    <string name="timelapse_saved">Таймлапс сохранён</string>
+    <string name="timelapse_process_note">Обработка займёт около %1$s</string>
     <string name="mode_timelapse">Таймлапс</string>
     <string name="setting_location">Сохранять местоположение</string>
     <string name="setting_location_summary">Добавляет место, где сделаны фото или видео</string>

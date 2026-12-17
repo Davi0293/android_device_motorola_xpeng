@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Zrušit</string>
     <string name="slow_mo_export_cancelling">Rušení…</string>
     <string name="slow_mo_saved">Zpomalené video uloženo</string>
+    <string name="error_encoder_lost">Nahrávání zastaveno: selhal kodér videa</string>
+    <string name="error_storage_low">Na nahrávání není dost místa v úložišti</string>
+    <string name="error_storage_stopped">Nahrávání zastaveno: v úložišti není dost místa</string>
+    <string name="error_storage_save">Na uložení videa není dost místa. Uvolněte místo a zkuste to znovu</string>
+    <string name="timelapse_summary">Zrychlení %1$s z %2$s → video %3$s (%4$dx)</string>
+    <string name="timelapse_hint">Přetažením úchytů vyberte zrychlenou část</string>
+    <string name="timelapse_export_title">Zpracování časosběru</string>
+    <string name="timelapse_saved">Časosběrné video uloženo</string>
+    <string name="timelapse_process_note">Zpracování potrvá asi %1$s</string>
     <string name="mode_timelapse">Časosběr</string>
     <string name="setting_location">Ukládat polohu</string>
     <string name="setting_location_summary">Přidá místo, kde byla fotka nebo video pořízeno</string>

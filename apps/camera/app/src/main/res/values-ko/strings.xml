@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">취소</string>
     <string name="slow_mo_export_cancelling">취소 중…</string>
     <string name="slow_mo_saved">슬로 모션 동영상이 저장됨</string>
+    <string name="error_encoder_lost">녹화 중지됨: 동영상 인코더 오류</string>
+    <string name="error_storage_low">녹화할 저장공간이 부족합니다</string>
+    <string name="error_storage_stopped">녹화 중지됨: 저장공간 부족</string>
+    <string name="error_storage_save">이 동영상을 저장할 공간이 부족합니다. 공간을 확보한 후 다시 시도하세요</string>
+    <string name="timelapse_summary">%2$s 중 %1$s 빠르게 → %3$s 동영상 (%4$dx)</string>
+    <string name="timelapse_hint">핸들을 드래그하여 빠르게 할 부분을 선택하세요</string>
+    <string name="timelapse_export_title">타임랩스 처리 중</string>
+    <string name="timelapse_saved">타임랩스 동영상 저장됨</string>
+    <string name="timelapse_process_note">처리에 약 %1$s 소요</string>
     <string name="mode_timelapse">타임랩스</string>
     <string name="setting_location">위치 저장</string>
     <string name="setting_location_summary">사진이나 동영상을 촬영한 장소를 추가합니다</string>

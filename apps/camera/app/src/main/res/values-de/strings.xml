@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Abbrechen</string>
     <string name="slow_mo_export_cancelling">Wird abgebrochen…</string>
     <string name="slow_mo_saved">Zeitlupenvideo gespeichert</string>
+    <string name="error_encoder_lost">Aufnahme gestoppt: Der Video-Encoder ist ausgefallen</string>
+    <string name="error_storage_low">Nicht genug Speicherplatz für die Aufnahme</string>
+    <string name="error_storage_stopped">Aufnahme gestoppt: nicht genug Speicherplatz</string>
+    <string name="error_storage_save">Nicht genug Speicherplatz, um dieses Video zu speichern. Gib Speicher frei und versuche es erneut</string>
+    <string name="timelapse_summary">%1$s von %2$s beschleunigt → %3$s Video (%4$dx)</string>
+    <string name="timelapse_hint">Ziehe die Griffe, um den beschleunigten Teil auszuwählen</string>
+    <string name="timelapse_export_title">Zeitraffer wird verarbeitet</string>
+    <string name="timelapse_saved">Zeitraffervideo gespeichert</string>
+    <string name="timelapse_process_note">Verarbeitung dauert etwa %1$s</string>
     <string name="mode_timelapse">Zeitraffer</string>
     <string name="setting_location">Standort speichern</string>
     <string name="setting_location_summary">Fügt hinzu, wo das Foto oder Video aufgenommen wurde</string>

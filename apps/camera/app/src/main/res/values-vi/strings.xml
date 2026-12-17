@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Hủy</string>
     <string name="slow_mo_export_cancelling">Đang hủy…</string>
     <string name="slow_mo_saved">Đã lưu video quay chậm</string>
+    <string name="error_encoder_lost">Đã dừng quay: bộ mã hóa video bị lỗi</string>
+    <string name="error_storage_low">Không đủ dung lượng lưu trữ để quay</string>
+    <string name="error_storage_stopped">Đã dừng quay: không đủ dung lượng lưu trữ</string>
+    <string name="error_storage_save">Không đủ dung lượng để lưu video này. Hãy giải phóng dung lượng rồi thử lại</string>
+    <string name="timelapse_summary">Tăng tốc %1$s trong %2$s → video %3$s (%4$dx)</string>
+    <string name="timelapse_hint">Kéo tay cầm để chọn phần được tăng tốc</string>
+    <string name="timelapse_export_title">Đang xử lý time-lapse</string>
+    <string name="timelapse_saved">Đã lưu video time-lapse</string>
+    <string name="timelapse_process_note">Khoảng %1$s để xử lý</string>
     <string name="mode_timelapse">Tua nhanh thời gian</string>
     <string name="setting_location">Lưu vị trí</string>
     <string name="setting_location_summary">Thêm nơi chụp ảnh hoặc quay video</string>

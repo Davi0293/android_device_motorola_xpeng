@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">ยกเลิก</string>
     <string name="slow_mo_export_cancelling">กำลังยกเลิก…</string>
     <string name="slow_mo_saved">บันทึกวิดีโอสโลว์โมชันแล้ว</string>
+    <string name="error_encoder_lost">หยุดบันทึก: ตัวเข้ารหัสวิดีโอล้มเหลว</string>
+    <string name="error_storage_low">พื้นที่เก็บข้อมูลไม่พอสำหรับการบันทึก</string>
+    <string name="error_storage_stopped">หยุดบันทึก: พื้นที่เก็บข้อมูลไม่พอ</string>
+    <string name="error_storage_save">พื้นที่ไม่พอสำหรับบันทึกวิดีโอนี้ โปรดเพิ่มพื้นที่ว่างแล้วลองอีกครั้ง</string>
+    <string name="timelapse_summary">เร่ง %1$s จาก %2$s → วิดีโอ %3$s (%4$dx)</string>
+    <string name="timelapse_hint">ลากที่จับเพื่อเลือกส่วนที่จะเร่ง</string>
+    <string name="timelapse_export_title">กำลังประมวลผลไทม์แลปส์</string>
+    <string name="timelapse_saved">บันทึกวิดีโอไทม์แลปส์แล้ว</string>
+    <string name="timelapse_process_note">ใช้เวลาประมวลผลประมาณ %1$s</string>
     <string name="mode_timelapse">ไทม์แลปส์</string>
     <string name="setting_location">บันทึกตำแหน่ง</string>
     <string name="setting_location_summary">เพิ่มสถานที่ที่ถ่ายรูปหรือวิดีโอ</string>

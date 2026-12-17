@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">キャンセル</string>
     <string name="slow_mo_export_cancelling">キャンセル中…</string>
     <string name="slow_mo_saved">スローモーション動画を保存しました</string>
+    <string name="error_encoder_lost">録画を停止しました: ビデオエンコーダーでエラーが発生しました</string>
+    <string name="error_storage_low">録画するための空き容量が不足しています</string>
+    <string name="error_storage_stopped">録画を停止しました: 空き容量が不足しています</string>
+    <string name="error_storage_save">この動画を保存する空き容量がありません。空き容量を増やしてもう一度お試しください</string>
+    <string name="timelapse_summary">%2$s のうち %1$s を早送り → %3$s の動画（%4$dx）</string>
+    <string name="timelapse_hint">ハンドルをドラッグして早送りする部分を選択します</string>
+    <string name="timelapse_export_title">タイムラプスを処理中</string>
+    <string name="timelapse_saved">タイムラプス動画を保存しました</string>
+    <string name="timelapse_process_note">処理に約 %1$s</string>
     <string name="mode_timelapse">タイムラプス</string>
     <string name="setting_location">位置情報を保存</string>
     <string name="setting_location_summary">写真や動画の撮影場所を追加します</string>

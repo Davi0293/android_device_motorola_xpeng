@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Avbryt</string>
     <string name="slow_mo_export_cancelling">Avbryter…</string>
     <string name="slow_mo_saved">Sakte film er lagret</string>
+    <string name="error_encoder_lost">Opptaket stoppet: videokoderen feilet</string>
+    <string name="error_storage_low">Ikke nok lagringsplass til å ta opp</string>
+    <string name="error_storage_stopped">Opptaket stoppet: ikke nok lagringsplass</string>
+    <string name="error_storage_save">Ikke nok lagringsplass til å lagre videoen. Frigjør plass og prøv igjen</string>
+    <string name="timelapse_summary">Gjør %1$s av %2$s raskere → %3$s video (%4$dx)</string>
+    <string name="timelapse_hint">Dra i håndtakene for å velge den raskere delen</string>
+    <string name="timelapse_export_title">Behandler tidsforløp</string>
+    <string name="timelapse_saved">Tidsforløpvideo lagret</string>
+    <string name="timelapse_process_note">Omtrent %1$s å behandle</string>
     <string name="mode_timelapse">Timelapse</string>
     <string name="setting_location">Lagre posisjon</string>
     <string name="setting_location_summary">Legger til hvor bildet eller videoen ble tatt</string>

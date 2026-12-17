@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Anulează</string>
     <string name="slow_mo_export_cancelling">Se anulează…</string>
     <string name="slow_mo_saved">Videoclipul încetinit a fost salvat</string>
+    <string name="error_encoder_lost">Înregistrare oprită: encoderul video a eșuat</string>
+    <string name="error_storage_low">Spațiu de stocare insuficient pentru înregistrare</string>
+    <string name="error_storage_stopped">Înregistrare oprită: spațiu de stocare insuficient</string>
+    <string name="error_storage_save">Spațiu insuficient pentru a salva acest videoclip. Eliberează spațiu și încearcă din nou</string>
+    <string name="timelapse_summary">Accelerare %1$s din %2$s → videoclip de %3$s (%4$dx)</string>
+    <string name="timelapse_hint">Trage de mânere pentru a alege partea accelerată</string>
+    <string name="timelapse_export_title">Se procesează time-lapse</string>
+    <string name="timelapse_saved">Videoclip time-lapse salvat</string>
+    <string name="timelapse_process_note">Aproximativ %1$s de procesare</string>
     <string name="mode_timelapse">Time-lapse</string>
     <string name="setting_location">Salvează locația</string>
     <string name="setting_location_summary">Adaugă locul unde a fost făcută fotografia sau videoclipul</string>

@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">取消</string>
     <string name="slow_mo_export_cancelling">正在取消…</string>
     <string name="slow_mo_saved">慢动作视频已保存</string>
+    <string name="error_encoder_lost">录制已停止：视频编码器出错</string>
+    <string name="error_storage_low">存储空间不足，无法录制</string>
+    <string name="error_storage_stopped">录制已停止：存储空间不足</string>
+    <string name="error_storage_save">存储空间不足，无法保存此视频。请释放空间后重试</string>
+    <string name="timelapse_summary">加速 %2$s 中的 %1$s → %3$s 视频（%4$dx）</string>
+    <string name="timelapse_hint">拖动手柄选择要加速的部分</string>
+    <string name="timelapse_export_title">正在处理延时摄影</string>
+    <string name="timelapse_saved">延时摄影视频已保存</string>
+    <string name="timelapse_process_note">处理约需 %1$s</string>
     <string name="mode_timelapse">延时摄影</string>
     <string name="setting_location">保存位置信息</string>
     <string name="setting_location_summary">添加照片或视频的拍摄地点</string>

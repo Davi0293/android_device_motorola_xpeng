@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Annuler</string>
     <string name="slow_mo_export_cancelling">Annulation…</string>
     <string name="slow_mo_saved">Vidéo au ralenti enregistrée</string>
+    <string name="error_encoder_lost">Enregistrement arrêté : l\'encodeur vidéo a échoué</string>
+    <string name="error_storage_low">Espace de stockage insuffisant pour enregistrer</string>
+    <string name="error_storage_stopped">Enregistrement arrêté : espace de stockage insuffisant</string>
+    <string name="error_storage_save">Espace insuffisant pour enregistrer cette vidéo. Libérez de l\'espace et réessayez</string>
+    <string name="timelapse_summary">Accélération de %1$s sur %2$s → vidéo de %3$s (%4$dx)</string>
+    <string name="timelapse_hint">Faites glisser les poignées pour choisir la partie accélérée</string>
+    <string name="timelapse_export_title">Traitement de l\'accéléré</string>
+    <string name="timelapse_saved">Vidéo accélérée enregistrée</string>
+    <string name="timelapse_process_note">Environ %1$s de traitement</string>
     <string name="mode_timelapse">Accéléré</string>
     <string name="setting_location">Enregistrer la position</string>
     <string name="setting_location_summary">Ajoute le lieu où la photo ou la vidéo a été prise</string>

@@ -59,6 +59,15 @@ class VideoRecorder {
      */
     @Volatile var onEncoderLost: (() -> Unit)? = null
 
+    /**
+     * The file stopped taking samples (the muxer failed: storage full, or the card went away). Called once per file,
+     * on a recorder thread; nothing more is written to it.
+     */
+    @Volatile var onWriteFailed: (() -> Unit)? = null
+
+    /** The current encoder's video bit rate plus the audio's, in bytes per second (0: none): what a recording costs. */
+    val bytesPerSecond: Long get() = encoder?.config?.let { (bitrate(it).toLong() + 256_000L) / 8 } ?: 0L
+
     /** The session's encoder input surface (created or reused for this geometry/codec; [fresh]: always a new one). */
     fun prepare(config: Config, fresh: Boolean = false): Surface {
         encoder?.let { if (!fresh && it.config.sameEncoder(config) && !it.dead) return it.surface }
@@ -113,6 +122,8 @@ class VideoRecorder {
         private var firstPtsUs = -1L
         private var waitingKeyFrame = true
         private var csdBytes: ByteArray? = null
+        /** The muxer refused a sample: the rest of this file is dropped (under [lock]). */
+        private var writeFailed = false
 
         /** The output format with its parameter sets, once the codec has produced them (under [lock]). */
         private fun trackFormat(): MediaFormat? {
@@ -176,6 +187,7 @@ class VideoRecorder {
                 muxerStarted = false
                 firstPtsUs = -1L
                 waitingKeyFrame = true
+                writeFailed = false
                 frames = 0
                 // a codec that already produced output knows its format (with csd)
                 // A codec that already produced output will not announce its format again: add the track now. Its
@@ -217,16 +229,19 @@ class VideoRecorder {
             val ok: Boolean
             synchronized(lock) {
                 recording = false
-                ok = muxerStarted && frames > 0
+                var finished = muxerStarted && frames > 0
                 try {
                     if (muxerStarted) muxer?.stop()
                 } catch (e: Exception) {
+                    // no index written (the storage filled up): the file does not play, so it is not kept
                     Log.w(TAG, "muxer stop", e)
+                    finished = false
                 }
+                ok = finished
                 muxer?.release()
                 muxer = null
                 audio = null
-                Log.i(TAG, "recording stopped: $frames video frames, ok=$ok")
+                Log.i(TAG, "recording stopped: $frames video frames, ok=$ok${if (writeFailed) ", write failed" else ""}")
                 // A/V timing, ms relative to the start/stop presses (monotonic clock)
                 Log.i(TAG, "timing: video ${(firstPtsUs * 1000 - startNs) / 1_000_000}..${(lastRawVideoUs * 1000 - stopNs) / 1_000_000} ms" +
                     if (firstAudioUs >= 0) ", audio ${(firstAudioUs * 1000 - startNs) / 1_000_000}..${(lastAudioUs * 1000 - stopNs) / 1_000_000} ms" else "")
@@ -249,9 +264,25 @@ class VideoRecorder {
             if (muxerStarted && audioTrack >= 0 && firstPtsUs >= 0 && info.presentationTimeUs >= firstPtsUs &&
                 info.presentationTimeUs <= audioEndUs
             ) {
+                if (writeFailed) return@synchronized
                 if (firstAudioUs < 0) firstAudioUs = info.presentationTimeUs
                 lastAudioUs = info.presentationTimeUs
-                m.writeSampleData(audioTrack, buf, info)
+                write(m, audioTrack, buf, info)
+            }
+        }
+
+        /** One sample into the file; a failure ends the file's writing (see [onWriteFailed]). Under [lock]. */
+        private fun write(m: MediaMuxer, track: Int, buf: java.nio.ByteBuffer, info: MediaCodec.BufferInfo): Boolean {
+            if (writeFailed) return false
+            return try {
+                m.writeSampleData(track, buf, info)
+                true
+            } catch (e: Exception) {
+                // an uncaught exception here (the encoder's or the audio thread) took the whole app down
+                Log.e(TAG, "the file stopped taking samples", e)
+                writeFailed = true
+                onWriteFailed?.let { cb -> thread(name = "xpcam-write-failed") { cb() } }
+                false
             }
         }
 
@@ -308,13 +339,14 @@ class VideoRecorder {
                         if (recording && m != null && muxerStarted) {
                             val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                             if (waitingKeyFrame && key) waitingKeyFrame = false
-                            if (!waitingKeyFrame) {
+                            if (!waitingKeyFrame && !writeFailed) {
                                 if (firstPtsUs < 0) firstPtsUs = info.presentationTimeUs
                                 lastRawVideoUs = info.presentationTimeUs
                                 info.presentationTimeUs = firstPtsUs + ((info.presentationTimeUs - firstPtsUs) * stretch).toLong()
-                                m.writeSampleData(videoTrack, buf, info)
-                                lastVideoUs = info.presentationTimeUs
-                                frames++
+                                if (write(m, videoTrack, buf, info)) {
+                                    lastVideoUs = info.presentationTimeUs
+                                    frames++
+                                }
                             }
                         }
                     }

@@ -22,6 +22,7 @@
 #include <jni.h>
 #include <media/NdkImage.h>
 #include <media/NdkImageReader.h>
+#include <dlfcn.h>
 #include <time.h>
 
 #include <algorithm>
@@ -51,6 +52,28 @@ int64_t clockNs(clockid_t id) {
     timespec t{};
     clock_gettime(id, &t);
     return int64_t(t.tv_sec) * 1000000000LL + t.tv_nsec;
+}
+
+/**
+ * The longest a draw may wait for one of the encoder's buffers. Without a limit, an encoder that died (its codec
+ * service crashed, or the system took the video hardware) never hands its buffers back: the draw waited in
+ * dequeueBuffer forever, closing the stabilizer joined this thread and the app froze (ANR, 2026-12-17). A live encoder
+ * returns a buffer within a frame or two, also at 8K.
+ */
+constexpr int64_t kDequeueTimeoutNs = 1000000000LL;
+
+/**
+ * ANativeWindow_setDequeueTimeout: a system API of libnativewindow (not in the NDK this library builds against), so
+ * looked up at run time. False when it is not there or the window refused it.
+ */
+bool setDequeueTimeout(ANativeWindow* win, int64_t ns) {
+    using Fn = int32_t (*)(ANativeWindow*, int64_t);
+    static Fn fn = [] {
+        void* lib = dlopen("libnativewindow.so", RTLD_NOW | RTLD_NOLOAD);
+        if (!lib) lib = dlopen("libnativewindow.so", RTLD_NOW);
+        return lib ? reinterpret_cast<Fn>(dlsym(lib, "ANativeWindow_setDequeueTimeout")) : nullptr;
+    }();
+    return fn && fn(win, ns) == 0;
 }
 
 /** Where the input's pixels come from on the sensor (the lens' intrinsics in active-array pixels). */
@@ -477,6 +500,8 @@ private:
             LOGW("EGL context: 0x%x", eglGetError());
             return false;
         }
+        // a dead encoder must not hold a draw forever (see kDequeueTimeoutNs)
+        if (!setDequeueTimeout(encoder_, kDequeueTimeoutNs)) LOGW("no dequeue timeout on the encoder's surface");
         const EGLint surfAttrs[] = {EGL_NONE};
         surf_ = eglCreateWindowSurface(dpy_, cfg, encoder_, surfAttrs);
         if (surf_ == EGL_NO_SURFACE) {
@@ -661,6 +686,12 @@ private:
             if (e == EGL_BAD_SURFACE || e == EGL_BAD_NATIVE_WINDOW) broken_ = true;
         }
         const int64_t ts1 = clockNs(CLOCK_MONOTONIC);
+        // A draw that waited out the dequeue timeout: the encoder no longer takes frames (the driver may report it
+        // as an EGL error or not at all). Later frames are dropped, so stopping never waits on the encoder again.
+        if (!broken_ && ts1 - t0 >= kDequeueTimeoutNs * 9 / 10) {
+            LOGW("the encoder stopped taking frames (draw took %lld ms): dropping frames", (long long)((ts1 - t0) / 1000000));
+            broken_ = true;
+        }
         int fd = -1;
         if (sync != EGL_NO_SYNC_KHR) {
             fd = ext_.dupFence ? ext_.dupFence(dpy_, sync) : -1;

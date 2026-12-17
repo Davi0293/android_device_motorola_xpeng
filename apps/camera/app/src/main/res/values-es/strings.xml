@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Cancelar</string>
     <string name="slow_mo_export_cancelling">Cancelando…</string>
     <string name="slow_mo_saved">Vídeo a cámara lenta guardado</string>
+    <string name="error_encoder_lost">Grabación detenida: falló el codificador de vídeo</string>
+    <string name="error_storage_low">No hay suficiente espacio de almacenamiento para grabar</string>
+    <string name="error_storage_stopped">Grabación detenida: no hay suficiente espacio de almacenamiento</string>
+    <string name="error_storage_save">No hay espacio suficiente para guardar este vídeo. Libera espacio e inténtalo de nuevo</string>
+    <string name="timelapse_summary">Acelerando %1$s de %2$s → vídeo de %3$s (%4$dx)</string>
+    <string name="timelapse_hint">Arrastra los controles para elegir la parte acelerada</string>
+    <string name="timelapse_export_title">Procesando cámara rápida</string>
+    <string name="timelapse_saved">Vídeo en cámara rápida guardado</string>
+    <string name="timelapse_process_note">Unos %1$s de procesamiento</string>
     <string name="mode_timelapse">Timelapse</string>
     <string name="setting_location">Guardar ubicación</string>
     <string name="setting_location_summary">Añade dónde se tomó la foto o el vídeo</string>

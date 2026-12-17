@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">إلغاء</string>
     <string name="slow_mo_export_cancelling">جارٍ الإلغاء…</string>
     <string name="slow_mo_saved">تم حفظ فيديو الحركة البطيئة</string>
+    <string name="error_encoder_lost">توقف التسجيل: فشل مشفّر الفيديو</string>
+    <string name="error_storage_low">لا توجد مساحة تخزين كافية للتسجيل</string>
+    <string name="error_storage_stopped">توقف التسجيل: لا توجد مساحة تخزين كافية</string>
+    <string name="error_storage_save">لا توجد مساحة كافية لحفظ هذا الفيديو. أفرغ بعض المساحة وحاول مجددًا</string>
+    <string name="timelapse_summary">تسريع %1$s من %2$s ← فيديو بطول %3$s (%4$dx)</string>
+    <string name="timelapse_hint">اسحب المقابض لاختيار الجزء المسرَّع</string>
+    <string name="timelapse_export_title">جارٍ معالجة الفاصل الزمني</string>
+    <string name="timelapse_saved">تم حفظ فيديو الفاصل الزمني</string>
+    <string name="timelapse_process_note">حوالي %1$s للمعالجة</string>
     <string name="mode_timelapse">فاصل زمني</string>
     <string name="setting_location">حفظ الموقع</string>
     <string name="setting_location_summary">يضيف مكان التقاط الصورة أو الفيديو</string>

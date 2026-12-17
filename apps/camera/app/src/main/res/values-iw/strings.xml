@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">ביטול</string>
     <string name="slow_mo_export_cancelling">מבטל…</string>
     <string name="slow_mo_saved">סרטון ההילוך האיטי נשמר</string>
+    <string name="error_encoder_lost">ההקלטה נעצרה: מקודד הווידאו נכשל</string>
+    <string name="error_storage_low">אין מספיק שטח אחסון להקלטה</string>
+    <string name="error_storage_stopped">ההקלטה נעצרה: אין מספיק שטח אחסון</string>
+    <string name="error_storage_save">אין מספיק שטח אחסון לשמירת הסרטון. יש לפנות מקום ולנסות שוב</string>
+    <string name="timelapse_summary">האצה של %1$s מתוך %2$s ← סרטון באורך %3$s (%4$dx)</string>
+    <string name="timelapse_hint">גרור את הידיות כדי לבחור את החלק המואץ</string>
+    <string name="timelapse_export_title">מעבד הילוך מהיר</string>
+    <string name="timelapse_saved">סרטון הילוך מהיר נשמר</string>
+    <string name="timelapse_process_note">כ-%1$s לעיבוד</string>
     <string name="mode_timelapse">טיימלאפס</string>
     <string name="setting_location">שמירת מיקום</string>
     <string name="setting_location_summary">מוסיף היכן צולמו התמונה או הסרטון</string>

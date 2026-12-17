@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">Annuller</string>
     <string name="slow_mo_export_cancelling">Annullerer…</string>
     <string name="slow_mo_saved">Slowmotion-video gemt</string>
+    <string name="error_encoder_lost">Optagelsen stoppede: videokoderen fejlede</string>
+    <string name="error_storage_low">Der er ikke nok lagerplads til at optage</string>
+    <string name="error_storage_stopped">Optagelsen stoppede: ikke nok lagerplads</string>
+    <string name="error_storage_save">Ikke nok lagerplads til at gemme videoen. Frigør plads, og prøv igen</string>
+    <string name="timelapse_summary">Fremskynder %1$s af %2$s → %3$s video (%4$dx)</string>
+    <string name="timelapse_hint">Træk i håndtagene for at vælge den fremskyndede del</string>
+    <string name="timelapse_export_title">Behandler time-lapse</string>
+    <string name="timelapse_saved">Time-lapse-video gemt</string>
+    <string name="timelapse_process_note">Cirka %1$s at behandle</string>
     <string name="mode_timelapse">Timelapse</string>
     <string name="setting_location">Gem placering</string>
     <string name="setting_location_summary">Tilføjer, hvor billedet eller videoen blev taget</string>

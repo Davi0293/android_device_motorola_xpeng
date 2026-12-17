@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">रद्द करें</string>
     <string name="slow_mo_export_cancelling">रद्द किया जा रहा है…</string>
     <string name="slow_mo_saved">स्लो-मोशन वीडियो सेव हो गया</string>
+    <string name="error_encoder_lost">रिकॉर्डिंग रुकी: वीडियो एन्कोडर विफल रहा</string>
+    <string name="error_storage_low">रिकॉर्ड करने के लिए पर्याप्त स्टोरेज नहीं है</string>
+    <string name="error_storage_stopped">रिकॉर्डिंग रुकी: पर्याप्त स्टोरेज नहीं है</string>
+    <string name="error_storage_save">यह वीडियो सहेजने के लिए पर्याप्त स्टोरेज नहीं है। जगह खाली करके फिर से कोशिश करें</string>
+    <string name="timelapse_summary">%2$s में से %1$s तेज़ → %3$s का वीडियो (%4$dx)</string>
+    <string name="timelapse_hint">तेज़ किया जाने वाला हिस्सा चुनने के लिए हैंडल खींचें</string>
+    <string name="timelapse_export_title">टाइम-लैप्स प्रोसेस हो रहा है</string>
+    <string name="timelapse_saved">टाइम-लैप्स वीडियो सहेजा गया</string>
+    <string name="timelapse_process_note">प्रोसेस होने में लगभग %1$s</string>
     <string name="mode_timelapse">टाइम-लैप्स</string>
     <string name="setting_location">जगह सेव करें</string>
     <string name="setting_location_summary">फ़ोटो या वीडियो कहां लिया गया, यह जोड़ता है</string>

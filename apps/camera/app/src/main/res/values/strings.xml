@@ -53,6 +53,15 @@
     <string name="slow_mo_export_cancel">Cancel</string>
     <string name="slow_mo_export_cancelling">Cancelling…</string>
     <string name="slow_mo_saved">Slow-motion video saved</string>
+    <string name="error_encoder_lost">Recording stopped: the video encoder failed</string>
+    <string name="error_storage_low">Not enough storage space to record</string>
+    <string name="error_storage_stopped">Recording stopped: not enough storage space</string>
+    <string name="error_storage_save">Not enough storage to save this video. Free up space and try again</string>
+    <string name="timelapse_summary">Speeding up %1$s of %2$s → %3$s video (%4$dx)</string>
+    <string name="timelapse_hint">Drag handles to choose which part is sped up</string>
+    <string name="timelapse_export_title">Processing time-lapse</string>
+    <string name="timelapse_saved">Time-lapse video saved</string>
+    <string name="timelapse_process_note">About %1$s to process</string>
     <string name="mode_timelapse">Time-lapse</string>
     <string name="setting_location">Save location</string>
     <string name="setting_location_summary">Adds where the picture or video was taken</string>

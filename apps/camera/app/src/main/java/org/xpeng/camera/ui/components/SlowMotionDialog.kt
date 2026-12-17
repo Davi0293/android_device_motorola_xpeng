@@ -85,7 +85,7 @@ import org.xpeng.camera.ui.SlowMoExportState
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class DragTarget { NONE, START, END, WINDOW }
+internal enum class DragTarget { NONE, START, END, WINDOW }
 
 /**
  * Post-recording popup shown right after stopping a slow-motion recording. Lets the user preview the recorded clip,
@@ -487,7 +487,7 @@ fun SlowMotionDialog(
 }
 
 @Composable
-private fun FilmstripRangeSelector(
+internal fun FilmstripRangeSelector(
     thumbs: List<Bitmap>,
     startFrac: Float,
     endFrac: Float,
@@ -622,7 +622,7 @@ private fun FilmstripRangeSelector(
     }
 }
 
-private fun extractFilmstrip(path: String, durationMs: Long, count: Int): List<Bitmap> {
+internal fun extractFilmstrip(path: String, durationMs: Long, count: Int): List<Bitmap> {
     val mmr = MediaMetadataRetriever()
     val out = ArrayList<Bitmap>(count)
     try {
@@ -649,18 +649,54 @@ fun SlowMotionProcessingDialog(
     state: SlowMoExportState,
     onCancel: () -> Unit,
 ) {
+    val badge = buildString {
+        append("${state.profile.fps} fps")
+        if (state.npuAvailable) {
+            append(" · ")
+            append(stringResource(R.string.slow_mo_npu_badge))
+        }
+    }
+    ExportProgressDialog(
+        title = stringResource(R.string.slow_mo_export_title),
+        badge = badge,
+        progress = state.progress,
+        framesDone = state.framesDone,
+        totalFrames = state.totalFrames,
+        stage = state.stage,
+        cancelling = state.cancelling,
+        startedAtMs = state.startedAtMs,
+        onCancel = onCancel,
+    )
+}
+
+/**
+ * The blocking progress modal of a post-recording export (slow motion, time-lapse): percentage, frame count, stage,
+ * ETA and Cancel.
+ */
+@Composable
+internal fun ExportProgressDialog(
+    title: String,
+    badge: String,
+    progress: Float,
+    framesDone: Int,
+    totalFrames: Int,
+    stage: SuperSlowMotion.ExportStage,
+    cancelling: Boolean,
+    startedAtMs: Long,
+    onCancel: () -> Unit,
+) {
     // Strictly block back navigation while processing
     BackHandler(enabled = true) {}
 
     val animatedProgress by animateFloatAsState(
-        targetValue = state.progress.coerceIn(0f, 1f),
+        targetValue = progress.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 120),
-        label = "slowMoProgress",
+        label = "exportProgress",
     )
-    val pct = (state.progress * 100f).roundToInt().coerceIn(0, 100)
-    val elapsedSec = ((SystemClock.elapsedRealtime() - state.startedAtMs) / 1000f).coerceAtLeast(0f)
-    val etaSec = if (state.progress in 0.04f..0.97f && elapsedSec >= 0.4f) {
-        (elapsedSec * (1f - state.progress) / state.progress).coerceAtLeast(1f)
+    val pct = (progress * 100f).roundToInt().coerceIn(0, 100)
+    val elapsedSec = ((SystemClock.elapsedRealtime() - startedAtMs) / 1000f).coerceAtLeast(0f)
+    val etaSec = if (progress in 0.04f..0.97f && elapsedSec >= 0.4f) {
+        (elapsedSec * (1f - progress) / progress).coerceAtLeast(1f)
     } else {
         null
     }
@@ -691,18 +727,11 @@ fun SlowMotionProcessingDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        stringResource(R.string.slow_mo_export_title),
+                        title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    val badge = buildString {
-                        append("${state.profile.fps} fps")
-                        if (state.npuAvailable) {
-                            append(" · ")
-                            append(stringResource(R.string.slow_mo_npu_badge))
-                        }
-                    }
                     Text(
                         badge,
                         style = MaterialTheme.typography.labelSmall,
@@ -732,10 +761,10 @@ fun SlowMotionProcessingDialog(
                         color = MaterialTheme.colorScheme.primary,
                     )
                     val statusText = when {
-                        state.cancelling -> stringResource(R.string.slow_mo_export_cancelling)
-                        state.stage == SuperSlowMotion.ExportStage.AUDIO -> stringResource(R.string.slow_mo_export_audio)
-                        state.stage == SuperSlowMotion.ExportStage.FINALIZING -> stringResource(R.string.slow_mo_export_finalizing)
-                        state.totalFrames > 0 -> stringResource(R.string.slow_mo_export_frames, state.framesDone, state.totalFrames)
+                        cancelling -> stringResource(R.string.slow_mo_export_cancelling)
+                        stage == SuperSlowMotion.ExportStage.AUDIO -> stringResource(R.string.slow_mo_export_audio)
+                        stage == SuperSlowMotion.ExportStage.FINALIZING -> stringResource(R.string.slow_mo_export_finalizing)
+                        totalFrames > 0 -> stringResource(R.string.slow_mo_export_frames, framesDone, totalFrames)
                         else -> ""
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -746,7 +775,7 @@ fun SlowMotionProcessingDialog(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
-                        if (etaSec != null && !state.cancelling) {
+                        if (etaSec != null && !cancelling) {
                             Text(
                                 stringResource(R.string.slow_mo_export_eta, formatEta(etaSec)),
                                 style = MaterialTheme.typography.labelSmall,
@@ -770,11 +799,11 @@ fun SlowMotionProcessingDialog(
                 ) {
                     TextButton(
                         onClick = onCancel,
-                        enabled = !state.cancelling,
+                        enabled = !cancelling,
                     ) {
                         Text(
                             stringResource(
-                                if (state.cancelling) R.string.slow_mo_export_cancelling else R.string.slow_mo_export_cancel,
+                                if (cancelling) R.string.slow_mo_export_cancelling else R.string.slow_mo_export_cancel,
                             ),
                         )
                     }
@@ -784,7 +813,7 @@ fun SlowMotionProcessingDialog(
     }
 }
 
-private fun formatDuration(sec: Float): String {
+internal fun formatDuration(sec: Float): String {
     val s = sec.coerceAtLeast(0f)
     return if (s >= 60f) {
         val m = (s / 60f).toInt()
@@ -795,7 +824,7 @@ private fun formatDuration(sec: Float): String {
     }
 }
 
-private fun formatEta(sec: Float): String {
+internal fun formatEta(sec: Float): String {
     val s = sec.roundToInt().coerceAtLeast(1)
     return if (s >= 60) "${s / 60}m ${s % 60}s" else "${s}s"
 }

@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">İptal</string>
     <string name="slow_mo_export_cancelling">İptal ediliyor…</string>
     <string name="slow_mo_saved">Ağır çekim video kaydedildi</string>
+    <string name="error_encoder_lost">Kayıt durdu: video kodlayıcı başarısız oldu</string>
+    <string name="error_storage_low">Kayıt için yeterli depolama alanı yok</string>
+    <string name="error_storage_stopped">Kayıt durdu: yeterli depolama alanı yok</string>
+    <string name="error_storage_save">Bu videoyu kaydetmek için yeterli alan yok. Yer açıp tekrar deneyin</string>
+    <string name="timelapse_summary">%2$s içinden %1$s hızlandırılıyor → %3$s video (%4$dx)</string>
+    <string name="timelapse_hint">Hızlandırılacak bölümü seçmek için tutamaçları sürükleyin</string>
+    <string name="timelapse_export_title">Hızlandırılmış çekim işleniyor</string>
+    <string name="timelapse_saved">Hızlandırılmış video kaydedildi</string>
+    <string name="timelapse_process_note">İşlenmesi yaklaşık %1$s</string>
     <string name="mode_timelapse">Hızlandırılmış</string>
     <string name="setting_location">Konumu kaydet</string>
     <string name="setting_location_summary">Fotoğrafın veya videonun çekildiği yeri ekler</string>

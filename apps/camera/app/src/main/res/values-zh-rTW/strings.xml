@@ -47,6 +47,15 @@
     <string name="slow_mo_export_cancel">取消</string>
     <string name="slow_mo_export_cancelling">正在取消…</string>
     <string name="slow_mo_saved">已儲存慢動作影片</string>
+    <string name="error_encoder_lost">錄影已停止：影片編碼器發生錯誤</string>
+    <string name="error_storage_low">儲存空間不足，無法錄影</string>
+    <string name="error_storage_stopped">錄影已停止：儲存空間不足</string>
+    <string name="error_storage_save">儲存空間不足，無法儲存此影片。請釋出空間後再試一次</string>
+    <string name="timelapse_summary">加速 %2$s 中的 %1$s → %3$s 影片（%4$dx）</string>
+    <string name="timelapse_hint">拖曳控點選擇要加速的部分</string>
+    <string name="timelapse_export_title">正在處理縮時攝影</string>
+    <string name="timelapse_saved">縮時攝影影片已儲存</string>
+    <string name="timelapse_process_note">處理約需 %1$s</string>
     <string name="mode_timelapse">縮時攝影</string>
     <string name="setting_location">儲存位置資訊</string>
     <string name="setting_location_summary">加入相片或影片的拍攝地點</string>
