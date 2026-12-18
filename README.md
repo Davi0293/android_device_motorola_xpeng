@@ -61,6 +61,10 @@ the rest into `vendor_dlkm/`) and the uapi headers (kernel + techpacks) with the
 libraries the source-built HALs use (`qti_kernel_headers`, `audio_kernel_headers`, ...).
 `CLEAN=1` rebuilds from scratch.
 
+`rom-patches/motorola-sensors-touchscreen-class-path.patch` points AOSPA's Motorola sensors
+sub-HAL (double tap to wake) at `/sys/class/touchscreen/primary`, since xpeng's touchscreen
+sits under the QUP wrapper on 6.6.
+
 `vendorsetup.sh` applies the source patches in `rom-patches/` on
 `source build/envsetup.sh`, skipping any that are already present. Set
 `XPENG_SKIP_PATCHES=1` to opt out.

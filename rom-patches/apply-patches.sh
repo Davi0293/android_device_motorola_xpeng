@@ -158,6 +158,7 @@ apply_one "vendor/qcom/opensource/data-ipa-cfg-mgr-legacy" "qcom-ipacm-vector-he
 apply_one "hardware/qcom/wlan"                         "qcom-wlan-qcwcn-forward-decls.patch"
 apply_one "build/soong"                                "soong-build-gogc.patch"
 apply_one "system/memory/libion"                       "libion-dmabufheap-fallback.patch"
+apply_one "hardware/motorola"                          "motorola-sensors-touchscreen-class-path.patch"
 apply_one "frameworks/av"                              "codec2-dmabuf-usage-fallback.patch"
 
 if [ "$applied" -gt 0 ] || [ "$warned" -gt 0 ]; then

@@ -217,7 +217,7 @@ PRODUCT_PACKAGES += \
     ipacm \
     IPACM_cfg.xml
 
-# Lineage Health
+# Health with charging control (AOSPA vendor/aospa/interfaces/health keeps the vendor.lineage.health name)
 PRODUCT_PACKAGES += \
     vendor.lineage.health-service.default
 

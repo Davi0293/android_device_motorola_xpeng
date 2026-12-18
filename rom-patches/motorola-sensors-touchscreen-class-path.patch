@@ -1,0 +1,32 @@
+diff --git a/sensors/Sensor.h b/sensors/Sensor.h
+index ddde61e..bf567d7 100644
+--- a/sensors/Sensor.h
++++ b/sensors/Sensor.h
+@@ -120,8 +120,9 @@ class SysfsPollingOneShotSensor : public OneShotSensor {
+     int mPollFd;
+ };
+ 
+-const std::string kTsPath =
+-    "/sys/devices/platform/soc/a94000.spi/spi_master/spi0/spi0.0/touchscreen/primary/";
++// The touchscreen class link resolves on every SoC/bus layout (e.g. lahaina on 6.6:
++// soc/9c0000.qcom,qupv3_0_geni_se/998000.spi/...), unlike a hardcoded device path.
++const std::string kTsPath = "/sys/class/touchscreen/primary/";
+ 
+ const std::string kTsDoubleTapPressedPath = kTsPath + "double_tap_pressed";
+ const std::string kTsDoubleTapEnabledPath = kTsPath + "double_tap_enabled";
+diff --git a/sensors/SensorsSubHal.cpp b/sensors/SensorsSubHal.cpp
+index 3c80bb7..6c4ee58 100644
+--- a/sensors/SensorsSubHal.cpp
++++ b/sensors/SensorsSubHal.cpp
+@@ -33,8 +33,9 @@ using ::android::hardware::Void;
+ using ::android::hardware::sensors::V2_0::implementation::ScopedWakelock;
+ 
+ SensorsSubHal::SensorsSubHal() : mCallback(nullptr), mNextHandle(1) {
+-    AddSensor<DoubleTapSensor>();
+-    AddSensor<UdfpsSensor>();
++    // Only advertise gestures the touch driver exposes (no UDFPS on side-fingerprint devices).
++    if (access(kTsDoubleTapPressedPath.c_str(), F_OK) == 0) AddSensor<DoubleTapSensor>();
++    if (access(kTsUdfpsPressedPath.c_str(), F_OK) == 0) AddSensor<UdfpsSensor>();
+ }
+ 
+ Return<void> SensorsSubHal::getSensorsList_2_1(ISensors::getSensorsList_2_1_cb _hidl_cb) {
