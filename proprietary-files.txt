@@ -139,6 +139,23 @@ vendor/lib64/libcneoplookup.so
 vendor/lib64/libwms.so
 vendor/lib64/libwqe.so
 vendor/lib64/libxml.so
+vendor/lib64/vendor.qti.data.factory@2.0.so
+vendor/lib64/vendor.qti.data.factory@2.1.so
+vendor/lib64/vendor.qti.data.factory@2.2.so
+vendor/lib64/vendor.qti.data.factory@2.3.so
+vendor/lib64/vendor.qti.data.mwqem@1.0.so
+vendor/lib64/vendor.qti.data.slm@1.0.so
+vendor/lib64/vendor.qti.hardware.data.cne.internal.api@1.0.so
+vendor/lib64/vendor.qti.hardware.data.cne.internal.constants@1.0.so
+vendor/lib64/vendor.qti.hardware.data.cne.internal.server@1.0.so
+vendor/lib64/vendor.qti.hardware.data.dynamicdds@1.0.so
+vendor/lib64/vendor.qti.hardware.data.latency@1.0.so
+vendor/lib64/vendor.qti.hardware.data.lce@1.0.so
+vendor/lib64/vendor.qti.hardware.data.qmi@1.0.so
+vendor/lib64/vendor.qti.hardware.mwqemadapter@1.0.so
+vendor/lib64/vendor.qti.hardware.slmadapter@1.0.so
+vendor/lib64/vendor.qti.latency@2.0.so
+vendor/lib64/vendor.qti.latency@2.1.so
 
 # Configstore
 vendor/bin/hw/vendor.qti.hardware.capabilityconfigstore@1.0-service
@@ -218,8 +235,6 @@ vendor/lib64/libhdrdynamicootf.so
 vendor/etc/display/advanced_sf_offsets.xml
 
 # Display postprocessing
-vendor/lib64/vendor.display.color@1.4.so
-vendor/lib64/vendor.display.color@1.5.so
 
 # DPM
 vendor/bin/dpmQmiMgr
@@ -304,6 +319,7 @@ vendor/lib64/libllvm-qcom.so|c5b21de4faa050f27d0bb2d77a575144763d8fa8
 vendor/lib64/egl/libVkLayer_ADRENO_qprofiler.so|0bd7849775ea253b0bba70a978fb1f7cf4798495
 vendor/lib64/libOpenCL_adreno.so|b490b02d75bdcb57165a3c0b6ec63554e71f84b2
 vendor/lib64/libllvm-qgl.so|f193da53721e76dee87de828870cce4342f47b61
+vendor/lib64/vendor.qti.qspmhal@1.0.so
 
 # Graphics - Adreno firmware
 vendor/firmware/a615_zap.b00
@@ -542,6 +558,31 @@ vendor/lib64/qcrilMarshal.so
 vendor/lib64/qcrild_libqcrilnrutils.so
 vendor/lib64/qtiril-utils.so
 vendor/lib64/qtiwakelock.so
+vendor/lib64/vendor.qti.hardware.data.connection@1.0.so
+vendor/lib64/vendor.qti.hardware.data.connection@1.1.so
+vendor/lib64/vendor.qti.hardware.data.iwlan@1.0.so
+vendor/lib64/vendor.qti.hardware.radio.am@1.0.so
+vendor/lib64/vendor.qti.hardware.radio.internal.deviceinfo@1.0.so
+vendor/lib64/vendor.qti.hardware.radio.lpa@1.0.so
+vendor/lib64/vendor.qti.hardware.radio.lpa@1.1.so
+vendor/lib64/vendor.qti.hardware.radio.lpa@1.2.so
+vendor/lib64/vendor.qti.hardware.radio.qcrilhook@1.0.so
+vendor/lib64/vendor.qti.hardware.radio.qtiradio@1.0.so
+vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.0.so
+vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.1.so
+vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.2.so
+vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.3.so
+vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.4.so
+vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.5.so
+vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.6.so
+vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.7.so
+vendor/lib64/vendor.qti.hardware.radio.uim@1.0.so
+vendor/lib64/vendor.qti.hardware.radio.uim@1.1.so
+vendor/lib64/vendor.qti.hardware.radio.uim@1.2.so
+vendor/lib64/vendor.qti.hardware.radio.uim_remote_client@1.0.so
+vendor/lib64/vendor.qti.hardware.radio.uim_remote_client@1.1.so
+vendor/lib64/vendor.qti.hardware.radio.uim_remote_client@1.2.so
+vendor/lib64/vendor.qti.hardware.radio.uim_remote_server@1.0.so
 
 # Ril - IMS (moto APK)
 system/etc/permissions/moto-telephony.xml:system_ext/etc/permissions/moto-telephony.xml
@@ -555,6 +596,13 @@ vendor/etc/init/ims_rtp_daemon.rc
 vendor/etc/init/imsdaemon.rc
 vendor/etc/seccomp_policy/imsrtp.policy
 vendor/lib64/com.qualcomm.qti.imscmservice@1.0.so
+vendor/lib64/com.qualcomm.qti.imscmservice@2.0.so
+vendor/lib64/com.qualcomm.qti.imscmservice@2.1.so
+vendor/lib64/com.qualcomm.qti.imscmservice@2.2.so
+vendor/lib64/com.qualcomm.qti.uceservice@2.0.so
+vendor/lib64/com.qualcomm.qti.uceservice@2.1.so
+vendor/lib64/com.qualcomm.qti.uceservice@2.2.so
+vendor/lib64/com.qualcomm.qti.uceservice@2.3.so
 vendor/lib64/lib-imscommon.so
 vendor/lib64/lib-imsdpl.so
 vendor/lib64/lib-imsqimf.so
@@ -566,6 +614,36 @@ vendor/lib64/lib-rtpcommon.so
 vendor/lib64/lib-rtpcore.so
 vendor/lib64/lib-rtpsl.so
 vendor/lib64/librcc.so
+vendor/lib64/vendor.qti.hardware.radio.ims@1.0.so
+vendor/lib64/vendor.qti.hardware.radio.ims@1.1.so
+vendor/lib64/vendor.qti.hardware.radio.ims@1.2.so
+vendor/lib64/vendor.qti.hardware.radio.ims@1.3.so
+vendor/lib64/vendor.qti.hardware.radio.ims@1.4.so
+vendor/lib64/vendor.qti.hardware.radio.ims@1.5.so
+vendor/lib64/vendor.qti.hardware.radio.ims@1.6.so
+vendor/lib64/vendor.qti.hardware.radio.ims@1.7.so
+vendor/lib64/vendor.qti.hardware.radio.ims@1.8.so
+vendor/lib64/vendor.qti.hardware.radio.ims@1.9.so
+vendor/lib64/vendor.qti.ims.callcapability@1.0.so
+vendor/lib64/vendor.qti.ims.callinfo@1.0.so
+vendor/lib64/vendor.qti.ims.configservice@1.0.so
+vendor/lib64/vendor.qti.ims.configservice@1.1.so
+vendor/lib64/vendor.qti.ims.connection@1.0.so
+vendor/lib64/vendor.qti.ims.factory@1.0.so
+vendor/lib64/vendor.qti.ims.factory@1.1.so
+vendor/lib64/vendor.qti.ims.factory@2.0.so
+vendor/lib64/vendor.qti.ims.factory@2.1.so
+vendor/lib64/vendor.qti.ims.factory@2.2.so
+vendor/lib64/vendor.qti.ims.rcsconfig@1.0.so
+vendor/lib64/vendor.qti.ims.rcsconfig@1.1.so
+vendor/lib64/vendor.qti.ims.rcsconfig@2.0.so
+vendor/lib64/vendor.qti.ims.rcsconfig@2.1.so
+vendor/lib64/vendor.qti.ims.rcssip@1.0.so
+vendor/lib64/vendor.qti.ims.rcssip@1.1.so
+vendor/lib64/vendor.qti.ims.rcssip@1.2.so
+vendor/lib64/vendor.qti.ims.rcsuce@1.0.so
+vendor/lib64/vendor.qti.ims.rcsuce@1.1.so
+vendor/lib64/vendor.qti.ims.rcsuce@1.2.so
 vendor/lib64/vendor.qti.imsrtpservice@3.0-service-Impl.so
 vendor/lib64/vendor.qti.imsrtpservice@3.0.so;MODULE_SUFFIX=_vendor
 
@@ -1201,13 +1279,6 @@ vendor/lib64/libqcodec2_v4l2codec.so
 # vendor/etc/seccomp_policy/vendor.qti.hardware.dsp.policy
 # vendor/etc/snapdragon_color_libs_config.xml
 # vendor/etc/xtwifi.conf
-# vendor/lib64/com.qualcomm.qti.imscmservice@2.0.so
-# vendor/lib64/com.qualcomm.qti.imscmservice@2.1.so
-# vendor/lib64/com.qualcomm.qti.imscmservice@2.2.so
-# vendor/lib64/com.qualcomm.qti.uceservice@2.0.so
-# vendor/lib64/com.qualcomm.qti.uceservice@2.1.so
-# vendor/lib64/com.qualcomm.qti.uceservice@2.2.so
-# vendor/lib64/com.qualcomm.qti.uceservice@2.3.so
 # vendor/lib64/libadsp_default_listener.so|54ac66318e62684b9f61f849f6a50f195a0e7617
 # vendor/lib64/libadsprpc.so|61ff3472967e830d1235f570ab8bc55cfaeb998f
 # vendor/lib64/libaoa.so
@@ -1262,13 +1333,9 @@ vendor/lib64/libqcodec2_v4l2codec.so
 # vendor/lib64/vendor.display.color@1.1.so
 # vendor/lib64/vendor.display.color@1.2.so
 # vendor/lib64/vendor.display.color@1.3.so
+# vendor/lib64/vendor.display.color@1.4.so
+# vendor/lib64/vendor.display.color@1.5.so
 # vendor/lib64/vendor.display.postproc@1.0.so
-# vendor/lib64/vendor.qti.data.factory@2.0.so
-# vendor/lib64/vendor.qti.data.factory@2.1.so
-# vendor/lib64/vendor.qti.data.factory@2.2.so
-# vendor/lib64/vendor.qti.data.factory@2.3.so
-# vendor/lib64/vendor.qti.data.mwqem@1.0.so
-# vendor/lib64/vendor.qti.data.slm@1.0.so
 # vendor/lib64/vendor.qti.gnss@1.0.so
 # vendor/lib64/vendor.qti.gnss@1.1.so
 # vendor/lib64/vendor.qti.gnss@1.2.so
@@ -1278,72 +1345,5 @@ vendor/lib64/libqcodec2_v4l2codec.so
 # vendor/lib64/vendor.qti.gnss@4.0.so
 # vendor/lib64/vendor.qti.gnss@4.1.so
 # vendor/lib64/vendor.qti.gnss@4.2.so
-# vendor/lib64/vendor.qti.hardware.data.cne.internal.api@1.0.so
-# vendor/lib64/vendor.qti.hardware.data.cne.internal.constants@1.0.so
-# vendor/lib64/vendor.qti.hardware.data.cne.internal.server@1.0.so
-# vendor/lib64/vendor.qti.hardware.data.connection@1.0.so
-# vendor/lib64/vendor.qti.hardware.data.connection@1.1.so
-# vendor/lib64/vendor.qti.hardware.data.dynamicdds@1.0.so
-# vendor/lib64/vendor.qti.hardware.data.iwlan@1.0.so
-# vendor/lib64/vendor.qti.hardware.data.latency@1.0.so
-# vendor/lib64/vendor.qti.hardware.data.lce@1.0.so
-# vendor/lib64/vendor.qti.hardware.data.qmi@1.0.so
 # vendor/lib64/vendor.qti.hardware.dsp@1.0.so
-# vendor/lib64/vendor.qti.hardware.mwqemadapter@1.0.so
 # vendor/lib64/vendor.qti.hardware.qccsyshal@1.0.so
-# vendor/lib64/vendor.qti.hardware.radio.am@1.0.so
-# vendor/lib64/vendor.qti.hardware.radio.ims@1.0.so
-# vendor/lib64/vendor.qti.hardware.radio.ims@1.1.so
-# vendor/lib64/vendor.qti.hardware.radio.ims@1.2.so
-# vendor/lib64/vendor.qti.hardware.radio.ims@1.3.so
-# vendor/lib64/vendor.qti.hardware.radio.ims@1.4.so
-# vendor/lib64/vendor.qti.hardware.radio.ims@1.5.so
-# vendor/lib64/vendor.qti.hardware.radio.ims@1.6.so
-# vendor/lib64/vendor.qti.hardware.radio.ims@1.7.so
-# vendor/lib64/vendor.qti.hardware.radio.ims@1.8.so
-# vendor/lib64/vendor.qti.hardware.radio.ims@1.9.so
-# vendor/lib64/vendor.qti.hardware.radio.internal.deviceinfo@1.0.so
-# vendor/lib64/vendor.qti.hardware.radio.lpa@1.0.so
-# vendor/lib64/vendor.qti.hardware.radio.lpa@1.1.so
-# vendor/lib64/vendor.qti.hardware.radio.lpa@1.2.so
-# vendor/lib64/vendor.qti.hardware.radio.qcrilhook@1.0.so
-# vendor/lib64/vendor.qti.hardware.radio.qtiradio@1.0.so
-# vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.0.so
-# vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.1.so
-# vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.2.so
-# vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.3.so
-# vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.4.so
-# vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.5.so
-# vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.6.so
-# vendor/lib64/vendor.qti.hardware.radio.qtiradio@2.7.so
-# vendor/lib64/vendor.qti.hardware.radio.uim@1.0.so
-# vendor/lib64/vendor.qti.hardware.radio.uim@1.1.so
-# vendor/lib64/vendor.qti.hardware.radio.uim@1.2.so
-# vendor/lib64/vendor.qti.hardware.radio.uim_remote_client@1.0.so
-# vendor/lib64/vendor.qti.hardware.radio.uim_remote_client@1.1.so
-# vendor/lib64/vendor.qti.hardware.radio.uim_remote_client@1.2.so
-# vendor/lib64/vendor.qti.hardware.radio.uim_remote_server@1.0.so
-# vendor/lib64/vendor.qti.hardware.slmadapter@1.0.so
-# vendor/lib64/vendor.qti.ims.callcapability@1.0.so
-# vendor/lib64/vendor.qti.ims.callinfo@1.0.so
-# vendor/lib64/vendor.qti.ims.configservice@1.0.so
-# vendor/lib64/vendor.qti.ims.configservice@1.1.so
-# vendor/lib64/vendor.qti.ims.connection@1.0.so
-# vendor/lib64/vendor.qti.ims.factory@1.0.so
-# vendor/lib64/vendor.qti.ims.factory@1.1.so
-# vendor/lib64/vendor.qti.ims.factory@2.0.so
-# vendor/lib64/vendor.qti.ims.factory@2.1.so
-# vendor/lib64/vendor.qti.ims.factory@2.2.so
-# vendor/lib64/vendor.qti.ims.rcsconfig@1.0.so
-# vendor/lib64/vendor.qti.ims.rcsconfig@1.1.so
-# vendor/lib64/vendor.qti.ims.rcsconfig@2.0.so
-# vendor/lib64/vendor.qti.ims.rcsconfig@2.1.so
-# vendor/lib64/vendor.qti.ims.rcssip@1.0.so
-# vendor/lib64/vendor.qti.ims.rcssip@1.1.so
-# vendor/lib64/vendor.qti.ims.rcssip@1.2.so
-# vendor/lib64/vendor.qti.ims.rcsuce@1.0.so
-# vendor/lib64/vendor.qti.ims.rcsuce@1.1.so
-# vendor/lib64/vendor.qti.ims.rcsuce@1.2.so
-# vendor/lib64/vendor.qti.latency@2.0.so
-# vendor/lib64/vendor.qti.latency@2.1.so
-# vendor/lib64/vendor.qti.qspmhal@1.0.so
