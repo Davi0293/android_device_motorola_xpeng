@@ -6,6 +6,21 @@
 soong_namespace {
 }
 
+// /vendor/fsg (modem fsg partition, BOARD_ROOT_EXTRA_SYMLINKS /vendor/fsg:/fsg) and its rfs link:
+// LineageOS' hardware/qcom-caf/common defined these; AOSPA's device/qcom/common does not.
+mkdir {
+    name: "vendor_fsg_mountpoint",
+    dir: "fsg",
+    vendor: true,
+}
+
+install_symlink {
+    name: "rfs_msm_mpss_readonly_vendor_fsg_symlink",
+    vendor: true,
+    installed_location: "rfs/msm/mpss/readonly/vendor/fsg",
+    symlink_target: "/vendor/fsg",
+}
+
 install_symlink {
     name: "firmware_aw_cali.bin_symlink",
     vendor: true,

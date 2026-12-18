@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Auto-apply PixelOS 17 source patches required by motorola/xpeng.
+# Auto-apply the AOSPA calcite source patches required by motorola/xpeng.
 # For each patch, checks whether the target source already contains the fix
 # (either fixed upstream or previously applied) and skips it if so.
 
@@ -152,15 +152,10 @@ apply_one() {
 apply_one "external/google-highway"                    "google-highway-vendor-variant.patch"
 apply_one "external/skia"                              "skia-vendor-variant.patch"
 apply_one "external/XMP-Toolkit-SDK"                   "xmp-toolkit-vendor-variant.patch"
-apply_one "bootable/recovery"                          "recovery-volume-headers.patch"
 apply_one "system/vold"                                "system-vold-algorithm-header.patch"
-apply_one "vendor/lineage"                             "lineage-relative-kernel-out.patch"
-apply_one "vendor/lineage"                             "lineage-kernel-header-generation.patch"
-apply_one "vendor/qcom/opensource/vibrator"            "qcom-vibrator-memory-header.patch"
-apply_one "vendor/qcom/opensource/display"             "qcom-display-config-mutex-header.patch"
-apply_one "vendor/qcom/opensource/data-ipa-cfg-mgr-legacy-um" "qcom-ipacm-vector-header.patch"
-apply_one "vendor/qcom/opensource/audio-hal/st-hal"    "qcom-st-hal-extern-dbg-trace.patch"
-apply_one "hardware/qcom-caf/wlan"                     "qcom-wlan-qcwcn-forward-decls.patch"
+apply_one "hardware/qcom/display"                      "qcom-display-config-mutex-header.patch"
+apply_one "vendor/qcom/opensource/data-ipa-cfg-mgr-legacy" "qcom-ipacm-vector-header.patch"
+apply_one "hardware/qcom/wlan"                         "qcom-wlan-qcwcn-forward-decls.patch"
 apply_one "build/soong"                                "soong-build-gogc.patch"
 apply_one "system/memory/libion"                       "libion-dmabufheap-fallback.patch"
 apply_one "frameworks/av"                              "codec2-dmabuf-usage-fallback.patch"

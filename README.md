@@ -1,135 +1,74 @@
 # Moto G200 5G and Edge S30 (xpeng)
 
-The `seventeen` device tree targets PixelOS 17 (`custom_xpeng`, strict 64-bit
-only). It builds the Linux 6.6 lahaina kernel, device trees, and external
-modules from source. The kernel and first-stage modules go into the header-v3
-boot and vendor_boot images. The remaining modules go into the logical
+The `calcite` device tree targets AOSPA calcite (Android 17, `aospa_xpeng`, strict
+64-bit only) on the Linux 6.6 lahaina GKI kernel. The PixelOS 17 tree stays on
+the `seventeen` branch.
+
+The kernel, device trees and external modules are built from
+`kernel/motorola/xpeng{,-devicetrees,-modules}` by `kernel/build-prebuilt.sh`
+into `device/motorola/xpeng-kernel`, which the board configuration consumes as
+a prebuilt kernel. The kernel and first-stage modules go into the header-v3
+boot and vendor_boot images, the remaining modules into the logical
 `vendor_dlkm` partition, and `odm` carries board configuration. Legacy ION
-allocators use `libion`'s DMA-BUF heap fallback (`pixelos-patches/libion-dmabufheap-fallback.patch`)
-against `/dev/dma_heap/qcom,*` instead of an out-of-tree kernel module.
+allocators use `libion`'s DMA-BUF heap fallback
+(`rom-patches/libion-dmabufheap-fallback.patch`) against `/dev/dma_heap/qcom,*`.
+
+SELinux is permissive (`androidboot.selinux=permissive`) while the port settles.
 
 ## Source layout
 
-Place this repository at `device/motorola/xpeng` in a PixelOS `seventeen`
-checkout. `custom.dependencies` lists the additional repositories and their
-checkout paths:
+The product lives in AOSPA's vendor tree: `vendor/aospa/products/xpeng/`
+(`aospa_xpeng.mk` and `beans.xml`). `lunch aospa_xpeng-userdebug` syncs the
+repositories `beans.xml` lists:
 
-| Path | Branch |
-| --- | --- |
-| `device/motorola/xpeng` | `seventeen` |
-| `vendor/motorola/xpeng` | `seventeen` |
-| `kernel/motorola/xpeng` | `seventeen` |
-| `kernel/motorola/xpeng-devicetrees` | `seventeen` |
-| `kernel/motorola/xpeng-modules` | `seventeen` |
-| `hardware/motorola` | `lineage-24.0` |
+| Path | Repository | Branch |
+| --- | --- | --- |
+| `device/motorola/xpeng` | Davi0293/android_device_motorola_xpeng | `calcite` |
+| `vendor/motorola/xpeng` | Davi0293/proprietary_vendor_motorola_xpeng | `calcite` |
+| `kernel/motorola/xpeng` | Davi0293/android_kernel_motorola_xpeng | `seventeen` |
+| `kernel/motorola/xpeng-devicetrees` | Davi0293/android_kernel_motorola_xpeng-devicetrees | `seventeen` |
+| `kernel/motorola/xpeng-modules` | Davi0293/android_kernel_motorola_xpeng-modules | `seventeen` |
+| `hardware/motorola` | AOSPA/android_hardware_motorola | `uvite` |
 
-The vendor repository starts with the upstream xpeng and SM7325-common
-proprietary files needed by the standalone product. Its port commit applies
-the changed blobs and scripts. The five replacement FastRPC files are
-installed directly under `/vendor/lib64`. For re-extraction, use a source
-containing the 6.6 replacements listed in `proprietary-files.txt`. The
-extractor includes fixups for matching unpatched GPU and camera blobs.
+plus AOSPA's lahaina platform repositories (`products/platforms/lahaina.xml`): the
+display, audio and media HALs built from source (`calcite-888`), the legacy GPS
+HAL and the thermal HAL.
 
-Install Git LFS and fetch the radio firmware before running the build.
-Kati checks the SHA-1 of each firmware image during Makefile evaluation.
+## Vendor blobs and QTI components
 
-```sh
-git -C vendor/motorola/xpeng lfs pull
-```
+`device.mk` enables AOSPA's QTI common components (`TARGET_COMMON_QTI_COMPONENTS`,
+blobs from `vendor/qcom/common`). Where a component and `vendor/motorola/xpeng`
+ship the same blob, the component's copy is used: those entries are commented out
+at the end of `proprietary-files.txt` and are not in the vendor repository. Kept from
+our own vendor instead: the Adreno 863.1 stack (`adreno`), the codec2 v4l2 stack the
+6.6 video driver needs (`media`), and `keymaster`/`qseecomd`, which must match the
+device's TrustZone firmware. See the comment in `device.mk`.
 
-The PixelOS revision used here needs a small set of source patches under
-`pixelos-patches/`. `vendorsetup.sh` runs `pixelos-patches/apply-patches.sh`
-automatically on `source build/envsetup.sh`: for every patch it checks whether
-the fix is already present in the source tree (fixed upstream or previously
-applied) and skips it if so. Set `XPENG_SKIP_PATCHES=1` to opt out, or run
-`device/motorola/xpeng/pixelos-patches/apply-patches.sh` manually.
-
-Individual patches (if applying by hand from the PixelOS top):
-
-```sh
-git -C external/google-highway apply ../../device/motorola/xpeng/pixelos-patches/google-highway-vendor-variant.patch
-git -C external/skia apply ../../device/motorola/xpeng/pixelos-patches/skia-vendor-variant.patch
-git -C external/XMP-Toolkit-SDK apply ../../device/motorola/xpeng/pixelos-patches/xmp-toolkit-vendor-variant.patch
-```
-
-Use the default `out` directory or an absolute `OUT_DIR` with the
-original LineageOS kernel rules. For a custom relative `OUT_DIR`, apply
-the following patch to resolve the output and host tools from the ROM
-checkout before Kbuild changes directories.
-
-```sh
-git -C vendor/lineage apply ../../device/motorola/xpeng/pixelos-patches/lineage-relative-kernel-out.patch
-```
-
-Apply the recovery and vold include fixes if `PublicVolume.cpp` lacks
-`<algorithm>` or `VolumeManager.h` lacks `<vector>`.
-
-```sh
-git -C bootable/recovery apply ../../device/motorola/xpeng/pixelos-patches/recovery-volume-headers.patch
-git -C system/vold apply ../../device/motorola/xpeng/pixelos-patches/system-vold-algorithm-header.patch
-```
-
-Apply the QCOM HAL Clang 22 / C++23 compatibility fixes for lahaina vendor
-components:
-
-```sh
-git -C vendor/qcom/opensource/vibrator apply ../../../../device/motorola/xpeng/pixelos-patches/qcom-vibrator-memory-header.patch
-git -C vendor/qcom/opensource/display apply ../../../../device/motorola/xpeng/pixelos-patches/qcom-display-config-mutex-header.patch
-git -C vendor/qcom/opensource/data-ipa-cfg-mgr-legacy-um apply ../../../../device/motorola/xpeng/pixelos-patches/qcom-ipacm-vector-header.patch
-git -C vendor/qcom/opensource/audio-hal/st-hal apply ../../../../../device/motorola/xpeng/pixelos-patches/qcom-st-hal-extern-dbg-trace.patch
-git -C hardware/qcom-caf/wlan apply ../../../device/motorola/xpeng/pixelos-patches/qcom-wlan-qcwcn-forward-decls.patch
-```
-
-Apply the `libion` DMA-BUF heap fallback patch and the Codec2 DMA-BUF usage
-fallback patch so legacy vendor libraries and Lahaina Codec2 allocate via
-`/dev/dma_heap/qcom,*` on Linux 6.6:
-
-```sh
-git -C system/memory/libion apply ../../../device/motorola/xpeng/pixelos-patches/libion-dmabufheap-fallback.patch
-git -C frameworks/av apply ../../device/motorola/xpeng/pixelos-patches/codec2-dmabuf-usage-fallback.patch
-```
-
-Apply the Lineage generator fix if it uses `RuleBuilder.Sbox` for the
-kernel header action. The header library needs the complete generated
-include tree (with arch-specific `usr/include/asm` and `linux/swab.h` pruned
-so 32-bit ARM uses Bionic's headers), and the action tracks the kernel and
-Bionic scripts it runs.
-
-```sh
-git -C vendor/lineage apply ../../device/motorola/xpeng/pixelos-patches/lineage-kernel-header-generation.patch
-```
-
-Run the graph check from the PixelOS top:
+## Build
 
 ```sh
 source build/envsetup.sh
-lunch custom_xpeng-trunk_staging-userdebug
-m nothing
+device/motorola/xpeng/kernel/build-prebuilt.sh   # after any kernel, module or DT change
+lunch aospa_xpeng-userdebug
+m otapackage   # or: vendor/aospa/build.sh xpeng (it runs lunch itself)
 ```
 
-For a local checkout that uses symlinks into the port workspace, export
-`ALLOW_BP_UNDER_SYMLINKS=true` before lunch so Soong indexes their Android.bp
-files. The `m nothing` target checks build graph generation.
+`kernel/build-prebuilt.sh` uses `prebuilts/clang/host/linux-x86/clang-r547379`, the
+`gki_defconfig` + `vendor/*.config` fragments and the `xpeng/build/NN-*` module steps
+that the PixelOS build used. It stages the Image, the base dtb, `dtbo.img`, the modules
+(split by `modules.load.vendor_boot` + `modules.load.recovery` into `vendor_ramdisk/`,
+the rest into `vendor_dlkm/`) and the uapi headers (kernel + techpacks) with the header
+libraries the source-built HALs use (`qti_kernel_headers`, `audio_kernel_headers`, ...).
+`CLEAN=1` rebuilds from scratch.
 
-For a host-side test of the kernel images, ODM image, and app targets, run:
+`vendorsetup.sh` applies the source patches in `rom-patches/` on
+`source build/envsetup.sh`, skipping any that are already present. Set
+`XPENG_SKIP_PATCHES=1` to opt out.
 
-```sh
-m bootimage dtboimage vendorbootimage vendor_dlkmimage odmimage XpengCamera XpengParts
-```
-
-To build the full flashable PixelOS OTA package and partition images:
-
-```sh
-m pixelos
-```
-
-If this PixelOS revision crashes in Go's garbage collector while generating
-the Ninja graph on a 16 GB RAM host, set `SOONG_INCREMENTAL_ANALYSIS=false`
-and optionally apply `soong-build-gogc.patch` to pass tuned Go GC limits
-through `bootstrap.ninja`:
+On a 16 GB RAM host, if Soong's Go garbage collector runs out of memory while
+generating the Ninja graph (`rom-patches/soong-build-gogc.patch` passes the limits through):
 
 ```sh
-git -C build/soong apply ../../device/motorola/xpeng/pixelos-patches/soong-build-gogc.patch
 export SOONG_INCREMENTAL_ANALYSIS=false
 export SOONG_BUILD_GOGC="25 GOMEMLIMIT=11GiB GOMAXPROCS=4"
 ```

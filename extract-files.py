@@ -30,17 +30,17 @@ from extract_utils.tools import (
     lineage_scripts_dir,
 )
 
+# AOSPA: the QTI components device.mk enables provide the blobs commented out at the end of
+# proprietary-files.txt; their vendor/qcom/common namespaces are imported for our blobs' dependencies.
 namespace_imports = [
     'device/motorola/xpeng',
     'hardware/motorola',
-    'hardware/qcom-caf/common/libqti-perfd-client',
-    'hardware/qcom-caf/sm8350',
-    'hardware/qcom-caf/wlan',
-    'vendor/qcom/opensource/commonsys-intf/display',
-    'vendor/qcom/opensource/commonsys/display',
-    'vendor/qcom/opensource/dataservices',
-    'vendor/qcom/opensource/display',
-]
+    'hardware/qcom/wlan/qcwcn',
+] + [f'vendor/qcom/common/{d}' for d in (
+    'system/alarm', 'system/av', 'system/bt', 'system/display', 'system/gps', 'system/perf',
+    'system/telephony', 'system/wfd', 'vendor/alarm', 'vendor/charging', 'vendor/display',
+    'vendor/display/5.4', 'vendor/dsprpcd', 'vendor/gps-legacy', 'vendor/perf', 'vendor/wlan-legacy',
+)]
 
 
 def lib_fixup_vendor_suffix(lib: str, partition: str, *args, **kwargs):
@@ -98,13 +98,6 @@ blob_fixups: blob_fixups_user_type = {
     # xpeng 6.6: the rmnet modules come from vendor_dlkm (vendor_modprobe.sh), not /vendor/lib/modules/5.4-gki
     'vendor/etc/init/netmgrd.rc': blob_fixup()
         .regex_replace(r'[^\n]*/vendor/lib/modules/5\.4-gki[^\n]*\n', ''),
-    'vendor/etc/sensors/hals.conf': blob_fixup()
-        .add_line_if_missing('sensors.moto_ext.so'),
-    (
-        'vendor/lib64/libdpps.so',
-        'vendor/lib64/libsnapdragoncolor-manager.so',
-    ): blob_fixup()
-        .replace_needed('libtinyxml2.so', 'libtinyxml2-v34.so'),
     'vendor/lib64/libwvhidl.so': blob_fixup()
         .add_needed('libcrypto_shim.so'),
     'vendor/lib64/sensors.moto.so': blob_fixup()

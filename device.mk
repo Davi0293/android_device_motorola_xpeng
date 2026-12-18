@@ -3,6 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
+# Platform (device/qcom/common reads it during product configuration)
+TARGET_BOARD_PLATFORM := lahaina
+
 # A/B
 TARGET_IS_VAB := true
 
@@ -36,8 +39,30 @@ $(call inherit-product, $(SRC_TARGET_DIR)/product/emulated_storage.mk)
 # Installs gsi keys into ramdisk, to boot a GSI with verified boot.
 $(call inherit-product, $(SRC_TARGET_DIR)/product/developer_gsi_keys.mk)
 
-# Add common definitions for Qualcomm
-$(call inherit-product, hardware/qcom-caf/common/common.mk)
+# QTI common components (device/qcom/common + vendor/qcom/common, via aospa-target.mk). Where a
+# component and vendor/motorola/xpeng ship the same blob, AOSPA's copy is used and ours is dropped from
+# proprietary-files.txt. Kept from our own vendor instead:
+#  - adreno:              the Adreno 863.1 stack + xpvk Vulkan 1.4 wrapper (blob-patches/)
+#  - media:               the codec2 v4l2 stack the 6.6 video driver needs (patched libqcodec2_v4l2codec)
+#  - keymaster, qseecomd: must match this device's TrustZone firmware
+#  - init:                the device's own 6.6 init scripts (rootdir/)
+#  - nfc:                 xpeng has an ST NFC controller (hardware/st/nfc), not NQ
+TARGET_COMMON_QTI_COMPONENTS := \
+    alarm \
+    audio \
+    av \
+    bt \
+    charging \
+    display \
+    dsprpcd \
+    gps \
+    overlay \
+    perf \
+    telephony \
+    usb \
+    vibrator \
+    wfd \
+    wlan
 
 # Overlays
 PRODUCT_ENFORCE_RRO_TARGETS := *
@@ -46,7 +71,6 @@ PRODUCT_PACKAGES += \
     FrameworksResCommon \
     FrameworksResProduct \
     FrameworksResTarget \
-    LineageSDKResCommon \
     NcmTetheringOverlay \
     SettingsResCommon \
     SystemUIResCommon \
@@ -85,7 +109,6 @@ PRODUCT_PACKAGES += \
     android.hardware.audio.effect@6.0-impl \
     android.hardware.audio.service \
     android.hardware.bluetooth.audio-impl \
-    android.hardware.soundtrigger@2.3-impl \
     audioadsprpcd \
     audio.bluetooth.default \
     audio.primary.lahaina \
@@ -95,8 +118,7 @@ PRODUCT_PACKAGES += \
     audio.usb.default \
     firmware_aw_cali.bin_symlink \
     libqcomvisualizer \
-    libqcomvoiceprocessing \
-    sound_trigger.primary.lahaina
+    libqcomvoiceprocessing
 
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/audio/bluetooth_hearing_aid_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/bluetooth_hearing_aid_audio_policy_configuration.xml
@@ -111,17 +133,13 @@ PRODUCT_PACKAGES += \
     android.hardware.boot-service.qti \
     android.hardware.boot-service.qti.recovery
 
-# The source-kernel task writes modules.load from BoardConfig. First-stage init reads this list in recovery.
-PRODUCT_COPY_FILES += \
-    $(LOCAL_PATH)/modules.load.recovery:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/lib/modules/modules.load.recovery
-
 # xpeng ROM apps
 PRODUCT_PACKAGES += XpengCamera XpengParts
 
 # The Camera's Portrait and AI denoise features use the Parts NPU service.
 XPENG_NPU_PRODUCT_MK := $(LOCAL_PATH)/apps/parts/nn-bundle/product.mk
 ifeq ($(wildcard $(XPENG_NPU_PRODUCT_MK)),)
-$(error Stage the XpengParts NPU bundle before building custom_xpeng. See device/motorola/xpeng/README.md)
+$(error Stage the XpengParts NPU bundle before building aospa_xpeng. See device/motorola/xpeng/README.md)
 endif
 $(call soong_config_set_bool,xpeng_parts,npu,true)
 include $(XPENG_NPU_PRODUCT_MK)
@@ -130,8 +148,6 @@ include $(XPENG_NPU_PRODUCT_MK)
 PRODUCT_PACKAGES += \
     android.hardware.camera.provider@2.4-impl \
     android.hardware.camera.provider@2.4-service_64
-
-$(call soong_config_set,libcameraservice,ext_lib,//device/motorola/xpeng/camera_ext:libcameraservice_ext_xpeng)
 
 $(call soong_config_set_bool,stagefright,target_disable_thumbnail_block_model,true)
 
@@ -152,11 +168,6 @@ PRODUCT_PACKAGES += \
 # DRM
 PRODUCT_PACKAGES += \
     android.hardware.drm-service.clearkey
-
-# GMS
-ifeq ($(WITH_GMS),true)
-GMS_MAKEFILE=gms_minimal.mk
-endif
 
 # GPS
 PRODUCT_PACKAGES += \
@@ -215,14 +226,6 @@ $(call soong_config_set,lineage_health,charging_control_charging_enabled,0)
 $(call soong_config_set,lineage_health,charging_control_charging_path,/sys/class/power_supply/battery/device/force_charging_disable)
 $(call soong_config_set_bool,lineage_health,charging_control_supports_bypass,false)
 
-# LiveDisplay
-PRODUCT_PACKAGES += \
-    vendor.lineage.livedisplay-service.sdm \
-    vendor.lineage.livedisplay-service.sysfs
-
-$(call soong_config_set_bool,livedisplay_sdm,enable_dm,false)
-$(call soong_config_set_bool,livedisplay_sysfs,enable_se,true)
-
 # Media
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/media/lahaina/media_codecs_lahaina_vendor.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_lahaina.xml \
@@ -236,7 +239,8 @@ PRODUCT_COPY_FILES +=
 # Moto hardware
 PRODUCT_PACKAGES += \
     MotoActions \
-    MotoCommonOverlay
+    MotoCommonOverlay \
+    MotoNrEnabler
 
 # Permissions
 PRODUCT_COPY_FILES += \
@@ -305,12 +309,9 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/hotword-hiddenapi-package-whitelist.xml:$(TARGET_COPY_OUT_PRODUCT)/etc/sysconfig/hotword-hiddenapi-package-whitelist.xml
 
 # Power
-PRODUCT_PACKAGES += \
-    android.hardware.power-service.lineage-libperfmgr \
-    libqti-perfd-client
-
-PRODUCT_COPY_FILES += \
-    $(LOCAL_PATH)/configs/perf/powerhint_lahaina.json:$(TARGET_COPY_OUT_VENDOR)/etc/powerhint_lahaina.json
+# AOSPA's QTI power HAL (vendor/qcom/opensource/power) and perf component (libqti-perfd-client) for now.
+# The PixelOS build used LineageOS' power-libperfmgr with configs/perf/powerhint_lahaina.json (ADPF
+# uclamp hints), which needs hardware/google/pixel and hardware/lineage/interfaces: not in AOSPA.
 
 # RFS MSM MPSS symlinks
 PRODUCT_PACKAGES += \
@@ -318,17 +319,13 @@ PRODUCT_PACKAGES += \
 
 # Sensors
 PRODUCT_PACKAGES += \
-    android.hardware.sensors-service.multihal \
-    sensors.moto_ext
+    android.hardware.sensors-service.multihal
 
 # Soong namespaces
 PRODUCT_SOONG_NAMESPACES += \
     $(LOCAL_PATH) \
     hardware/google/interfaces \
-    hardware/google/pixel/power-libperfmgr \
-    hardware/lineage/interfaces/power-libperfmgr \
-    hardware/motorola \
-    hardware/qcom-caf/common/libqti-perfd-client
+    hardware/motorola
 
 # Telephony
 PRODUCT_PACKAGES += \
@@ -336,7 +333,6 @@ PRODUCT_PACKAGES += \
     extphonelib-product \
     extphonelib.xml \
     extphonelib_product.xml \
-    MotoExtTelephony \
     ims-ext-common \
     ims_ext_common.xml \
     qti-telephony-hidl-wrapper \
@@ -410,8 +406,6 @@ PRODUCT_COPY_FILES += \
 # Overlays
 PRODUCT_PACKAGES += \
     FrameworksResDevice \
-    LineagePlatformDevice \
-    LineageSystemUIDevice \
     SystemUIResDevice \
     WifiResDevice
 
@@ -470,7 +464,7 @@ PRODUCT_PACKAGES += \
 
 # Lights
 PRODUCT_PACKAGES += \
-    android.hardware.light-service.lineage
+    vendor.qti.hardware.lights.service
 
 # NFC
 PRODUCT_PACKAGES += \
@@ -489,9 +483,6 @@ PRODUCT_COPY_FILES += \
 PRODUCT_PACKAGES += \
     hardware.sku.XT2175-2.prop
 
-# Sensors
-$(call soong_config_set_bool,moto_sensors,udfps,false)
-
 # Thermal
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng.conf
@@ -507,11 +498,9 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json
 
-# Touch HAL
-PRODUCT_PACKAGES += \
-    vendor.lineage.touch-service.motorola
-
-$(call soong_config_set, MOTOROLA_TOUCH, HIGH_TOUCH_POLLING_PATH, /sys/class/touchscreen/primary/interpolation)
+# Motorola common (AOSPA hardware/motorola): MotoActions sensors sub-HAL (sensors.motorola) and its hals.conf
+TARGET_BUILDS_OSS_SENSORS_SUBHAL := true
+$(call inherit-product, hardware/motorola/common.mk)
 
 # Inherit from vendor blobs
 $(call inherit-product, vendor/motorola/xpeng/xpeng-vendor.mk)

@@ -28,46 +28,23 @@ BOARD_KERNEL_CMDLINE += swiotlb=0 loop.max_part=7 cgroup.memory=nokmem,nosocket
 BOARD_KERNEL_CMDLINE += pcie_ports=compat iptable_raw.raw_before_defrag=1
 BOARD_KERNEL_CMDLINE += ip6table_raw.raw_before_defrag=1
 BOARD_KERNEL_CMDLINE += firmware_class.path=/vendor/firmware_mnt/image
+BOARD_KERNEL_CMDLINE += androidboot.selinux=permissive
 BOARD_KERNEL_IMAGE_NAME := Image
 BOARD_KERNEL_PAGESIZE := 4096
 BOARD_KERNEL_SEPARATED_DTBO := true
 BOARD_MKBOOTIMG_ARGS += --header_version $(BOARD_BOOT_HEADER_VERSION)
 BOARD_RAMDISK_USE_LZ4 := true
-TARGET_KERNEL_SOURCE := kernel/motorola/xpeng
-TARGET_KERNEL_CONFIG := \
-    gki_defconfig \
-    vendor/lahaina_perf.config \
-    vendor/ext_config/moto-lahaina.config \
-    vendor/ext_config/moto-lahaina-xpeng.config \
-    vendor/ext_config/release-lahaina-xpeng.config
-TARGET_KERNEL_CLANG_VERSION := r547379
-TARGET_KERNEL_ADDITIONAL_FLAGS := KCFLAGS=-D__ANDROID_COMMON_KERNEL__
-TARGET_KERNEL_EXT_MODULE_ROOT := kernel/motorola/xpeng-modules
-TARGET_KERNEL_EXT_MODULES := \
-    xpeng/build/01-utags \
-    xpeng/build/03-rproc-boot \
-    xpeng/build/04-regpd \
-    xpeng/build/05-sys-temp \
-    xpeng/build/06-data \
-    xpeng/build/07-wlan \
-    xpeng/build/08-bt \
-    xpeng/build/09-ext-display \
-    xpeng/build/10-audio \
-    xpeng/build/11-display \
-    xpeng/build/12-backlight \
-    xpeng/build/13-touch \
-    xpeng/build/14-charger \
-    xpeng/build/15-nfc \
-    xpeng/build/16-fastrpc \
-    xpeng/build/17-kgsl \
-    xpeng/build/18-securemsm \
-    xpeng/build/19-video \
-    xpeng/build/20-synx-cvp \
-    xpeng/build/21-camera \
-    xpeng/build/22-fingerprint \
-    xpeng/build/23-pstore
-TARGET_DTB_LIST_WILDCARD := vendor/qcom/lahaina-moto-base-v2.1
-BOARD_DTBO_CFG := $(DEVICE_PATH)/configs/kernel/dtbo.cfg
+
+# Prebuilt 6.6 GKI kernel, dtb, dtbo and modules, staged by
+# device/motorola/xpeng/kernel/build-prebuilt.sh from kernel/motorola/xpeng{,-modules,-devicetrees}.
+KERNEL_PREBUILT_DIR := device/motorola/xpeng-kernel
+ifeq ($(wildcard $(KERNEL_PREBUILT_DIR)/Image),)
+$(warning $(KERNEL_PREBUILT_DIR)/Image is missing: run device/motorola/xpeng/kernel/build-prebuilt.sh first)
+endif
+TARGET_PREBUILT_KERNEL := $(KERNEL_PREBUILT_DIR)/Image
+BOARD_PREBUILT_DTBIMAGE_DIR := $(KERNEL_PREBUILT_DIR)/dtbs
+BOARD_PREBUILT_DTBOIMAGE := $(KERNEL_PREBUILT_DIR)/dtbs/dtbo.img
+TARGET_BOARD_KERNEL_HEADERS := $(KERNEL_PREBUILT_DIR)/kernel-headers
 
 # Graphics: Vulkan hwui (Adreno 863.1 Vulkan 1.3)
 TARGET_USES_VULKAN := true
@@ -109,22 +86,15 @@ AUDIO_FEATURE_ENABLED_HW_ACCELERATED_EFFECTS := false
 AUDIO_FEATURE_ENABLED_INSTANCE_ID := true
 AUDIO_FEATURE_ENABLED_PROXY_DEVICE := true
 AUDIO_FEATURE_ENABLED_SSR := false
-AUDIO_FEATURE_ENABLED_SVA_MULTI_STAGE := true
-BOARD_SUPPORTS_OPENSOURCE_STHAL := true
-BOARD_SUPPORTS_SOUND_TRIGGER := true
 BOARD_USES_ALSA_AUDIO := true
 
 # Filesystem
 TARGET_FS_CONFIG_GEN := $(DEVICE_PATH)/config.fs
 
-# GPS
-BOARD_VENDOR_QCOM_GPS_LOC_API_HARDWARE := default
-
 # Metadata
 BOARD_USES_METADATA_PARTITION := true
 
 # Partitions
--include vendor/lineage/config/BoardConfigReservedSize.mk
 BOARD_BOOTIMAGE_PARTITION_SIZE := 100663296
 BOARD_DTBOIMG_PARTITION_SIZE := 25165824
 BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := 100663296
@@ -166,10 +136,7 @@ TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/rootdir/etc/fstab.qcom
 ENABLE_VENDOR_RIL_SERVICE := true
 
 # SELinux
-include device/lineage/sepolicy/libion/sepolicy.mk
-include device/lineage/sepolicy/libperfmgr/sepolicy.mk
-include device/qcom/sepolicy_vndr/SEPolicy.mk
-include hardware/motorola/sepolicy/qti/SEPolicy.mk
+# device/qcom/sepolicy_vndr comes from device/qcom/common/BoardConfigQcom.mk.
 SYSTEM_EXT_PUBLIC_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/public
 SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/private
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/vendor
@@ -194,23 +161,11 @@ BOARD_AVB_VBMETA_SYSTEM_ALGORITHM := $(AVB_CUSTOM_ALGORITHM)
 BOARD_AVB_VBMETA_SYSTEM_KEY_PATH := $(AVB_CUSTOM_KEY_PATH)
 BOARD_AVB_VBMETA_SYSTEM_ROLLBACK_INDEX_LOCATION := 2
 
-# WiFi
-BOARD_WLAN_DEVICE := qcwcn
-BOARD_HOSTAPD_DRIVER := NL80211
-BOARD_HOSTAPD_PRIVATE_LIB := lib_driver_cmd_$(BOARD_WLAN_DEVICE)
-BOARD_WPA_SUPPLICANT_DRIVER := NL80211
-BOARD_WPA_SUPPLICANT_PRIVATE_LIB := lib_driver_cmd_$(BOARD_WLAN_DEVICE)
+# WiFi (the rest comes from the wlan-legacy QTI component: device/qcom/common/vendor/wlan-legacy)
 BOARD_WPA_SUPPLICANT_PRIVATE_LIB_EVENT := "ON"
-CONFIG_IEEE80211AX := true
 WIFI_DRIVER_DEFAULT := qca_cld3
-WIFI_DRIVER_STATE_CTRL_PARAM := "/dev/wlan"
-WIFI_DRIVER_STATE_OFF := "OFF"
-WIFI_DRIVER_STATE_ON := "ON"
-WIFI_FEATURE_HOSTAPD_11AX := true
 WIFI_HIDL_FEATURE_AWARE := true
 WIFI_HIDL_FEATURE_DUAL_INTERFACE := true
-WIFI_HIDL_UNIFIED_SUPPLICANT_SERVICE_RC_ENTRY := true
-WPA_SUPPLICANT_VERSION := VER_0_8_X
 
 # Device
 
@@ -221,10 +176,12 @@ TARGET_BOOTLOADER_BOARD_NAME := xpeng
 BOARD_KERNEL_CMDLINE += androidboot.hab.product=xpeng
 
 # Kernel Modules
+# build-prebuilt.sh puts the first-stage and recovery modules (plus their dependencies) in
+# vendor_ramdisk/ and the rest in vendor_dlkm/. The load lists are the device's own.
+BOARD_VENDOR_RAMDISK_KERNEL_MODULES := $(wildcard $(KERNEL_PREBUILT_DIR)/vendor_ramdisk/*.ko)
 BOARD_VENDOR_RAMDISK_KERNEL_MODULES_LOAD := $(strip $(shell cat $(DEVICE_PATH)/modules.load.vendor_boot))
-XPENG_RECOVERY_MODULES := $(strip $(shell cat $(DEVICE_PATH)/modules.load.recovery))
-BOOT_KERNEL_MODULES := $(sort $(BOARD_VENDOR_RAMDISK_KERNEL_MODULES_LOAD) $(XPENG_RECOVERY_MODULES))
-TARGET_AUTO_COLLECT_KERNEL_MODULE_DEPS := true
+BOARD_VENDOR_RAMDISK_RECOVERY_KERNEL_MODULES_LOAD := $(strip $(shell cat $(DEVICE_PATH)/modules.load.recovery))
+BOARD_VENDOR_KERNEL_MODULES := $(wildcard $(KERNEL_PREBUILT_DIR)/vendor_dlkm/*.ko)
 BOARD_VENDOR_KERNEL_MODULES_LOAD := $(strip $(shell cat $(DEVICE_PATH)/modules.load))
 BOARD_VENDOR_KERNEL_MODULES_BLOCKLIST_FILE := $(DEVICE_PATH)/modules.blocklist
 
@@ -244,10 +201,9 @@ BOARD_AVB_ROLLBACK_INDEX := 20
 BOARD_AVB_VBMETA_SYSTEM_ROLLBACK_INDEX := 20
 
 # VINTF
+# device/qcom/common adds the QTI device and framework matrices.
 DEVICE_FRAMEWORK_COMPATIBILITY_MATRIX_FILE += \
-    $(DEVICE_PATH)/vintf/device_framework_matrix.xml \
-    hardware/qcom-caf/common/vendor_framework_compatibility_matrix.xml
-DEVICE_MATRIX_FILE := hardware/qcom-caf/common/compatibility_matrix.xml
+    $(DEVICE_PATH)/vintf/device_framework_matrix.xml
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/vintf/manifest.xml
 ODM_MANIFEST_SKUS += d n
 ODM_MANIFEST_D_FILES := \

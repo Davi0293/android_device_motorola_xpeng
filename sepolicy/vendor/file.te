@@ -1,0 +1,3 @@
+# Touch panel sysfs nodes (genfs_contexts). LineageOS' hardware/motorola sepolicy declared this type;
+# AOSPA's hardware/motorola has no sepolicy.
+type vendor_sysfs_touchpanel, fs_type, sysfs_type;
