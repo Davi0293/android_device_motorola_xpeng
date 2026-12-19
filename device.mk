@@ -25,10 +25,8 @@ PRODUCT_SHIPPING_API_LEVEL := 30
 
 # Platform (formerly LineageOS sm7325-common, lahaina parts)
 # Partitions
+# bt_firmware, dsp and firmware_mnt are created by core-utils' AndroidBoardCommon.mk
 PRODUCT_PACKAGES += \
-    vendor_bt_firmware_mountpoint \
-    vendor_dsp_mountpoint \
-    vendor_firmware_mnt_mountpoint \
     vendor_fsg_mountpoint
 
 PRODUCT_USE_DYNAMIC_PARTITIONS := true

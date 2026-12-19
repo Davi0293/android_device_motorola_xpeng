@@ -17,6 +17,12 @@ TARGET_CPU_VARIANT_RUNTIME := kryo385
 # Bootloader
 TARGET_NO_BOOTLOADER := true
 
+# Build (as AOSPA's device trees set: device/qcom/common's mkdir mount points and
+# core-utils' AndroidBoardCommon.mk both define /vendor/firmware_mnt etc.)
+BUILD_BROKEN_DUP_RULES := true
+BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true
+BUILD_BROKEN_VENDOR_PROPERTY_NAMESPACE := true
+
 # Kernel
 BOARD_BOOT_HEADER_VERSION := 3
 BOARD_KERNEL_BASE := 0x00000000
