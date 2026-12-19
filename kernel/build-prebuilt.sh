@@ -196,6 +196,11 @@ for d in \
     xpeng/techpack/audio xpeng/techpack/camera xpeng/techpack/video; do
     install_uapi "$MODROOT/$d/include/uapi"
 done
+# The raw uapi asm-generic/signal.h defines struct sigaction, which bionic's <signal.h> also defines
+# ("redefinition of 'sigaction'" in libdisplaydebug). bionic's cleaner renames the kernel's to
+# __kernel_sigaction, as LineageOS' clean_headers.sh did.
+ANDROID_BUILD_TOP=$TOP python3 "$TOP/bionic/libc/kernel/tools/clean_header.py" -u "$H/asm-generic/signal.h" >/dev/null \
+    || die "clean_header.py failed on asm-generic/signal.h"
 
 # Header libraries the HALs ask for by name (LineageOS defined these in hardware/qcom-caf/common).
 cat > "$TMP/Android.bp" <<'EOF'
