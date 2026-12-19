@@ -270,7 +270,6 @@ vendor/lib64/vendor.qti.hardware.eid@1.0.so
 
 # FM
 vendor/lib64/hw/vendor.qti.hardware.fm@1.0-impl.so
-vendor/lib64/vendor.qti.hardware.fm@1.0.so;MODULE_SUFFIX=_vendor
 
 # Gatekeeper
 vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti
@@ -781,7 +780,6 @@ vendor/etc/vintf/manifest/manifest_android.hardware.drm@1.3-service.widevine.xml
 vendor/lib64/libwvhidl.so
 
 # WiFi
-vendor/etc/init/init.vendor.wlan.rc
 vendor/etc/wifi/aoa_cldb_falcon.bin
 vendor/etc/wifi/aoa_cldb_swl14.bin
 
@@ -1347,3 +1345,7 @@ vendor/lib64/libqcodec2_v4l2codec.so
 # vendor/lib64/vendor.qti.gnss@4.2.so
 # vendor/lib64/vendor.qti.hardware.dsp@1.0.so
 # vendor/lib64/vendor.qti.hardware.qccsyshal@1.0.so
+
+# Built from source by AOSPA instead (same install path):
+# vendor/etc/init/init.vendor.wlan.rc
+# vendor/lib64/vendor.qti.hardware.fm@1.0.so;MODULE_SUFFIX=_vendor
