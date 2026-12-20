@@ -877,7 +877,7 @@ vendor/lib64/libmmcamera_mfnr.so
 vendor/lib64/libmmcamera_mfnr_t4.so
 vendor/lib64/libmmcamera_pdpc.so
 vendor/lib64/libmot_afd.so
-vendor/lib64/libmot_chi_desktop_helper.so
+vendor/lib64/libmot_chi_desktop_helper.so;DISABLE_CHECKELF
 vendor/lib64/libmot_engine_settings.so
 vendor/lib64/libmpbase.so
 vendor/lib64/libofflinedump.so
