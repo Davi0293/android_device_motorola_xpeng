@@ -69,6 +69,22 @@ AB_OTA_UPDATER := true
 # ufs-bsg interface, not the old scsi/ufs ioctl headers.
 $(call soong_config_set,ufsbsg,ufsframework,bsg)
 
+# Firmware: extract-utils writes $(call add-radio-file-sha1-checked,...) into the vendor
+# Android.mk, but only LineageOS's build defines it; AOSPA doesn't, so the call expanded to
+# nothing and packaging failed with "Failed to find abl.img" (abl, xbl, modem... are in
+# AB_OTA_PARTITIONS from BoardConfigVendor.mk). Same as add-radio-file, plus the SHA-1 check.
+ifeq ($(origin add-radio-file-sha1-checked),undefined)
+define add-radio-file-sha1-checked
+  $(eval $(call add-radio-file-sha1-checked-internal,$(1),$(notdir $(1)),$(2)))
+endef
+define add-radio-file-sha1-checked-internal
+INSTALLED_RADIOIMAGE_TARGET += $$(PRODUCT_OUT)/$(2)
+$$(PRODUCT_OUT)/$(2) : $$(LOCAL_PATH)/$(1)
+	$$(hide) echo "$(3)  $$<" | sha1sum --check --status - || { echo "SHA-1 mismatch: $$< (git lfs pull?)" >&2; exit 1; }
+	$$(transform-prebuilt-to-target)
+endef
+endif
+
 AB_OTA_PARTITIONS += \
     boot \
     dtbo \
