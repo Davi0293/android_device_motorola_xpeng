@@ -1,5 +1,4 @@
-# vendor_modprobe.sh -> init.xpeng.rc (QTI's 5.10 vendors label it the same way)
-vendor_internal_prop(vendor_modprobe_prop)
+# vendor_modprobe_prop (vendor.all.modules.ready) is declared and labelled by device/qcom/sepolicy_vndr.
 
 # org.xpeng.parts settings, applied by init (public so coredomain xpeng_parts_app can set them)
 vendor_public_prop(vendor_xpeng_thermal_prop)

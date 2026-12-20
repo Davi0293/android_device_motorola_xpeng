@@ -18,7 +18,6 @@ allow {
 
 allow {
     hal_hwcrypto_default
-    hal_ifaa_server
     hal_sensors_default
     hal_tv_tuner_default
     mediacodec
@@ -35,15 +34,12 @@ allow {
     vendor_hal_esepowermanager_qti
     vendor_hal_identity_qti
     vendor_hal_imsrtp
-    vendor_hal_neuralnetworks_default
     vendor_hal_qseecom_default
     vendor_hal_qteeconnector
     vendor_hal_secureprocessor_qti
     vendor_hal_soter_qti
     vendor_hal_spu_qti
     vendor_hal_trustedui_qti
-    vendor_hbtp
-    vendor_ims
     vendor_ims_service
     vendor_lowirpcd_service
     vendor_qti_init_shell
@@ -54,7 +50,6 @@ allow {
     vendor_sensors
     vendor_spdaemon
     vendor_sxrd_vndr
-    vendor_sxrhalservice_qti
     vendor_thermal-engine
     vendor_tlocd
     vendor_vppservice

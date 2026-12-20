@@ -1,5 +1,3 @@
-# vendor_modprobe.sh sets it when modules.load is done; init.xpeng.rc waits for it on post-fs
-vendor.all.modules.ready                     u:object_r:vendor_modprobe_prop:s0 exact bool
 
 # Thermal profiles (Settings > Battery > Thermal profile, org.xpeng.parts): the user's default and the active one
 # (an app's own profile while it is in the foreground); init_thermal-engine.rc runs the active one

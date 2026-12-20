@@ -154,6 +154,7 @@ apply_one "external/skia"                              "skia-vendor-variant.patc
 apply_one "external/XMP-Toolkit-SDK"                   "xmp-toolkit-vendor-variant.patch"
 apply_one "system/vold"                                "system-vold-algorithm-header.patch"
 apply_one "hardware/qcom/display"                      "qcom-display-config-mutex-header.patch"
+apply_one "hardware/qcom/display"                      "qcom-display-membuf-no-export-import.patch"
 apply_one "vendor/qcom/opensource/data-ipa-cfg-mgr-legacy" "qcom-ipacm-vector-header.patch"
 apply_one "hardware/qcom/wlan"                         "qcom-wlan-qcwcn-forward-decls.patch"
 apply_one "build/soong"                                "soong-build-gogc.patch"

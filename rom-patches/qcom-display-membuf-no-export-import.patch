@@ -1,0 +1,27 @@
+diff --git a/libmemutils/membuf_wrapper.cpp b/libmemutils/membuf_wrapper.cpp
+index 8d4f6687b..8026f59e4 100644
+--- a/libmemutils/membuf_wrapper.cpp
++++ b/libmemutils/membuf_wrapper.cpp
+@@ -162,6 +162,17 @@ void MemBuf::ReturnHeap(int heap_fd) {
+   }
+ }
+ 
++#if !defined(MEM_BUF_IOC_EXPORT) || !defined(MEM_BUF_IOC_IMPORT)
++// The 6.6 mem-buf uapi has no export/import ioctls (sharing with a trusted VM, unused on these targets):
++// the numbers they had now belong to other ioctls, so report them as unsupported.
++int MemBuf::Export(int buf_fd, int *export_fd, int *memparcel_hdl) {
++  return -EOPNOTSUPP;
++}
++
++int MemBuf::Import(int memparcel_hdl, int *import_fd) {
++  return -EOPNOTSUPP;
++}
++#else
+ int MemBuf::Export(int buf_fd, int *export_fd, int *memparcel_hdl) {
+   if (!export_fd || !memparcel_hdl || buf_fd < 0) {
+     return -EINVAL;
+@@ -219,3 +230,4 @@ int MemBuf::Import(int memparcel_hdl, int *import_fd) {
+ 
+   return 0;
+ }
++#endif
