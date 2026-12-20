@@ -1,2 +1,18 @@
 # Audio
 ro.vendor.qti.va_odm.support=1
+
+# Device values for props that AOSPA/QTI components (audio-hal configs/lahaina, display-product.mk,
+# qti-usb) also set in vendor/build.prop. A second assignment there is a build error, and odm
+# build.prop loads after vendor, so these override the QRD defaults (as AOSPA's OnePlus 9 does).
+persist.vendor.audio.bcl.enabled=false
+persist.vendor.audio.fluence.speaker=false
+persist.vendor.audio.vbat.enabled=false
+persist.vendor.audio.voicecall.speaker.stereo=false
+vendor.audio.feature.concurrent_capture.enable=false
+vendor.audio.feature.dynamic_ecns.enable=false
+vendor.audio.feature.spkr_prot.enable=false
+vendor.audio.feature.vbat.enable=false
+vendor.audio.use.sw.alac.decoder=false
+vendor.audio.use.sw.ape.decoder=false
+persist.sys.sf.color_mode=0
+vendor.usb.use_gadget_hal=1
