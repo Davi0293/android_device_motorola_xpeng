@@ -76,12 +76,14 @@ on early-boot
     setprop ro.sf.lcd_density ${vendor.display.lcd_density}
 
     # SSR
-    write /sys/bus/msm_subsys/devices/subsys0/restart_level RELATED
-    write /sys/bus/msm_subsys/devices/subsys1/restart_level RELATED
-    write /sys/bus/msm_subsys/devices/subsys2/restart_level RELATED
-    write /sys/bus/msm_subsys/devices/subsys3/restart_level RELATED
-    write /sys/bus/msm_subsys/devices/subsys4/restart_level RELATED
-    write /sys/bus/msm_subsys/devices/subsys5/restart_level RELATED
+    # On 6.6 the msm_subsys restart levels are gone: the DSPs are remoteprocs whose recovery starts
+    # disabled (qcom_q6v5_pas), so any DSP crash panicked the whole phone. Restart only the subsystem.
+    write /sys/class/remoteproc/remoteproc0/recovery enabled
+    write /sys/class/remoteproc/remoteproc1/recovery enabled
+    write /sys/class/remoteproc/remoteproc2/recovery enabled
+    write /sys/class/remoteproc/remoteproc3/recovery enabled
+    write /sys/class/remoteproc/remoteproc4/recovery enabled
+    write /sys/class/remoteproc/remoteproc5/recovery enabled
 
     chown system system /mnt/vendor/persist/data/pfm/licenses
     chmod 0775 /mnt/vendor/persist/data/pfm/licenses
@@ -97,6 +99,9 @@ on early-boot
     chmod 0664 /mnt/vendor/persist/data/pfm/licenses/store_4
 
 on boot
+    # cnss2 panics on a WLAN firmware crash unless recovery is on (bit 0 = WLAN recovery); seen as
+    # "subsys-restart: Resetting the SoC wlan crashed" reboots during downloads. cnss2 probes before this.
+    write /sys/bus/platform/devices/b0000000.qcom,cnss-qca6490/recovery 1
     chown bluetooth bluetooth /sys/module/bluetooth_power/parameters/power
     chown bluetooth net_bt /sys/class/rfkill/rfkill0/type
     chown bluetooth net_bt /sys/class/rfkill/rfkill0/state
