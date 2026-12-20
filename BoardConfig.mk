@@ -65,6 +65,10 @@ BOARD_ROOT_EXTRA_SYMLINKS := \
 # A/B
 AB_OTA_UPDATER := true
 
+# UFS boot-LUN switching (gpt-utils/librecovery_updater, used by bootctrl): the 6.6 kernel only has the
+# ufs-bsg interface, not the old scsi/ufs ioctl headers.
+$(call soong_config_set,ufsbsg,ufsframework,bsg)
+
 AB_OTA_PARTITIONS += \
     boot \
     dtbo \
