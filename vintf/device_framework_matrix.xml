@@ -67,4 +67,17 @@
             <instance>default</instance>
         </interface>
     </hal>
+    <!-- QTI GNSS HIDL HAL (AOSPA gps-legacy component, vendor.qti.gnss@4.3-service.xml).
+         The QTI framework matrix only lists the AIDL ILocAidlGnss. -->
+    <hal format="hidl" optional="true">
+        <name>vendor.qti.gnss</name>
+        <version>1.0-2</version>
+        <version>2.0-1</version>
+        <version>3.0</version>
+        <version>4.0-3</version>
+        <interface>
+            <name>ILocHidlGnss</name>
+            <instance>gnss_vendor</instance>
+        </interface>
+    </hal>
 </compatibility-matrix>
