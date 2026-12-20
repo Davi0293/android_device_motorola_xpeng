@@ -159,6 +159,7 @@ apply_one "hardware/qcom/wlan"                         "qcom-wlan-qcwcn-forward-
 apply_one "build/soong"                                "soong-build-gogc.patch"
 apply_one "system/memory/libion"                       "libion-dmabufheap-fallback.patch"
 apply_one "hardware/motorola"                          "motorola-sensors-touchscreen-class-path.patch"
+apply_one "hardware/motorola"                          "motorola-motoactions-settingslib-a17.patch"
 apply_one "frameworks/av"                              "codec2-dmabuf-usage-fallback.patch"
 
 if [ "$applied" -gt 0 ] || [ "$warned" -gt 0 ]; then
