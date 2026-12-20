@@ -8,9 +8,8 @@
 # Factory speaker calibration read by the audio HAL during playback setup.
 /mnt/vendor/persist/factory/audio/aw_cali\.bin    u:object_r:vendor_persist_audio_file:s0
 
-# DMA-BUF heaps (qcom,system* uses the AOSP system heap label so apps and HALs share it)
-/dev/dma_heap/qcom,system                u:object_r:dmabuf_system_heap_device:s0
-/dev/dma_heap/qcom,system-uncached       u:object_r:dmabuf_system_heap_device:s0
+# DMA-BUF heaps: /dev/dma_heap/qcom,* are labelled by AOSPA's sepolicy_vndr
+# (vendor_dmabuf_*_heap_device, allowed for apps and the QTI HALs there).
 
 # Upstream FastRPC per-DSP device nodes
 /dev/fastrpc-(adsp|cdsp|sdsp)            u:object_r:vendor_qdsp_device:s0
