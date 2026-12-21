@@ -3,7 +3,13 @@ get_prop(vendor_init, vendor_modprobe_prop)
 set_prop(vendor_init, vendor_xpeng_thermal_prop)
 get_prop(vendor_init, vendor_xpeng_charging_prop)
 get_prop(vendor_init, vendor_xpeng_torch_prop)
+set_prop(vendor_init, vendor_xpeng_hw_prop)
+set_prop(vendor_init, vendor_ims_prop)
+set_prop(vendor_init, vendor_camera_prop)
 # bypass charging: the mmi_charger node
 allow vendor_init vendor_sysfs_battery_supply:file { write open getattr };
-# RT tasks' default uclamp.min (init.xpeng.power.rc)
+# RT tasks' default uclamp.min, swappiness, and WALT sysctls
 allow vendor_init proc_sched:file { write open getattr };
+allow vendor_init vendor_proc_swappiness:file w_file_perms;
+allow vendor_init vendor_proc_walt:dir r_dir_perms;
+allow vendor_init vendor_proc_walt:file rw_file_perms;

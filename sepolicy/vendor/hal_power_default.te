@@ -3,3 +3,10 @@
 allow hal_power_default { appdomain system_server surfaceflinger hal_graphics_composer_default }:process { getsched setsched };
 allow hal_power_default self:capability sys_nice;
 typeattribute hal_power_default mlstrustedsubject;
+
+# QTI Perf HAL and poweroptservice access to Linux 6.6 WALT sysctls (/proc/sys/walt)
+allow vendor_hal_perf_default vendor_proc_walt:dir r_dir_perms;
+allow vendor_hal_perf_default vendor_proc_walt:file rw_file_perms;
+allow vendor_hal_poweroptservice_qti vendor_proc_walt:dir r_dir_perms;
+allow vendor_hal_poweroptservice_qti vendor_proc_walt:file r_file_perms;
+binder_call(servicemanager, vendor_hal_poweroptservice_qti)

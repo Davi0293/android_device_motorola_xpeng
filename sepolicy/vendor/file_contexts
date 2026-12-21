@@ -23,13 +23,22 @@
 # Motorola mmi_sys_temp ioctl device (/dev/mmi_sys_temp)
 /dev/mmi_sys_temp                        u:object_r:vendor_mmi_sys_temp_device:s0
 
-# Game thread placement script and Motorola init shell scripts
-/vendor/bin/xpeng-gamesched\.sh          u:object_r:vendor_qti_init_shell_exec:s0
+# Fingerprint character devices
+/dev/goodix_fp                           u:object_r:vendor_fp_device:s0
+/dev/esfp0                               u:object_r:vendor_fp_device:s0
+
+# Slotted fsg and Motorola prodpersist block partitions (sepolicy_vndr only labels unslotted fsg and persist)
+/dev/block/platform/soc/1d84000\.ufshc/by-name/fsg_[ab]    u:object_r:vendor_modem_efs_partition_device:s0
+/dev/block/platform/soc/1d84000\.ufshc/by-name/prodpersist u:object_r:vendor_persist_block_device:s0
+
+# Game thread placement script (dedicated mlstrustedsubject domain) and Motorola init shell scripts
+/vendor/bin/xpeng-gamesched\.sh          u:object_r:vendor_xpeng_gamesched_exec:s0
 /vendor/bin/xpeng-crashdump\.sh          u:object_r:vendor_qti_init_shell_exec:s0
 /vendor/bin/init\.mmi\.boot\.sh          u:object_r:vendor_qti_init_shell_exec:s0
 /vendor/bin/init\.mmi\.touch\.sh         u:object_r:vendor_qti_init_shell_exec:s0
 /vendor/bin/init\.oem\.fingerprint2\.sh  u:object_r:vendor_qti_init_shell_exec:s0
 /vendor/bin/init\.oem\.hw\.sh            u:object_r:vendor_qti_init_shell_exec:s0
+/vendor/bin/motobox                      u:object_r:vendor_toolbox_exec:s0
 
 /vendor/lib64/libOpenCL_adreno\.so            u:object_r:same_process_hal_file:s0
 

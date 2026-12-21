@@ -1,2 +1,8 @@
-# Touch panel sysfs nodes (gesture controls read by the sensors sub-HAL)
+# Touch panel sysfs nodes (gesture controls read by the sensors sub-HAL and init.mmi.touch.sh)
 type vendor_sysfs_touchpanel, fs_type, sysfs_type;
+
+# Linux 6.6 WALT scheduler sysctls (/proc/sys/walt)
+type vendor_proc_walt, fs_type, proc_type;
+
+# Devcoredump sysfs nodes (/sys/devices/virtual/devcoredump, xpeng-crashdump.sh)
+type vendor_sysfs_devcoredump, fs_type, sysfs_type;

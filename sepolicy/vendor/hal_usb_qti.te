@@ -1,2 +1,3 @@
-# the QTI USB HAL lists /sys/class/udc for the controller name
+# the QTI USB HAL lists /sys/class/udc for the controller name and reads current_speed
 allow vendor_hal_usb_qti sysfs_udc:dir { search read open getattr };
+r_dir_file(vendor_hal_usb_qti, vendor_sysfs_usb_controller)

@@ -1,2 +1,10 @@
 # Wine/Proton in third-party apps: NT synchronization primitives. The per-object fds are anonymous inodes.
 allow untrusted_app_all ntsync_device:chr_file { ioctl read write getattr open };
+
+# xpvk Vulkan 1.4 wrapper knobs read in every app's RenderThread and system_server
+get_prop(domain, vendor_xpeng_xpvk_prop)
+
+# Android 17 priv_app_36 opportunistically probes QTI TCM/DPM; non-privileged apps probe BoostFramework Perf2 HAL
+dontaudit priv_app_36 vendor_dpmd:unix_stream_socket connectto;
+dontaudit appdomain vendor_hal_perf2_service:service_manager find;
+dontaudit appdomain vendor_hal_perf_default:binder call;

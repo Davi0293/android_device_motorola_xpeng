@@ -47,5 +47,8 @@ persist.vendor.ssr.restart_level=ALL_ENABLE
 ro.vendor.qti.va_aosp.support=1
 
 # xpeng
+# Camera (vendor_persist_camera_prop is system_restricted_prop, so init must set it from system_ext, not vendor_init)
+persist.vendor.camera.privapp.list=com.motorola.camera3,org.xpeng.camera
+
 # NFC
 persist.nfc_cfg.config_file_name=libnfc-nci-st.conf

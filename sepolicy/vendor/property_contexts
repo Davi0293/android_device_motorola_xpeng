@@ -10,3 +10,25 @@ persist.vendor.xpeng.bypass_charging         u:object_r:vendor_xpeng_charging_pr
 # Camera session torch strength in percent of the camera HAL's torch current (org.xpeng.parts; init.xpeng.rc
 # writes the camera module's camera_torch_strength for FLASH_MODE_TORCH in a session)
 persist.vendor.xpeng.camera_torch_strength   u:object_r:vendor_xpeng_torch_prop:s0 exact int
+
+# xpvk Vulkan 1.4 wrapper knobs (read by every app's Vulkan RenderThread)
+debug.vendor.xpvk.                           u:object_r:vendor_xpeng_xpvk_prop:s0
+persist.vendor.xpvk.                         u:object_r:vendor_xpeng_xpvk_prop:s0
+
+# Motorola / xpeng boot, hardware, touch, and fingerprint properties
+vendor.fingerprint.                          u:object_r:vendor_xpeng_hw_prop:s0
+vendor.hw.                                   u:object_r:vendor_xpeng_hw_prop:s0
+vendor.boot_completed                        u:object_r:vendor_xpeng_hw_prop:s0
+vendor.powerhal.                             u:object_r:vendor_xpeng_hw_prop:s0
+persist.vendor.hardware.fingerprint          u:object_r:vendor_xpeng_hw_prop:s0
+ro.vendor.hw.                                u:object_r:vendor_xpeng_hw_prop:s0
+ro.vendor.mot.                               u:object_r:vendor_xpeng_hw_prop:s0
+ro.vendor.manufacturedate                    u:object_r:vendor_xpeng_hw_prop:s0
+ro.vendor.bootreason                         u:object_r:vendor_xpeng_hw_prop:s0
+ro.vendor.touch.                             u:object_r:vendor_xpeng_hw_prop:s0
+ro.vendor.product.hardware.sku.variant       u:object_r:vendor_xpeng_hw_prop:s0
+
+# Fingerprint HAL service control started/stopped by init.oem.fingerprint2.sh
+ctl.vendor.goodix_hal                        u:object_r:vendor_ctl_fps_prop:s0
+ctl.fps_hal                                  u:object_r:vendor_ctl_fps_prop:s0
+ctl.ets_hal                                  u:object_r:vendor_ctl_fps_prop:s0

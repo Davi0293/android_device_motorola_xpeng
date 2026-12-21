@@ -4,3 +4,9 @@ allow init firmware_file:file mounton;
 allow init vendor_gles_data_file:dir mounton;
 # init.xpeng.fingerprint.rc hides the fingerprint feature file when no sensor works
 allow init vendor_configs_file:file mounton;
+
+# e2fsck on slotted fsg_[ab] partition at boot
+allow fsck vendor_modem_efs_partition_device:blk_file rw_file_perms;
+
+# vold FITRIM on /mnt/product/persist (mirrors QTI vold.te rule for mnt_vendor_file)
+allow vold mnt_product_file:dir { search open read ioctl };

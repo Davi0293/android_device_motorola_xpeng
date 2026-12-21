@@ -1,20 +1,46 @@
-# the post-boot script sets read_ahead_kb
+# the post-boot script sets read_ahead_kb and swappiness, and tunes WALT
 allow vendor_qti_init_shell sysfs_devices_block:file { write open };
-
-# Game thread placement (xpeng-gamesched.sh, init.xpeng.power.rc): reads the foreground processes (cpuset top-app
-# cgroup.procs) and their threads' names; writes WALT's pipeline nodes (already allowed for the post-boot scripts) and
-# one line to the kernel log. App processes carry MLS categories, hence mlstrustedsubject.
-allow vendor_qti_init_shell cgroup:dir search;
-allow vendor_qti_init_shell cgroup:file { read open getattr };
-allow vendor_qti_init_shell appdomain:dir { search getattr read open };
-allow vendor_qti_init_shell appdomain:file { read open getattr };
+allow vendor_qti_init_shell vendor_proc_swappiness:file w_file_perms;
+allow vendor_qti_init_shell vendor_proc_walt:dir r_dir_perms;
+allow vendor_qti_init_shell vendor_proc_walt:file rw_file_perms;
 allow vendor_qti_init_shell kmsg_device:chr_file { write open getattr };
-# TODO mlstrustedsubject: a typeattribute here comes before sepolicy_vndr declares the type (our dir is listed
-# first), which checkpolicy rejects. Needed only when enforcing; move it once the dir order changes.
-# system_server has threads in top-app too; nothing to read there
-dontaudit vendor_qti_init_shell system_server:dir { search getattr read open };
-dontaudit vendor_qti_init_shell system_server:file { read open getattr };
+
+# init.mmi.touch.sh flashes/checks touch firmware through touchscreen sysfs
+rw_dir_file(vendor_qti_init_shell, vendor_sysfs_touchpanel)
+
+# init.oem.fingerprint2.sh probes fingerprint modules and controls HAL services;
+# init.mmi.{boot,touch}.sh and init.oem.hw.sh expose device hardware properties
+allow vendor_qti_init_shell vendor_file:system module_load;
+allow vendor_qti_init_shell vendor_fp_device:chr_file getattr;
+set_prop(vendor_qti_init_shell, vendor_xpeng_hw_prop)
+set_prop(vendor_qti_init_shell, vendor_ctl_fps_prop)
 
 # Crashdump collector (xpeng-crashdump.sh, debug kernels): saves devcoredumps to /data/vendor/ssrdump.
 allow vendor_qti_init_shell vendor_ramdump_vendor_data_file:dir create_dir_perms;
 allow vendor_qti_init_shell vendor_ramdump_vendor_data_file:file create_file_perms;
+rw_dir_file(vendor_qti_init_shell, vendor_sysfs_devcoredump)
+
+# Game thread placement (xpeng-gamesched.sh, init.xpeng.rc): dedicated mlstrustedsubject domain
+# so it can read foreground app threads in /dev/cpuset/top-app/cgroup.procs (apps carry MLS
+# categories) and write WALT's pipeline nodes (/proc/sys/walt).
+type vendor_xpeng_gamesched, domain, mlstrustedsubject;
+type vendor_xpeng_gamesched_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(vendor_xpeng_gamesched)
+allow vendor_xpeng_gamesched vendor_shell_exec:file rx_file_perms;
+allow vendor_xpeng_gamesched vendor_toolbox_exec:file rx_file_perms;
+allow vendor_xpeng_gamesched cgroup:dir search;
+allow vendor_xpeng_gamesched cgroup:file r_file_perms;
+allow vendor_xpeng_gamesched appdomain:dir r_dir_perms;
+allow vendor_xpeng_gamesched appdomain:file r_file_perms;
+allow vendor_xpeng_gamesched vendor_proc_walt:dir r_dir_perms;
+allow vendor_xpeng_gamesched vendor_proc_walt:file rw_file_perms;
+allow vendor_xpeng_gamesched kmsg_device:chr_file { write open getattr };
+# system_server has threads in top-app too; nothing to read there
+dontaudit vendor_xpeng_gamesched system_server:dir r_dir_perms;
+dontaudit vendor_xpeng_gamesched system_server:file r_file_perms;
+
+# Fingerprint HAL (Goodix / Egis / FPC): device node, uinput wake events, QSEE TA, status prop
+allow hal_fingerprint_default vendor_fp_device:chr_file rw_file_perms;
+allow hal_fingerprint_default uhid_device:chr_file rw_file_perms;
+allow hal_fingerprint_default tee_device:chr_file rw_file_perms;
+set_prop(hal_fingerprint_default, vendor_xpeng_hw_prop)

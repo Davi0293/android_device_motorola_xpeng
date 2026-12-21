@@ -2,6 +2,8 @@
 # QTI's policy does not allow either.
 allow vendor_thermal-engine self:netlink_generic_socket create_socket_perms_no_ioctl;
 allow vendor_thermal-engine vendor_mmi_sys_temp_device:chr_file rw_file_perms;
+r_dir_file(vendor_thermal-engine, vendor_sysfs_usb_supply)
+allow vendor_thermal-engine { proc_stat proc_loadavg }:file r_file_perms;
 dontaudit vendor_thermal-engine self:capability sys_ptrace;
 dontaudit vendor_thermal-engine domain:dir { search getattr };
 dontaudit vendor_thermal-engine domain:file { getattr open read };
