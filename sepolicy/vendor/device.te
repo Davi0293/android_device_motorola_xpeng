@@ -1,2 +1,5 @@
 # /dev/ntsync (Linux 6.6 ntsync.ko, mainline backport): NT synchronization primitives
 type ntsync_device, dev_type, mlstrustedobject;
+
+# /dev/mmi_sys_temp (Motorola mmi_sys_temp.ko): virtual thermal sensor ioctl node for thermal-engine
+type vendor_mmi_sys_temp_device, dev_type;

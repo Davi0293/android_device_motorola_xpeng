@@ -14,3 +14,7 @@ allow vendor_qti_init_shell kmsg_device:chr_file { write open getattr };
 # system_server has threads in top-app too; nothing to read there
 dontaudit vendor_qti_init_shell system_server:dir { search getattr read open };
 dontaudit vendor_qti_init_shell system_server:file { read open getattr };
+
+# Crashdump collector (xpeng-crashdump.sh, debug kernels): saves devcoredumps to /data/vendor/ssrdump.
+allow vendor_qti_init_shell vendor_ramdump_vendor_data_file:dir create_dir_perms;
+allow vendor_qti_init_shell vendor_ramdump_vendor_data_file:file create_file_perms;
