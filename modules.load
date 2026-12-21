@@ -67,6 +67,7 @@ msm_sysstats.ko
 msm_kgsl.ko
 qcom_llcc_pmu.ko
 qcom-pmu-lib.ko
+msm_performance.ko
 memlat.ko
 bwmon.ko
 qcom_lpm.ko
