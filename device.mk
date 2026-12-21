@@ -46,6 +46,8 @@ $(call inherit-product, $(SRC_TARGET_DIR)/product/developer_gsi_keys.mk)
 #  - keymaster, qseecomd: must match this device's TrustZone firmware
 #  - init:                the device's own 6.6 init scripts (rootdir/)
 #  - nfc:                 xpeng has an ST NFC controller (hardware/st/nfc), not NQ
+#  - wfd (vendor half):   AOSPA's wfd component ships system_ext only; 64-bit vendor WFD HAL/libs
+#                         come from nothing_phone2 (calcite) with TinyALSA proxy capture patch
 TARGET_COMMON_QTI_COMPONENTS := \
     alarm \
     audio \
@@ -165,6 +167,10 @@ PRODUCT_PACKAGES += \
 # DRM
 PRODUCT_PACKAGES += \
     android.hardware.drm-service.clearkey
+
+# Wi-Fi Display (AAC encoder library built from vendor/qcom/opensource/commonsys-intf/wfd/libaac)
+PRODUCT_PACKAGES += \
+    libwfdaac_vendor
 
 # GPS: the gps-legacy QTI component (hardware/qcom/gps + vendor/qcom/common blobs).
 # Override system/gps's loc_sys_service.rc: it waits forever for AIDL ILocAidlGnss/default,

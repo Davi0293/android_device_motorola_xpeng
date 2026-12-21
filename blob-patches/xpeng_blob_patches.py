@@ -151,12 +151,38 @@ def vk863_zclamp(b: bytearray) -> None:
         b[off:off + 4] = bytes.fromhex(new)
 
 
+# ---- wfd-tinyalsa-capture: use built-in WFDMMSourceAudioTinyalsaCapture in arm64 libwfdmmsrc_proprietary.so
+# The 64-bit WFD stack from nothing_phone2 (taro/calcite) hardcodes WFDMMSourceAudioHalCapture (IDevicesFactory@7.0)
+# in AudioSource::ConfigureAudioProxyDevice() (+0x29000..0x29024), while xpeng runs audio@6.0 (audio.primary.lahaina)
+# with QTI AFE-PROXY TX (00-06: AFE-PROXY TX msm-stub-tx-6). Both AudioSource::GetAudioDeviceID() (+0x2ad00) and
+# WFDMMSourceAudioTinyalsaCapture (CreateInstance(1) at +0x45af0, same CFI vtable range cmp xN, #2) are still compiled
+# into libwfdmmsrc_proprietary.so. Replace the 9 instructions at +0x29000..+0x29024 (vaddr == file offset) with:
+#   mov x19, x0; bl 0x2ad00 (GetAudioDeviceID); ldur d0, [x19, #0xd4]; mov w8, #0x20; str w8, [x19, #0x12c];
+#   str d0, [x19, #0x130]; mov w0, #1; bl 0x45af0 (CreateInstance(TINYALSA)); mov x20, x0
+WFD_MMSRC_SHA256 = '4004ac91dcc148db78ef344bf04a59f20bd87e8f68df72a885a9e5b962b270ce'
+WFD_MMSRC_SITE = 0x29000
+WFD_MMSRC_OLD = '00404dfc08048052f30300aa082c01b9009800fd000d8052fa720094f40300aac0740094'
+WFD_MMSRC_NEW = 'f30300aa3f07009460424dfc08048052682e01b9609a00fd20008052b5720094f40300aa'
+
+
+def wfd_tinyalsa_capture(b: bytearray) -> None:
+    h = sha256(b).hexdigest()
+    if h != WFD_MMSRC_SHA256:
+        raise ValueError(f'wfd-tinyalsa-capture: input sha256 {h} is not the nothing_phone2 arm64 libwfdmmsrc_proprietary.so')
+    old, new = bytes.fromhex(WFD_MMSRC_OLD), bytes.fromhex(WFD_MMSRC_NEW)
+    assert len(old) == len(new)
+    if bytes(b[WFD_MMSRC_SITE:WFD_MMSRC_SITE + len(old)]) != old:
+        raise ValueError(f'wfd-tinyalsa-capture: original bytes differ at {WFD_MMSRC_SITE:#x}')
+    b[WFD_MMSRC_SITE:WFD_MMSRC_SITE + len(new)] = new
+
+
 FIXES = {
     'gles863-fsr': lambda b, f: gles863_fsr(b),
     'vk863-zclamp': lambda b, f: vk863_zclamp(b),
     'adreno-utils-align128': lambda b, f: adreno_utils_align128(b),
     'camera-cl-nv12-512': lambda b, f: camera_cl_nv12_512(b, f.split('/')[-1]),
     'qc2-v4l2-ts-underflow': lambda b, f: qc2_v4l2_ts_underflow(b),
+    'wfd-tinyalsa-capture': lambda b, f: wfd_tinyalsa_capture(b),
 }
 
 

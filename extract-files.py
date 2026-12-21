@@ -83,6 +83,9 @@ blob_fixups: blob_fixups_user_type = {
     # xpeng 6.6: clamp unsigned timestamp delta in Tundra 64-bit libqcodec2_v4l2codec.so (avoids UBSAN abort on EOS/seeks)
     'vendor/lib64/libqcodec2_v4l2codec.so': blob_fixup()
         .patch_file('blob-patches/xpeng_blob_patches.py', 'qc2-v4l2-ts-underflow'),
+    # xpeng 6.6: switch 64-bit WFD libwfdmmsrc_proprietary.so from audio@7.0 HAL capture to built-in TinyALSA AFE-PROXY TX
+    'vendor/lib64/libwfdmmsrc_proprietary.so': blob_fixup()
+        .patch_file('blob-patches/xpeng_blob_patches.py', 'wfd-tinyalsa-capture'),
     # xpeng 6.6: the post-boot script is executable on its own (QTI's 5.10 one, vendor/bin/init.kernel.post_boot.sh)
     'vendor/etc/init/hw/init.qti.kernel.rc': blob_fixup()
         .regex_replace(r'/vendor/bin/sh /vendor/bin/init\.kernel\.post_boot\.sh', '/vendor/bin/init.kernel.post_boot.sh'),
