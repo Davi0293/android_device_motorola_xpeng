@@ -16,3 +16,8 @@ vendor.audio.use.sw.alac.decoder=false
 vendor.audio.use.sw.ape.decoder=false
 persist.sys.sf.color_mode=0
 vendor.usb.use_gadget_hal=1
+
+# AOSPA's qti-perf.mk sets ro.vendor.qspm.enable=true, which makes system_server's
+# libtrigger-handler.so block forever waiting for AIDL ISnapdragonServices/default
+# (not shipped by AOSPA). Overriding to false in odm skips getQspmhalAidl().
+ro.vendor.qspm.enable=false

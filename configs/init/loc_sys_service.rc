@@ -1,0 +1,8 @@
+# Disabled on xpeng: AOSPA's system/gps component starts loc_sys_service on
+# early-boot, which blocks forever waiting for AIDL
+# vendor.qti.gnss.ILocAidlGnss/default. Lahaina uses AOSPA's gps-legacy
+# component (HIDL android.hardware.gnss@2.1 + vendor.qti.gnss@4.3 only), so
+# ILocAidlGnss does not exist and servicemanager/init log an error every second.
+#
+# Overrides vendor/qcom/common/system/gps/proprietary/system_ext/etc/init/loc_sys_service.rc
+# via PRODUCT_COPY_FILES (device.mk runs before aospa-target.mk).

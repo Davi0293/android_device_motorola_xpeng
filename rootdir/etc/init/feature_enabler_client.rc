@@ -1,0 +1,8 @@
+# Disabled on xpeng: stock Moto g200 does not ship feature_enabler_client and
+# nothing connects to featenab_client.service. AOSPA's display/5.4 component
+# starts it for lahaina, where TrustZone rejects qseecom_load_app("featenabler")
+# with -EINVAL (-22), causing a 5-second crash loop and triggering
+# flags_health_check every 20 seconds.
+#
+# Overrides device/qcom/common/vendor/display/5.4/feature_enabler_client.rc via
+# PRODUCT_COPY_FILES (device.mk runs before aospa-target.mk).

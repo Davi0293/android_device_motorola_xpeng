@@ -226,9 +226,6 @@ ro.mediaserver.64b.enable=true
 # Perf
 ro.vendor.extension_library=libqti-perfd-client.so
 
-# QSPM
-ro.vendor.qspm.enable=true
-
 # Qtee
 persist.vendor.qteeconnector.retrying_interval=30
 persist.vendor.qteeconnector.retrying_timeout=2000

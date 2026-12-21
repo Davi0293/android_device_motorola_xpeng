@@ -166,7 +166,11 @@ PRODUCT_PACKAGES += \
 PRODUCT_PACKAGES += \
     android.hardware.drm-service.clearkey
 
-# GPS: the gps-legacy QTI component (hardware/qcom/gps + vendor/qcom/common blobs)
+# GPS: the gps-legacy QTI component (hardware/qcom/gps + vendor/qcom/common blobs).
+# Override system/gps's loc_sys_service.rc: it waits forever for AIDL ILocAidlGnss/default,
+# which gps-legacy (HIDL vendor.qti.gnss@4.3) does not provide.
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/init/loc_sys_service.rc:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/init/loc_sys_service.rc
 
 PRODUCT_PACKAGES += \
     flp.conf \
@@ -464,9 +468,10 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng-gaming.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng-gaming.conf \
     $(LOCAL_PATH)/configs/thermal/thermal-engine-xpeng-performance.conf:$(TARGET_COPY_OUT_VENDOR)/etc/thermal-engine-xpeng-performance.conf
 
-# Task profiles: restore cpu-controller definitions for Linux 6.6 (WALT/uclamp)
+# Task profiles and Perf HAL resource map: adapt 5.4 QTI perf configs to Linux 6.6 (WALT/bus_dcvs)
 PRODUCT_COPY_FILES += \
-    $(LOCAL_PATH)/configs/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json
+    $(LOCAL_PATH)/configs/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json \
+    $(LOCAL_PATH)/configs/perf/targetresourceconfigs.xml:$(TARGET_COPY_OUT_VENDOR)/etc/perf/targetresourceconfigs.xml
 
 # Motorola common (AOSPA hardware/motorola): MotoActions sensors sub-HAL (sensors.motorola) and its hals.conf
 TARGET_BUILDS_OSS_SENSORS_SUBHAL := true
