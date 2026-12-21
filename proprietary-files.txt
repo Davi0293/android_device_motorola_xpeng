@@ -276,11 +276,12 @@ vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti
 vendor/etc/init/android.hardware.gatekeeper@1.0-service-qti.rc
 vendor/lib64/hw/android.hardware.gatekeeper@1.0-impl-qti.so
 
-# GNSS
-vendor/etc/vintf/manifest/vendor.qti.gnss@4.2-service.xml
-vendor/lib64/hw/vendor.qti.gnss@4.2-impl.so
+# GNSS: the HAL (vendor.qti.gnss@4.3 manifest, impl and service) comes from AOSPA's gps-legacy component;
+# a second gnss@4.2 manifest conflicts with it in VINTF.
+# vendor/etc/vintf/manifest/vendor.qti.gnss@4.2-service.xml
+# vendor/lib64/hw/vendor.qti.gnss@4.2-impl.so
 vendor/lib64/qcril_client.so
-vendor/lib64/vendor.qti.gnss@4.2-service.so
+# vendor/lib64/vendor.qti.gnss@4.2-service.so
 
 # GNSS configs
 
