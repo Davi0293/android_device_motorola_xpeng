@@ -7,16 +7,6 @@ on early-boot
 	chown nfc nfc /dev/st21nfc
 	chmod 0660 /dev/st21nfc
 
-on property:ro.vendor.hw.nfc=true
-	start vendor.st_nfc_hal_service
-
-on property:ro.vendor.hw.nfc=st
-	setprop persist.vendor.nfc.config_file_name libnfc-hal-st.conf
-	start vendor.st_nfc_hal_service
-
-service vendor.st_nfc_hal_service /vendor/bin/hw/android.hardware.nfc-service.st
-	override
-	class hal
-	user nfc
-	group nfc
-	disabled
+# The HAL is started by its own nfc-service-default.rc (nfc_hal_service, class hal,
+# from hardware/st/nfc). The Moto service here waited for ro.vendor.hw.nfc, which
+# nothing sets on this build, and ran a second copy of the same binary.
