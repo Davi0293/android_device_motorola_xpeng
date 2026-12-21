@@ -1,0 +1,82 @@
+From: Davi0293
+Subject: [PATCH] bootctrl: Handle slot B partitions on another LUN
+
+Motorola keeps every slot A partition on one LUN and every slot B
+partition on another (aop_a.. on sdd, aop_b.. on sdf; shrm_a on the xbl_a
+LUN, shrm_b on the xbl_b LUN). set_active_boot_slot looked the _b entry up
+in the _a disk's GPT, failed with "Slot pentries for shrm not found", and
+every OTA ended in kPostinstallRunnerError with the new slot not active.
+
+When the _b entries aren't on the _a disk, open the disk that holds them,
+update both tables and write both back.
+
+Assisted-By: LLM
+---
+diff --git a/1.1/libboot_control_qti/libboot_control_qti.cpp b/1.1/libboot_control_qti/libboot_control_qti.cpp
+index 81e7f03..6817390 100644
+--- a/1.1/libboot_control_qti/libboot_control_qti.cpp
++++ b/1.1/libboot_control_qti/libboot_control_qti.cpp
+@@ -291,6 +291,9 @@ static int boot_ctl_set_active_slot_for_partitions(vector<string> part_list,
+ {
+ 	char buf[PATH_MAX] = {0};
+ 	struct gpt_disk *disk = NULL;
++	//Disk holding the _b entries when they aren't on the _a disk: Motorola
++	//devices keep slot A and slot B on separate LUNs.
++	struct gpt_disk *diskB = NULL;
+ 	char slotA[MAX_GPT_NAME_SIZE + 1] = {0};
+ 	char slotB[MAX_GPT_NAME_SIZE + 1] = {0};
+ 	char active_guid[TYPE_GUID_SIZE + 1] = {0};
+@@ -346,6 +349,16 @@ static int boot_ctl_set_active_slot_for_partitions(vector<string> part_list,
+ 		pentryA_bak = gpt_disk_get_pentry(disk, slotA, SECONDARY_GPT);
+ 		pentryB = gpt_disk_get_pentry(disk, slotB, PRIMARY_GPT);
+ 		pentryB_bak = gpt_disk_get_pentry(disk, slotB, SECONDARY_GPT);
++		if (!pentryB || !pentryB_bak) {
++			if (!diskB) {
++				diskB = boot_ctl_get_disk_info(slotB);
++				if (!diskB)
++					goto error;
++			}
++			pentryB = gpt_disk_get_pentry(diskB, slotB, PRIMARY_GPT);
++			pentryB_bak = gpt_disk_get_pentry(diskB, slotB,
++					SECONDARY_GPT);
++		}
+ 		if ( !pentryA || !pentryA_bak || !pentryB || !pentryB_bak) {
+ 			//None of these should be NULL since we have already
+ 			//checked for A & B versions earlier.
+@@ -405,6 +418,13 @@ static int boot_ctl_set_active_slot_for_partitions(vector<string> part_list,
+ 				goto error;
+ 			}
+ 		}
++		if (diskB) {
++			if (gpt_disk_update_crc(diskB) != 0) {
++				ALOGE("%s: Failed to update slot B gpt_disk crc",
++						__func__);
++				goto error;
++			}
++		}
+ 	}
+ 	//write updated content to disk
+ 	if (disk) {
+@@ -413,12 +433,22 @@ static int boot_ctl_set_active_slot_for_partitions(vector<string> part_list,
+ 			goto error;
+ 		}
+ 		gpt_disk_free(disk);
++		disk = NULL;
++	}
++	if (diskB) {
++		if (gpt_disk_commit(diskB)) {
++			ALOGE("Failed to commit slot B disk entry");
++			goto error;
++		}
++		gpt_disk_free(diskB);
+ 	}
+ 	return 0;
+ 
+ error:
+ 	if (disk)
+ 		gpt_disk_free(disk);
++	if (diskB)
++		gpt_disk_free(diskB);
+ 	return -1;
+ }
+ 
