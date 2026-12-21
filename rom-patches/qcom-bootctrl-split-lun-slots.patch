@@ -1,19 +1,27 @@
 From: Davi0293
-Subject: [PATCH] bootctrl: Handle slot B partitions on another LUN
+Subject: [PATCH] bootctrl: Switch slots like the Motorola bootloader
 
 Motorola keeps every slot A partition on one LUN and every slot B
-partition on another (aop_a.. on sdd, aop_b.. on sdf; shrm_a on the xbl_a
-LUN, shrm_b on the xbl_b LUN). set_active_boot_slot looked the _b entry up
-in the _a disk's GPT, failed with "Slot pentries for shrm not found", and
-every OTA ended in kPostinstallRunnerError with the new slot not active.
+partition on another (aop_a.. on sdd, aop_b.. on sdf; shrm_a/xbl_a on one
+boot LUN, shrm_b/xbl_b on the other), and makes more partitions A/B than
+the QTI list knows (storsec, prov, spss, vbmeta_system, fsg, logo).
 
-When the _b entries aren't on the _a disk, open the disk that holds them,
-update both tables and write both back.
+set_active_boot_slot looked each _b entry up in the _a disk's GPT and
+failed ("Slot pentries for shrm not found"), so every recovery install
+ended in kPostinstallRunnerError with the new slot not active.
+
+Do what the bootloader's own `fastboot --set-active` does, checked against
+GPT dumps taken after it switched to each slot:
+- take every by-name partition that has _a and _b copies;
+- read the _b entries from the disk that holds them, write both disks;
+- swap the type GUIDs (firmware is loaded by type GUID) and move only the
+  active bit; the boot partition gets priority 3 / 7 retries and the old
+  one priority 2.
 
 Assisted-By: LLM
 ---
 diff --git a/1.1/libboot_control_qti/libboot_control_qti.cpp b/1.1/libboot_control_qti/libboot_control_qti.cpp
-index 81e7f03..6817390 100644
+index 81e7f03..1086523 100644
 --- a/1.1/libboot_control_qti/libboot_control_qti.cpp
 +++ b/1.1/libboot_control_qti/libboot_control_qti.cpp
 @@ -291,6 +291,9 @@ static int boot_ctl_set_active_slot_for_partitions(vector<string> part_list,
@@ -43,7 +51,108 @@ index 81e7f03..6817390 100644
  		if ( !pentryA || !pentryA_bak || !pentryB || !pentryB_bak) {
  			//None of these should be NULL since we have already
  			//checked for A & B versions earlier.
-@@ -405,6 +418,13 @@ static int boot_ctl_set_active_slot_for_partitions(vector<string> part_list,
+@@ -353,50 +366,56 @@ static int boot_ctl_set_active_slot_for_partitions(vector<string> part_list,
+ 					prefix.c_str());
+ 			goto error;
+ 		}
+-		memset(active_guid, '\0', sizeof(active_guid));
+-		memset(inactive_guid, '\0', sizeof(inactive_guid));
+-		if (get_partition_attribute(slotA, ATTR_SLOT_ACTIVE) == 1) {
+-			//A is the current active slot
+-			memcpy((void*)active_guid, (const void*)pentryA,
+-					TYPE_GUID_SIZE);
+-			memcpy((void*)inactive_guid,(const void*)pentryB,
+-					TYPE_GUID_SIZE);
+-		} else if (get_partition_attribute(slotB,
+-					ATTR_SLOT_ACTIVE) == 1) {
+-			//B is the current active slot
+-			memcpy((void*)active_guid, (const void*)pentryB,
+-					TYPE_GUID_SIZE);
+-			memcpy((void*)inactive_guid, (const void*)pentryA,
+-					TYPE_GUID_SIZE);
+-		} else {
+-			ALOGE("Both A & B for %s are inactive..Aborting",
+-					prefix.c_str());
+-			goto error;
+-		}
+-		if (!strncmp(slot_suffix_arr[slot], AB_SLOT_A_SUFFIX,
+-					strlen(AB_SLOT_A_SUFFIX))){
+-			//Mark A as active in primary table
+-			UPDATE_SLOT(pentryA, active_guid, SLOT_ACTIVE);
+-			//Mark A as active in backup table
+-			UPDATE_SLOT(pentryA_bak, active_guid, SLOT_ACTIVE);
+-			//Mark B as inactive in primary table
+-			UPDATE_SLOT(pentryB, inactive_guid, SLOT_INACTIVE);
+-			//Mark B as inactive in backup table
+-			UPDATE_SLOT(pentryB_bak, inactive_guid, SLOT_INACTIVE);
+-		} else if (!strncmp(slot_suffix_arr[slot], AB_SLOT_B_SUFFIX,
+-					strlen(AB_SLOT_B_SUFFIX))){
+-			//Mark B as active in primary table
+-			UPDATE_SLOT(pentryB, active_guid, SLOT_ACTIVE);
+-			//Mark B as active in backup table
+-			UPDATE_SLOT(pentryB_bak, active_guid, SLOT_ACTIVE);
+-			//Mark A as inavtive in primary table
+-			UPDATE_SLOT(pentryA, inactive_guid, SLOT_INACTIVE);
+-			//Mark A as inactive in backup table
+-			UPDATE_SLOT(pentryA_bak, inactive_guid, SLOT_INACTIVE);
+-		} else {
+-			//Something has gone terribly terribly wrong
+-			ALOGE("%s: Unknown slot suffix!", __func__);
+-			goto error;
++		//Switch the pair the way the Motorola bootloader's own
++		//`fastboot --set-active` does: swap the type GUIDs (firmware is
++		//loaded by type GUID) and move only the active bit. The boot
++		//partition also gets priority 3 / 7 retries (AB_SLOT_ACTIVE_VAL) and
++		//the old one priority 2; other partitions keep their
++		//successful/unbootable bits.
++		{
++			bool to_a = !strncmp(slot_suffix_arr[slot], AB_SLOT_A_SUFFIX,
++					strlen(AB_SLOT_A_SUFFIX));
++			bool to_b = !strncmp(slot_suffix_arr[slot], AB_SLOT_B_SUFFIX,
++					strlen(AB_SLOT_B_SUFFIX));
++			bool is_boot = (prefix == BOOT_IMG_PTN_NAME);
++			bool swap = true;
++			if (!to_a && !to_b) {
++				ALOGE("%s: Unknown slot suffix!", __func__);
++				goto error;
++			}
++			memset(active_guid, '\0', sizeof(active_guid));
++			memset(inactive_guid, '\0', sizeof(inactive_guid));
++			if (pentryA[AB_FLAG_OFFSET] & AB_PARTITION_ATTR_SLOT_ACTIVE) {
++				memcpy(active_guid, pentryA, TYPE_GUID_SIZE);
++				memcpy(inactive_guid, pentryB, TYPE_GUID_SIZE);
++			} else if (pentryB[AB_FLAG_OFFSET] & AB_PARTITION_ATTR_SLOT_ACTIVE) {
++				memcpy(active_guid, pentryB, TYPE_GUID_SIZE);
++				memcpy(inactive_guid, pentryA, TYPE_GUID_SIZE);
++			} else {
++				//Neither copy is marked active: leave the GUIDs.
++				ALOGW("%s: neither %s copy is active", __func__,
++						prefix.c_str());
++				swap = false;
++			}
++			uint8_t *tgt[2] = { to_a ? pentryA : pentryB,
++				to_a ? pentryA_bak : pentryB_bak };
++			uint8_t *oth[2] = { to_a ? pentryB : pentryA,
++				to_a ? pentryB_bak : pentryA_bak };
++			for (int k = 0; k < 2; k++) {
++				if (swap) {
++					memcpy(tgt[k], active_guid, TYPE_GUID_SIZE);
++					memcpy(oth[k], inactive_guid, TYPE_GUID_SIZE);
++				}
++				if (is_boot)
++					tgt[k][AB_FLAG_OFFSET] = AB_SLOT_ACTIVE_VAL;
++				else
++					tgt[k][AB_FLAG_OFFSET] |= AB_PARTITION_ATTR_SLOT_ACTIVE;
++				oth[k][AB_FLAG_OFFSET] &= ~AB_PARTITION_ATTR_SLOT_ACTIVE;
++				//The old boot slot drops to priority 2, below the new one.
++				if (is_boot)
++					oth[k][AB_FLAG_OFFSET] =
++						(oth[k][AB_FLAG_OFFSET] & ~0x3) | 0x2;
++			}
+ 		}
+ 		if (disk) {
+ 			if (gpt_disk_update_crc(disk) != 0) {
+@@ -405,6 +424,13 @@ static int boot_ctl_set_active_slot_for_partitions(vector<string> part_list,
  				goto error;
  			}
  		}
@@ -57,7 +166,7 @@ index 81e7f03..6817390 100644
  	}
  	//write updated content to disk
  	if (disk) {
-@@ -413,12 +433,22 @@ static int boot_ctl_set_active_slot_for_partitions(vector<string> part_list,
+@@ -413,12 +439,22 @@ static int boot_ctl_set_active_slot_for_partitions(vector<string> part_list,
  			goto error;
  		}
  		gpt_disk_free(disk);
@@ -80,3 +189,63 @@ index 81e7f03..6817390 100644
  	return -1;
  }
  
+@@ -572,8 +608,6 @@ int set_active_boot_slot(unsigned slot)
+ 	}
+ 	map<string, vector<string>> ptn_map;
+ 	vector<string> ptn_vec;
+-	const char ptn_list[][MAX_GPT_NAME_SIZE] = { AB_PTN_LIST };
+-	uint32_t i;
+ 	int rc = -1;
+ 	int is_ufs = gpt_utils_is_ufs_device();
+ 	map<string, vector<string>>::iterator map_iter;
+@@ -582,23 +616,34 @@ int set_active_boot_slot(unsigned slot)
+ 		ALOGE("%s: Bad arguments", __func__);
+ 		goto error;
+ 	}
+-	//The partition list just contains prefixes(without the _a/_b) of the
+-	//partitions that support A/B. In order to get the layout we need the
+-	//actual names. To do this we append the slot suffix to every member
+-	//in the list.
+-	for (i = 0; i < ARRAY_SIZE(ptn_list); i++) {
+-		//XBL, XBL_CFG, MULTIIMGOEM, MULTIIMGQTI are handled differrently
+-               //for ufs devices so ignore them.
+-		if (is_ufs && (!strncmp(ptn_list[i],PTN_XBL,strlen(ptn_list[i]))
+-		    || !strncmp(ptn_list[i],PTN_XBL_CFG,strlen(ptn_list[i]))
+-                    || !strncmp(ptn_list[i],PTN_MULTIIMGOEM,strlen(ptn_list[i]))
+-                    || !strncmp(ptn_list[i],PTN_MULTIIMGQTI,strlen(ptn_list[i]))))
++	//Every partition with _a and _b copies, as the bootloader's own slot
++	//switch does: the QTI list lacks Motorola's A/B storsec, prov, spss,
++	//vbmeta_system, fsg and logo, and leaving those on the old slot keeps
++	//the new slot from booting. xbl/xbl_config have the same type GUID on
++	//both LUNs, so for them only the active bit moves.
++	{
++		DIR *dir = opendir(BOOT_DEV_DIR);
++		struct dirent *de;
++		struct stat st_b;
++		char path_b[PATH_MAX];
++		if (!dir) {
++			ALOGE("%s: Failed to open %s", __func__, BOOT_DEV_DIR);
++			goto error;
++		}
++		while ((de = readdir(dir)) != NULL) {
++			size_t len = strlen(de->d_name);
++			size_t sfx = strlen(AB_SLOT_A_SUFFIX);
++			if (len <= sfx || strcmp(de->d_name + len - sfx,
++						AB_SLOT_A_SUFFIX))
+ 				continue;
+-		//The partition list will be the list of _a partitions
+-		string cur_ptn = ptn_list[i];
+-		cur_ptn.append(AB_SLOT_A_SUFFIX);
+-		ptn_vec.push_back(cur_ptn);
+-
++			string prefix(de->d_name, len - sfx);
++			snprintf(path_b, sizeof(path_b), "%s/%s%s", BOOT_DEV_DIR,
++					prefix.c_str(), AB_SLOT_B_SUFFIX);
++			if (stat(path_b, &st_b))
++				continue;
++			ptn_vec.push_back(de->d_name);
++		}
++		closedir(dir);
+ 	}
+ 	//The partition map gives us info in the following format:
+ 	// [path_to_block_device_1]--><partitions on device 1>
