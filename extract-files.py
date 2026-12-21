@@ -30,7 +30,7 @@ namespace_imports = [
 ] + [f'vendor/qcom/common/{d}' for d in (
     'system/alarm', 'system/av', 'system/bt', 'system/display', 'system/gps', 'system/perf',
     'system/telephony', 'system/wfd', 'vendor/alarm', 'vendor/charging', 'vendor/display',
-    'vendor/display/5.4', 'vendor/dsprpcd', 'vendor/gps-legacy', 'vendor/perf', 'vendor/wlan-legacy',
+    'vendor/display/5.4', 'vendor/gps-legacy', 'vendor/perf', 'vendor/wlan-legacy',
 )]
 
 

@@ -162,7 +162,6 @@ apply_one "system/memory/libion"                       "libion-dmabufheap-fallba
 apply_one "hardware/motorola"                          "motorola-sensors-touchscreen-class-path.patch"
 apply_one "hardware/motorola"                          "motorola-motoactions-settingslib-a17.patch"
 apply_one "frameworks/av"                              "codec2-dmabuf-usage-fallback.patch"
-apply_one "vendor/qcom/common"                         "qcom-common-libsensorcal-libsnsapi.patch"
 apply_one "hardware/qcom/bootctrl"                     "qcom-bootctrl-split-lun-slots.patch"
 
 if [ "$applied" -gt 0 ] || [ "$warned" -gt 0 ]; then

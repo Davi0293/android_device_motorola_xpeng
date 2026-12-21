@@ -3,9 +3,15 @@
 ## Variant: RETAIL
 
 # ADSP
+vendor/bin/adsprpcd
+vendor/bin/dspservice
 vendor/bin/loadalgo
 vendor/etc/init/vendor.qti.adsprpc-guestos-service.rc
+vendor/etc/init/vendor.qti.hardware.dsp@1.0-service.rc
+vendor/etc/seccomp_policy/vendor.qti.hardware.dsp.policy
+vendor/lib64/libadsp_default_listener.so|54ac66318e62684b9f61f849f6a50f195a0e7617
 vendor/lib64/libloadalgo_stub.so
+vendor/lib64/vendor.qti.hardware.dsp@1.0.so
 
 # ADSP modules
 vendor/lib/rfsa/adsp/bm2n06.bin
@@ -53,6 +59,7 @@ vendor/lib64/hw/com.dsi.ant@1.0-impl.so
 vendor/lib64/libacdb-fts.so
 vendor/lib64/libacdbrtac.so
 vendor/lib64/libadiertac.so
+vendor/lib64/libadsprpc.so|61ff3472967e830d1235f570ab8bc55cfaeb998f
 vendor/lib64/libaudcal.so
 vendor/lib64/libqtigef.so
 
@@ -93,6 +100,11 @@ vendor/lib64/libjnihelper.so
 vendor/lib64/vendor.qti.hardware.cacert@1.0.so
 
 # CDSP
+vendor/bin/cdsprpcd
+vendor/etc/init/vendor.qti.cdsprpc-service.rc
+vendor/lib64/libcdsp_default_listener.so|b0076ab816d3c68feef245d77258d1940fe03f8e
+vendor/lib64/libcdsprpc.so|9ac5fe873923614bdbfdda75adde6920316e8a87
+vendor/lib64/libmdsprpc.so
 
 # Charger
 vendor/etc/init/vendor.qti.hardware.charger_monitor@1.0-service.rc
@@ -650,14 +662,29 @@ vendor/lib64/vendor.qti.imsrtpservice@3.0.so;MODULE_SUFFIX=_vendor
 # Sensors
 vendor/bin/hw/vendor.qti.hardware.sensorscalibrate@1.0-service
 vendor/bin/init.qcom.sensors.sh
+vendor/bin/sensors.qti
+vendor/bin/sscrpcd
+vendor/etc/init/init.vendor.sensors.rc
 vendor/etc/init/vendor.qti.hardware.sensorscalibrate@1.0-service.rc
+vendor/etc/init/vendor.sensors.qti.rc
 vendor/etc/init/vendor.sensors.sscrpcd.rc
 vendor/etc/permissions/vendor-qti-hardware-sensorscalibrate.xml
 vendor/lib64/hw/vendor.qti.hardware.sensorscalibrate@1.0-impl.so
+vendor/lib64/libsdsprpc.so|ef49d986c1f040fdf6036d579bf82e2521879baa
+vendor/lib64/libsensorcal.so
+vendor/lib64/libsensorslog.so
+vendor/lib64/libsns_device_mode_stub.so
+vendor/lib64/libsns_fastRPC_util.so
+vendor/lib64/libsns_low_lat_stream_stub.so
 vendor/lib64/libsnsapi.so
+vendor/lib64/libsnsdiaglog.so
+vendor/lib64/libssc.so
+vendor/lib64/libssc_default_listener.so
 vendor/lib64/vendor.qti.hardware.sensorscalibrate@1.0.so
 
 # Snapdragon Computer Vision Engine
+vendor/lib64/libfastcvdsp_stub.so
+vendor/lib64/libfastcvopt.so
 vendor/lib64/libscveCommon.so
 vendor/lib64/libscveCommon_stub.so
 vendor/lib64/libscveObjectSegmentation.so
@@ -1244,10 +1271,7 @@ vendor/lib64/libqcodec2_v4l2codec.so
 # system_ext/priv-app/dpmserviceapp/dpmserviceapp.apk
 # system_ext/priv-app/ims/ims.apk
 # system_ext/priv-app/qcrilmsgtunnel/qcrilmsgtunnel.apk
-# vendor/bin/adsprpcd
-# vendor/bin/cdsprpcd
 # vendor/bin/cnss-daemon
-# vendor/bin/dspservice
 # vendor/bin/hvdcp_opti
 # vendor/bin/hw/vendor.display.color@1.0-service
 # vendor/bin/init.qti.chg_policy.sh
@@ -1258,40 +1282,27 @@ vendor/lib64/libqcodec2_v4l2codec.so
 # vendor/bin/power_off_alarm|4daf3facda380ea8ef31ad3b56f1d216eec4183a
 # vendor/bin/ppd
 # vendor/bin/qdcmss
-# vendor/bin/sensors.qti
-# vendor/bin/sscrpcd
 # vendor/bin/xtra-daemon
 # vendor/etc/charger_fstab.qti
 # vendor/etc/display/DPU660.xml
 # vendor/etc/display/DPU670.xml
 # vendor/etc/display/DPU720.xml
 # vendor/etc/display/DPU7__.xml
-# vendor/etc/init/init.vendor.sensors.rc
 # vendor/etc/init/qdcmss.rc
 # vendor/etc/init/vendor.display.color@1.0-service.rc
-# vendor/etc/init/vendor.qti.cdsprpc-service.rc
-# vendor/etc/init/vendor.qti.hardware.dsp@1.0-service.rc
-# vendor/etc/init/vendor.sensors.qti.rc
 # vendor/etc/lowi.conf
 # vendor/etc/sap.conf
 # vendor/etc/sec_config
-# vendor/etc/seccomp_policy/vendor.qti.hardware.dsp.policy
 # vendor/etc/snapdragon_color_libs_config.xml
 # vendor/etc/xtwifi.conf
-# vendor/lib64/libadsp_default_listener.so|54ac66318e62684b9f61f849f6a50f195a0e7617
-# vendor/lib64/libadsprpc.so|61ff3472967e830d1235f570ab8bc55cfaeb998f
 # vendor/lib64/libaoa.so
 # vendor/lib64/libcdfw.so
 # vendor/lib64/libcdfw_remote_api.so
-# vendor/lib64/libcdsp_default_listener.so|b0076ab816d3c68feef245d77258d1940fe03f8e
-# vendor/lib64/libcdsprpc.so|9ac5fe873923614bdbfdda75adde6920316e8a87
 # vendor/lib64/libdataitems.so
 # vendor/lib64/libdisp-aba.so
 # vendor/lib64/libdisplayqos.so
 # vendor/lib64/libdisplayskuutils.so
 # vendor/lib64/libdpps.so
-# vendor/lib64/libfastcvdsp_stub.so
-# vendor/lib64/libfastcvopt.so
 # vendor/lib64/libhdr_tm.so
 # vendor/lib64/libizat_client_api.so
 # vendor/lib64/libizat_core.so
@@ -1302,7 +1313,6 @@ vendor/lib64/libqcodec2_v4l2codec.so
 # vendor/lib64/liblocationservice.so
 # vendor/lib64/liblocationservice_glue.so
 # vendor/lib64/liblowi_client.so
-# vendor/lib64/libmdsprpc.so
 # vendor/lib64/libminksocket.so
 # vendor/lib64/libqcc_file_agent.so
 # vendor/lib64/libqdcm-mode-parser.so
@@ -1315,17 +1325,8 @@ vendor/lib64/libqcodec2_v4l2codec.so
 # vendor/lib64/libsdm-diag.so
 # vendor/lib64/libsdm-disp-vndapis.so
 # vendor/lib64/libsdmextension.so
-# vendor/lib64/libsdsprpc.so|ef49d986c1f040fdf6036d579bf82e2521879baa
-# vendor/lib64/libsensorcal.so
-# vendor/lib64/libsensorslog.so
 # vendor/lib64/libsnapdragoncolor-manager.so
 # vendor/lib64/libsnapdragoncolor-qdcm.so
-# vendor/lib64/libsns_device_mode_stub.so
-# vendor/lib64/libsns_fastRPC_util.so
-# vendor/lib64/libsns_low_lat_stream_stub.so
-# vendor/lib64/libsnsdiaglog.so
-# vendor/lib64/libssc.so
-# vendor/lib64/libssc_default_listener.so
 # vendor/lib64/libtinyxml2_1.so
 # vendor/lib64/libxtadapter.so
 # vendor/lib64/vendor.display.color@1.0.so
@@ -1344,7 +1345,6 @@ vendor/lib64/libqcodec2_v4l2codec.so
 # vendor/lib64/vendor.qti.gnss@4.0.so
 # vendor/lib64/vendor.qti.gnss@4.1.so
 # vendor/lib64/vendor.qti.gnss@4.2.so
-# vendor/lib64/vendor.qti.hardware.dsp@1.0.so
 # vendor/lib64/vendor.qti.hardware.qccsyshal@1.0.so
 
 # Built from source by AOSPA instead (same install path):

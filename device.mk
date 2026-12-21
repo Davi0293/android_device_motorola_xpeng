@@ -41,6 +41,7 @@ $(call inherit-product, $(SRC_TARGET_DIR)/product/developer_gsi_keys.mk)
 # component and vendor/motorola/xpeng ship the same blob, AOSPA's copy is used and ours is dropped from
 # proprietary-files.txt. Kept from our own vendor instead:
 #  - adreno:              the Adreno 863.1 stack + xpvk Vulkan 1.4 wrapper (blob-patches/)
+#  - dsprpcd:             6.6 upstream fastrpc uses /dev/fastrpc-* nodes (AOSPA's libs only know /dev/*dsprpc-smd)
 #  - media:               the codec2 v4l2 stack the 6.6 video driver needs (patched libqcodec2_v4l2codec)
 #  - keymaster, qseecomd: must match this device's TrustZone firmware
 #  - init:                the device's own 6.6 init scripts (rootdir/)
@@ -52,7 +53,6 @@ TARGET_COMMON_QTI_COMPONENTS := \
     bt \
     charging \
     display \
-    dsprpcd \
     gps \
     overlay \
     perf \

@@ -524,6 +524,7 @@ firmware_directories /vendor/firmware_mnt/image/
 # Linux 6.6: the upstream FastRPC driver's nodes (the downstream /dev/{a,s}dsprpc-smd names are gone). Daemons:
 # adsprpcd system/media, audioadsprpcd media/media, sscrpcd (vendor.sensors) system/system, cdsprpcd system/system
 /dev/fastrpc-adsp-secure   0664   system     media
+/dev/fastrpc-sdsp          0660   system     system
 /dev/fastrpc-sdsp-secure   0660   system     system
 /dev/fastrpc-cdsp-secure   0660   system     system
 /dev/fastrpc-cdsp          0666   system     system
