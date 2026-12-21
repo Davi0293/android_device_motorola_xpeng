@@ -63,3 +63,11 @@ sh_binary {
     src: "xpeng-gamesched.sh",
     vendor: true,
 }
+
+// Saves Wi-Fi firmware / remoteproc devcoredumps to /data/vendor/ssrdump on debug kernels
+// (qcom_ramdump.enable_dump_collection=1); exits at once on release kernels.
+sh_binary {
+    name: "xpeng-crashdump.sh",
+    src: "xpeng-crashdump.sh",
+    vendor: true,
+}

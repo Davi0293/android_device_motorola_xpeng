@@ -90,6 +90,17 @@ service vendor.xpeng-gamesched-off /vendor/bin/xpeng-gamesched.sh off
     disabled
     oneshot
 
+# Firmware crash dumps (debug kernels only: the script exits unless qcom_ramdump collects dumps).
+# Tester sends: adb pull /data/vendor/ssrdump
+on post-fs-data
+    mkdir /data/vendor/ssrdump 0770 root system
+
+service vendor.xpeng-crashdump /vendor/bin/xpeng-crashdump.sh
+    class late_start
+    user root
+    group system
+    oneshot
+
 on property:vendor.boot_completed=1 && property:vendor.xpeng.thermal_active=gaming
     start vendor.xpeng-gamesched
 

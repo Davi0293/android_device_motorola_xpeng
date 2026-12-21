@@ -407,6 +407,7 @@ PRODUCT_PACKAGES += \
     init.xpeng.fingerprint.rc \
     init.xpeng.rc \
     xpeng-fingerprint-unavailable.xml \
+    xpeng-crashdump.sh \
     xpeng-fingerprint.xml \
     xpeng-gamesched.sh
 
