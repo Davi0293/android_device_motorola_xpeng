@@ -217,6 +217,12 @@ persist.vendor.ims.vt.enableadb=1
 # Incremental FS
 ro.incremental.enable=true
 
+# Mediaserver
+# The QTI "media" component (not used here) sets this; without it init imports
+# mediaserver.64bit_false.rc, whose /system/bin/mediaserver32 doesn't exist on this
+# 64-bit-only build, so media.player never starts and Setup hangs on its first screen.
+ro.mediaserver.64b.enable=true
+
 # Perf
 ro.vendor.extension_library=libqti-perfd-client.so
 
