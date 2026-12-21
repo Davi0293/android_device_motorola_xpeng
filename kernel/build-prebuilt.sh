@@ -11,7 +11,7 @@
 #     Image  System.map  .config  Module.symvers
 #     dtbs/lahaina-moto-base-v2.1.dtb  dtbs/dtbo.img
 #     vendor_ramdisk/*.ko   first-stage + recovery modules and their dependencies
-#     vendor_dlkm/*.ko      every other module
+#     vendor_dlkm/*.ko      every module first-stage init doesn't load (recovery-only ones are in both)
 #     kernel-headers/       uapi headers (kernel + techpacks) for the source-built HALs
 #     Android.bp            kernel header libraries (qti_kernel_headers, ...)
 #
@@ -144,16 +144,27 @@ want = names("modules.load.vendor_boot") + names("modules.load.recovery")
 missing = sorted({m for m in want if m not in deps})
 if missing:
     sys.exit("build-prebuilt: ERROR: first-stage/recovery modules not built: " + " ".join(missing))
-ramdisk, todo = set(), list(want)
-while todo:
-    m = todo.pop()
-    if m not in ramdisk:
-        ramdisk.add(m)
-        todo.extend(deps[m])
+def closure(start):
+    seen, todo = set(), list(start)
+    while todo:
+        m = todo.pop()
+        if m not in seen:
+            seen.add(m)
+            todo.extend(deps[m])
+    return seen
+# vendor_ramdisk: first-stage and recovery modules with their dependencies. vendor_dlkm: every
+# module that first-stage init doesn't load, so recovery-only ones (msm_drm, qmi_helpers,
+# pmic_glink...) are in both: second-stage modprobe only sees /vendor_dlkm, and without them
+# the display composer had no DRM device.
+first = closure(names("modules.load.vendor_boot"))
+ramdisk = closure(want)
 for m in deps:
-    shutil.copy2(os.path.join(mods, m), os.path.join(dest, "vendor_ramdisk" if m in ramdisk else "vendor_dlkm"))
+    if m in ramdisk:
+        shutil.copy2(os.path.join(mods, m), os.path.join(dest, "vendor_ramdisk"))
+    if m not in first:
+        shutil.copy2(os.path.join(mods, m), os.path.join(dest, "vendor_dlkm"))
 absent = [m for m in names("modules.load") if m not in deps]
-print(f"build-prebuilt: modules: {len(ramdisk)} vendor_ramdisk, {len(deps) - len(ramdisk)} vendor_dlkm")
+print(f"build-prebuilt: modules: {len(ramdisk)} vendor_ramdisk, {len(deps) - len(first)} vendor_dlkm")
 if absent:
     print("build-prebuilt: WARNING: modules.load names not built: " + " ".join(absent))
 EOF
