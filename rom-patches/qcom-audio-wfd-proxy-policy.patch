@@ -1,0 +1,22 @@
+diff --git a/configs/common/audio_policy_configuration.xml b/configs/common/audio_policy_configuration.xml
+index 78b507350..91a47b102 100644
+--- a/configs/common/audio_policy_configuration.xml
++++ b/configs/common/audio_policy_configuration.xml
+@@ -167,6 +167,8 @@
+                     <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                              samplingRates="44100,48000,88200,96000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+                 </devicePort>
++                <devicePort tagName="Proxy" type="AUDIO_DEVICE_OUT_PROXY" role="sink">
++                </devicePort>
+                 <devicePort tagName="Built-In Mic" type="AUDIO_DEVICE_IN_BUILTIN_MIC" role="source">
+                 </devicePort>
+                 <devicePort tagName="Built-In Back Mic" type="AUDIO_DEVICE_IN_BACK_MIC" role="source">
+@@ -217,6 +219,8 @@
+                        sources="primary output,deep_buffer,compressed_offload,voip_rx"/>
+                 <route type="mix" sink="BT A2DP Speaker"
+                        sources="primary output,deep_buffer,compressed_offload,voip_rx"/>
++                <route type="mix" sink="Proxy"
++                       sources="primary output,raw,deep_buffer,compressed_offload"/>
+             </routes>
+         </module>
+ 

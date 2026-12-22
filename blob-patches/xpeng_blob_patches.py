@@ -176,6 +176,72 @@ def wfd_tinyalsa_capture(b: bytearray) -> None:
     b[WFD_MMSRC_SITE:WFD_MMSRC_SITE + len(new)] = new
 
 
+# ---- wfd-lahaina-v4l2: adapt nothing_phone2 (taro) arm64 libwfdcodecv4l2_proprietary.so to lahaina msm-vidc.ko
+# SM8350/lahaina vendor trees only shipped 32-bit WFD; our 64-bit-only ROM pulls nothing_phone2 (taro/iris2) WFD blobs
+# whose V4L2 encoder wrapper targets taro's qcom/opensource/video-driver UAPI rather than lahaina's techpack/video
+# (xpeng/techpack/video/include/uapi/vidc/media/msm_vidc_utils.h + msm_venc.c + msm_vidc.c):
+#   1. V4L2_PIX_FMT_NV12_UBWC: 'Q12C' (0x43323151) -> 'Q128' (0x38323151) in VIDIOC_S_FMT and VIDIOC_ENUM_FRAMESIZES.
+#   2. Memory mode: V4L2_MEMORY_DMABUF (4) -> V4L2_MEMORY_USERPTR (2) in REQBUFS (.rodata + streamOFF), DQBUF, QBUF,
+#      with dma-buf fd and data_offset in planes[0].reserved[0..1] (+0x14/+0x18 = MSM_VIDC_BUFFER_FD/DATA_OFFSET).
+#   3. VIDEO_SECURE CID (0x992001 -> 0x992010): always send with val=mSecureSession (0 or 1), because msm_venc_init
+#      defaults INPUT_PORT.num_planes=2 on VPU_VERSION_IRIS2 (lahaina) and VIDEO_SECURE s_ctrl (EXECUTE_ON_WRITE)
+#      resets num_planes=1 for single-plane input buffers without CVP extradata.
+#   4. VIDIOC_S_SELECTION: unsupported (-ENOTTY) on lahaina; full-frame {0,0,w,h} crop is already default -> mov w0, wzr.
+#   5. Runtime FPS (processExecuteRuntimeCmd): VIDIOC_S_PARM unsupported -> VIDIOC_S_CTRL V4L2_CID_MPEG_VIDC_VIDEO_FRAME_RATE
+#      (0x992077) with Q16 value (fps << 16).
+#   6. Vendor CIDs: LOWLATENCY (0x992003->0x992038), VUI_TIMING_INFO (0x992032->0x992013), AU_DELIMITER (0x9909e7->0x99200e),
+#      PRIORITY (0x99202a->0x992034), disableTimestampBasedRC (0x99200d val=0 -> 0x99207b val=1, inverted polarity).
+#   7. setQPRange: lahaina has no H264_MIN/MAX_QP; uses HEVC_MIN/MAX_QP (0x990b58/59) for both H.264 and HEVC with
+#      packed (b_qp<<16)|(p_qp<<8)|i_qp.
+# Text and rodata vaddr == file offset in this library. Verified live on xpeng (2026-12-21, Enforcing, 1100 frames
+# encoded at 7.1 ms avg, 0 msm_vidc errors, video + audio working on LG webOS TV).
+WFD_V4L2_SHA256 = '36699f3eb45309f1b85540ef046e0559a13b2aada17cb298ef9e8a08eb7e9694'
+WFD_V4L2_SITES = (
+    ('reqbufs_rodata_in',  0x4804, '04000000', '02000000'),
+    ('reqbufs_rodata_out', 0x480c, '04000000', '02000000'),
+    ('streamoff_mem_cap',  0x8538, '88008052', '48008052'),
+    ('streamoff_mem_out',  0x8790, '88008052', '48008052'),
+    ('nv12_ubwc_s_fmt',    0x9760, '4866a872', '4806a772'),
+    ('video_secure',       0x993c, '49080034280084d22813a0f22800c0f2', '080284d22813a0f2088109aa1f2003d5'),
+    ('s_selection_skip',   0x9a7c, 'f5150094', 'e0031f2a'),
+    ('nv12_ubwc_enum_fs',  0x9fe8, '4866a872', '4806a772'),
+    ('dqbuf_mem_cap',      0xa304, '88008052', '48008052'),
+    ('dqbuf_mem_out',      0xa55c, '88008052', '48008052'),
+    ('low_latency_cid',    0xb3b8, '680084d2', '080784d2'),
+    ('fps_s_ctrl',         0xb618,
+     'e823009100e4006f1f410cf800418b3c00418a3c0041893c0041883c28018052e80b00b9',
+     'e80e84522813a072893e1053e8270129600240b981c38a520101b872e223009119000014'),
+    ('vui_timing_cid',     0xbc80, '480684d2', '680284d2'),
+    ('qp_range_jmp',       0xc25c, '5f050071', '33000014'),
+    ('qp_range_body',      0xc328,
+     '2a4c81522a13a072ea27012949050011e9230229600240b981c38a52e22300910101b872f6230091c00b0094f403002aa0ef8252',
+     '4a0500515f050071a80600542921092a2921092a0821082a0821082a0b6b81522b13a0726a050011eb270129ea230229cbffff17'),
+    ('rc_ts_disable',      0xc780, '840a0094e0001036c1ffff90a2fffff0', '680f84d22813a0f22800c0f207000014'),
+    ('au_delimiter_cid',   0xca44, 'e83c81d2', 'c80184d2'),
+    ('priority_cid',       0xcb9c, '48058452', '88068452'),
+    ('out_qbuf_mem',       0xdf68, '8b008052', '4b008052'),
+    ('out_qbuf_fd',        0xdf80, 'e96b00b9', 'e97700b9'),
+    ('out_qbuf_off',       0xdf88, 'e97300b9', 'e97b00b9'),
+    ('in_qbuf_fd',         0xe7f8, 'f58b00b9', 'f59700b9'),
+    ('in_qbuf_mem',        0xe804, '8a008052', '4a008052'),
+    ('in_qbuf_off',        0xe80c, 'e89300b9', 'e89b00b9'),
+)
+
+
+def wfd_lahaina_v4l2(b: bytearray) -> None:
+    h = sha256(b).hexdigest()
+    if h != WFD_V4L2_SHA256:
+        raise ValueError(f'wfd-lahaina-v4l2: input sha256 {h} is not the nothing_phone2 arm64 libwfdcodecv4l2_proprietary.so')
+    for name, off, old_hex, new_hex in WFD_V4L2_SITES:
+        old, new = bytes.fromhex(old_hex), bytes.fromhex(new_hex)
+        assert len(old) == len(new), name
+        if bytes(b[off:off + len(old)]) != old:
+            raise ValueError(f'wfd-lahaina-v4l2: {name} at {off:#x}: original bytes differ')
+    for name, off, old_hex, new_hex in WFD_V4L2_SITES:
+        new = bytes.fromhex(new_hex)
+        b[off:off + len(new)] = new
+
+
 FIXES = {
     'gles863-fsr': lambda b, f: gles863_fsr(b),
     'vk863-zclamp': lambda b, f: vk863_zclamp(b),
@@ -183,6 +249,7 @@ FIXES = {
     'camera-cl-nv12-512': lambda b, f: camera_cl_nv12_512(b, f.split('/')[-1]),
     'qc2-v4l2-ts-underflow': lambda b, f: qc2_v4l2_ts_underflow(b),
     'wfd-tinyalsa-capture': lambda b, f: wfd_tinyalsa_capture(b),
+    'wfd-lahaina-v4l2': lambda b, f: wfd_lahaina_v4l2(b),
 }
 
 

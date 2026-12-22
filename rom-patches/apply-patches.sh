@@ -103,6 +103,14 @@ is_already_fixed() {
             [ -f "$repo/media/codec2/vndk/C2Store.cpp" ] &&
                 grep -q 'usageInfo->m.heapName\[0\]' "$repo/media/codec2/vndk/C2Store.cpp"
             ;;
+        qcom-audio-wfd-proxy-policy.patch)
+            [ -f "$repo/configs/common/audio_policy_configuration.xml" ] &&
+                grep -q 'AUDIO_DEVICE_OUT_PROXY' "$repo/configs/common/audio_policy_configuration.xml"
+            ;;
+        qcom-power-quiet-adpf.patch)
+            [ -f "$repo/PowerHintSession.cpp" ] &&
+                grep -q 'sCpuBoostUnsupported' "$repo/PowerHintSession.cpp"
+            ;;
         *)
             return 1
             ;;
@@ -163,6 +171,8 @@ apply_one "hardware/motorola"                          "motorola-sensors-touchsc
 apply_one "hardware/motorola"                          "motorola-motoactions-settingslib-a17.patch"
 apply_one "frameworks/av"                              "codec2-dmabuf-usage-fallback.patch"
 apply_one "hardware/qcom/bootctrl"                     "qcom-bootctrl-split-lun-slots.patch"
+apply_one "vendor/qcom/opensource/audio-hal/primary-hal" "qcom-audio-wfd-proxy-policy.patch"
+apply_one "vendor/qcom/opensource/power"               "qcom-power-quiet-adpf.patch"
 
 if [ "$applied" -gt 0 ] || [ "$warned" -gt 0 ]; then
     log "done: applied=$applied skipped=$skipped warnings=$warned"

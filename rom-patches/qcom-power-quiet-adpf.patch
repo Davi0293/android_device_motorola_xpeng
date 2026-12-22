@@ -1,0 +1,84 @@
+diff --git a/PowerHintSession.cpp b/PowerHintSession.cpp
+index a8e25ca..2a9b2dc 100644
+--- a/PowerHintSession.cpp
++++ b/PowerHintSession.cpp
+@@ -76,9 +76,15 @@ bool PowerHintSessionImpl::perfBoost(int boostVal, int hintType) {
+ 
+     tBoostSum = validateBoost(boostVal, tBoostSum);
+     if (tBoostSum != 0) {
++        static bool sCpuBoostUnsupported = false;
++        if (sCpuBoostUnsupported) {
++            return false;
++        }
+         mHandlePerfHint = perf_hint_enable(CPU_BOOST_HINT, tBoostSum);
+         if (mHandlePerfHint < 0) {
+-            LOG(ERROR) << "Unable to acquire Perf hint for" << CPU_BOOST_HINT;
++            sCpuBoostUnsupported = true;
++            LOG(WARNING) << "Perf hint 0x" << std::hex << CPU_BOOST_HINT
++                         << std::dec << " unsupported by perf HAL; disabling ADPF CPU boost hints";
+             return false;
+         }
+     }
+@@ -309,7 +315,7 @@ double PowerHintSessionImpl::nextSupportedFPS(double fps) {
+ 
+ ndk::ScopedAStatus PowerHintSessionImpl::updateTargetWorkDuration(int64_t in_targetDurationNanos){
+     // TODO: top app is game check
+-    LOG(INFO) << "PowerHintSessionImpl::updateTargetWorkDuration: " << in_targetDurationNanos;
++    if (mDebug) LOG(INFO) << "PowerHintSessionImpl::updateTargetWorkDuration: " << in_targetDurationNanos;
+     if (in_targetDurationNanos <= 0) {
+         LOG(ERROR) << "Invalid target work duration";
+         return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+@@ -326,7 +332,7 @@ ndk::ScopedAStatus PowerHintSessionImpl::updateTargetWorkDuration(int64_t in_tar
+ 
+ ndk::ScopedAStatus PowerHintSessionImpl::reportActualWorkDuration(const std::vector<::aidl::android::hardware::power::WorkDuration>& in_durations){
+     // TODO: top app is game check
+-    LOG(INFO) << "PowerHintSessionImpl::reportActualWorkDuration: ";
++    if (mDebug) LOG(INFO) << "PowerHintSessionImpl::reportActualWorkDuration: ";
+     int64_t targetWorkDurationNanos = mTargetWorkDurationNanos;
+     if (targetWorkDurationNanos == -1 || in_durations.empty()) {
+         return ndk::ScopedAStatus::ok();
+@@ -353,7 +359,7 @@ ndk::ScopedAStatus PowerHintSessionImpl::reportActualWorkDuration(const std::vec
+     return ndk::ScopedAStatus::ok();
+ }
+ ndk::ScopedAStatus PowerHintSessionImpl::pause(){
+-    LOG(INFO) << "PowerHintSessionImpl::pause ";
++    if (mDebug) LOG(INFO) << "PowerHintSessionImpl::pause ";
+     if (isSessionAlive(this)) {
+         sendHint(aidl::android::hardware::power::SessionHint::CPU_LOAD_RESET);
+         setSessionActivity(this, false);
+@@ -361,7 +367,7 @@ ndk::ScopedAStatus PowerHintSessionImpl::pause(){
+     return ndk::ScopedAStatus::ok();
+ }
+ ndk::ScopedAStatus PowerHintSessionImpl::resume(){
+-    LOG(INFO) << "PowerHintSessionImpl::resume ";
++    if (mDebug) LOG(INFO) << "PowerHintSessionImpl::resume ";
+     if (isSessionAlive(this)) {
+         sendHint(aidl::android::hardware::power::SessionHint::CPU_LOAD_RESUME);
+         setSessionActivity(this, true);
+@@ -369,7 +375,7 @@ ndk::ScopedAStatus PowerHintSessionImpl::resume(){
+     return ndk::ScopedAStatus::ok();
+ }
+ ndk::ScopedAStatus PowerHintSessionImpl::close(){
+-    LOG(INFO) << "PowerHintSessionImpl::close ";
++    if (mDebug) LOG(INFO) << "PowerHintSessionImpl::close ";
+     if (isSessionAlive(this)) {
+         sendHint(aidl::android::hardware::power::SessionHint::CPU_LOAD_RESET);
+         taskLoadBoost(LOAD_RESET);
+@@ -384,7 +390,7 @@ ndk::ScopedAStatus PowerHintSessionImpl::close(){
+     return ndk::ScopedAStatus::ok();
+ }
+ ndk::ScopedAStatus PowerHintSessionImpl::sendHint(aidl::android::hardware::power::SessionHint hint){
+-    LOG(INFO) << "PowerHintSessionImpl::sendHint ";
++    if (mDebug) LOG(INFO) << "PowerHintSessionImpl::sendHint ";
+     if (!isSessionActive(this))
+         return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
+     switch (hint)
+@@ -410,7 +416,7 @@ ndk::ScopedAStatus PowerHintSessionImpl::sendHint(aidl::android::hardware::power
+     return ndk::ScopedAStatus::ok();
+ }
+ ndk::ScopedAStatus PowerHintSessionImpl::setThreads(const std::vector<int32_t>& threadIds){
+-    LOG(INFO) << "PowerHintSessionImpl::setThreads " << printThreads(threadIds, static_cast<int>(threadIds.size()));
++    if (mDebug) LOG(INFO) << "PowerHintSessionImpl::setThreads " << printThreads(threadIds, static_cast<int>(threadIds.size()));
+     if (threadIds.size() == 0) {
+         LOG(ERROR) << "Threads list is empty";
+         return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
