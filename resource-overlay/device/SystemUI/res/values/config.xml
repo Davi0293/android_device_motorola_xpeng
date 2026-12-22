@@ -23,4 +23,7 @@
 
     <!-- Doze: does the double tap sensor need a proximity check? -->
     <bool name="doze_double_tap_proximity_check">true</bool>
+
+    <!-- IPS LCD panel does not support low-power DOZE display state. -->
+    <bool name="doze_display_state_supported">false</bool>
 </resources>
