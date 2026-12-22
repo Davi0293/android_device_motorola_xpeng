@@ -19,14 +19,22 @@ class SummaryProvider : ContentProvider() {
         val key = extras?.getString("com.android.settings.keyhint")
             ?: arg?.let { Uri.parse(it).lastPathSegment }
         return Bundle().apply {
-            val summary = if (key == "touch_polling" || key == "xpeng_touch_polling") {
-                val rate = TouchPolling.shortLabel(ctx, TouchPolling.defaultHz())
-                val apps = TouchAppRates.all(ctx).size
-                if (apps == 0) rate else ctx.resources.getQuantityString(R.plurals.tile_summary_apps, apps, rate, apps)
-            } else {
-                val profile = ctx.getString(ThermalProfiles.default().title)
-                val apps = AppProfiles.all(ctx).size
-                if (apps == 0) profile else ctx.resources.getQuantityString(R.plurals.tile_summary_apps, apps, profile, apps)
+            val summary = when (key) {
+                "touch_polling", "xpeng_touch_polling" -> {
+                    val rate = TouchPolling.shortLabel(ctx, TouchPolling.defaultHz())
+                    val apps = TouchAppRates.all(ctx).size
+                    if (apps == 0) rate else ctx.resources.getQuantityString(R.plurals.tile_summary_apps, apps, rate, apps)
+                }
+                "refresh_rate", "xpeng_refresh_rate" -> {
+                    val apps = AppRefreshRates.all(ctx).size
+                    if (apps == 0) ctx.getString(R.string.refresh_apps_entry_none)
+                    else ctx.resources.getQuantityString(R.plurals.refresh_apps_entry_count, apps, apps)
+                }
+                else -> {
+                    val profile = ctx.getString(ThermalProfiles.default().title)
+                    val apps = AppProfiles.all(ctx).size
+                    if (apps == 0) profile else ctx.resources.getQuantityString(R.plurals.tile_summary_apps, apps, profile, apps)
+                }
             }
             putString("com.android.settings.summary", summary)
         }

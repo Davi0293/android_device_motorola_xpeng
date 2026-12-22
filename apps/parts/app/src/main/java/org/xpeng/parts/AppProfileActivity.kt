@@ -127,3 +127,67 @@ fun TouchAppRateScreen(pkg: String, label: String, onBack: () -> Unit) {
         item { Footer(stringResource(R.string.touch_app_footer)) }
     }
 }
+
+/** One app's display refresh rate: follow the system setting or set a custom peak Hz (+ optional VRR lock). */
+class RefreshAppRateActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        val pkg = intent.getStringExtra(AppProfileActivity.EXTRA_PACKAGE)
+        val label = pkg?.let {
+            runCatching { packageManager.getApplicationInfo(it, 0).loadLabel(packageManager).toString() }.getOrNull()
+        }
+        if (pkg == null || label == null) {
+            finish()
+            return
+        }
+        setContent { XpengTheme { RefreshAppRateScreen(pkg, label, onBack = { finish() }) } }
+    }
+}
+
+@Composable
+fun RefreshAppRateScreen(pkg: String, label: String, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val supported = remember { RefreshRates.supportedRates(context) }
+    val globalLabel = remember { RefreshRates.currentGlobalLabel(context) }
+    var chosen by remember { mutableStateOf(AppRefreshRates.get(context, pkg)) }
+    val options: List<Int?> = listOf(null) + supported
+
+    SettingsPage(stringResource(R.string.refresh_apps_title), onBack) {
+        item { AppHeader(pkg, label) }
+        itemsIndexed(options, key = { _, hz -> hz?.toString() ?: "default" }) { index, hz ->
+            RadioPreference(
+                title = if (hz == null) stringResource(R.string.app_default_option)
+                else stringResource(R.string.touch_polling_hz, hz),
+                summary = if (hz == null) stringResource(R.string.refresh_app_default_desc, globalLabel) else null,
+                selected = chosen?.hz == hz,
+                pos = Pos.of(index, options.size),
+            ) {
+                if (chosen?.hz == hz) return@RadioPreference
+                val next = hz?.let {
+                    RefreshRateRule(it, locked = (chosen?.locked == true) && it > RefreshRates.MIN_SUPPORTED_HZ)
+                }
+                chosen = next
+                AppRefreshRates.set(context, pkg, next)
+            }
+        }
+        val activeRule = chosen
+        if (activeRule != null && activeRule.hz > RefreshRates.MIN_SUPPORTED_HZ) {
+            item { CategoryTitle(stringResource(R.string.refresh_app_category_behavior)) }
+            item {
+                SwitchPreference(
+                    title = stringResource(R.string.refresh_app_lock_title),
+                    summary = stringResource(R.string.refresh_app_lock_desc, activeRule.hz),
+                    checked = activeRule.locked,
+                    pos = Pos.SINGLE,
+                    onCheckedChange = { locked ->
+                        val next = activeRule.copy(locked = locked)
+                        chosen = next
+                        AppRefreshRates.set(context, pkg, next)
+                    },
+                )
+            }
+        }
+        item { Footer(stringResource(R.string.refresh_app_footer)) }
+    }
+}

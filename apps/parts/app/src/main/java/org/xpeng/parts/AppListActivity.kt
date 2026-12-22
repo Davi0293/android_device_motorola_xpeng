@@ -200,3 +200,80 @@ private fun LazyListScope.touchAppItems(
         onClick = { open(app) },
     )
 }
+
+/** Settings > Display > Refresh rate > Per-app refresh rate: launchable apps, customized ones first. */
+class RefreshAppListActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        setContent { XpengTheme { RefreshAppListScreen(onBack = { finish() }) } }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun RefreshAppListScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val apps by produceState<List<AppEntry>?>(null) { value = withContext(Dispatchers.IO) { loadApps(context) } }
+    var assigned by remember { mutableStateOf(AppRefreshRates.all(context)) }
+    var globalLabel by remember { mutableStateOf(RefreshRates.currentGlobalLabel(context)) }
+    LifecycleResumeEffect(Unit) {
+        assigned = AppRefreshRates.all(context)
+        globalLabel = RefreshRates.currentGlobalLabel(context)
+        onPauseOrDispose { }
+    }
+    var query by rememberSaveable { mutableStateOf("") }
+    val open = { app: AppEntry ->
+        context.startActivity(Intent(context, RefreshAppRateActivity::class.java).putExtra(AppProfileActivity.EXTRA_PACKAGE, app.pkg))
+    }
+
+    SettingsPage(stringResource(R.string.refresh_apps_title), onBack) {
+        item { SearchField(query, { query = it }, stringResource(R.string.apps_search)) }
+        val list = apps
+        if (list == null) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
+            }
+            return@SettingsPage
+        }
+        val q = query.trim()
+        val shown = if (q.isEmpty()) list else list.filter { it.label.contains(q, ignoreCase = true) || it.pkg.contains(q, ignoreCase = true) }
+        val custom = shown.filter { it.pkg in assigned }
+        val others = shown.filter { it.pkg !in assigned }
+        if (custom.isNotEmpty()) {
+            item { CategoryTitle(stringResource(R.string.refresh_apps_category_custom), first = true) }
+            refreshAppItems(custom, assigned, globalLabel, open)
+        }
+        if (others.isNotEmpty()) {
+            item { CategoryTitle(stringResource(R.string.apps_category_all), first = custom.isEmpty()) }
+            refreshAppItems(others, assigned, globalLabel, open)
+        }
+        if (shown.isEmpty()) {
+            item {
+                Text(
+                    stringResource(R.string.apps_none_found),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 24.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun LazyListScope.refreshAppItems(
+    list: List<AppEntry>,
+    assigned: Map<String, RefreshRateRule>,
+    globalLabel: String,
+    open: (AppEntry) -> Unit,
+) = itemsIndexed(list, key = { _, app -> app.pkg }) { index, app ->
+    val context = LocalContext.current
+    val own = assigned[app.pkg]
+    Preference(
+        title = app.label,
+        summary = if (own != null) RefreshRates.ruleLabel(context, own)
+        else stringResource(R.string.app_uses_default, globalLabel),
+        pos = Pos.of(index, list.size),
+        leading = { AppIcon(app.pkg, 36.dp) },
+        onClick = { open(app) },
+    )
+}

@@ -52,6 +52,45 @@ object TouchAppRates {
     }
 }
 
+/** Per-app display refresh rate: package -> RefreshRateRule (null = follow system refresh rate). */
+object AppRefreshRates {
+    private const val FILE = "refresh_app_rates"
+
+    private fun prefs(ctx: Context): SharedPreferences =
+        ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    private fun parse(raw: String?, supported: List<Int>): RefreshRateRule? {
+        val parts = raw?.split(':') ?: return null
+        val hz = parts.getOrNull(0)?.toIntOrNull()?.takeIf { it in supported } ?: return null
+        val locked = parts.getOrNull(1) == "1" && hz > RefreshRates.MIN_SUPPORTED_HZ
+        return RefreshRateRule(hz, locked)
+    }
+
+    fun all(ctx: Context): Map<String, RefreshRateRule> {
+        val supported = RefreshRates.supportedRates(ctx)
+        return prefs(ctx).all.mapNotNull { (pkg, v) ->
+            parse(v as? String, supported)?.let { pkg to it }
+        }.toMap()
+    }
+
+    fun get(ctx: Context, pkg: String): RefreshRateRule? =
+        parse(prefs(ctx).getString(pkg, null), RefreshRates.supportedRates(ctx))
+
+    /** null = the app follows the system refresh rate */
+    fun set(ctx: Context, pkg: String, rule: RefreshRateRule?) {
+        val supported = RefreshRates.supportedRates(ctx)
+        prefs(ctx).edit().apply {
+            if (rule == null || rule.hz !in supported) {
+                remove(pkg)
+            } else {
+                val lockFlag = if (rule.locked && rule.hz > RefreshRates.MIN_SUPPORTED_HZ) 1 else 0
+                putString(pkg, "${rule.hz}:$lockFlag")
+            }
+        }.apply()
+        PerAppThermal.refresh()
+    }
+}
+
 /**
  * Makes vendor.xpeng.thermal_active follow the foreground app. Runs in this app's persistent process (started by
  * the system after unlock, restarted if it dies). Foreground changes come from ActivityManager's uid importance
@@ -108,7 +147,7 @@ object PerAppThermal {
         val getImportance = runCatching {
             ActivityManager::class.java.getMethod("getUidImportance", Int::class.javaPrimitiveType)
         }.getOrNull() ?: return
-        for (pkg in AppProfiles.all(c).keys + TouchAppRates.all(c).keys) {
+        for (pkg in AppProfiles.all(c).keys + TouchAppRates.all(c).keys + AppRefreshRates.all(c).keys) {
             val uid = runCatching { c.packageManager.getPackageUid(pkg, 0) }.getOrNull() ?: continue
             val importance = runCatching { getImportance.invoke(am, uid) as Int }.getOrNull() ?: continue
             if (importance <= IMPORTANCE_FOREGROUND) foreground.add(uid)
@@ -156,5 +195,11 @@ object PerAppThermal {
             val ok = SysProp.set(TouchPolling.ACTIVE, wantTouch)
             Log.i(TAG, "active touch polling -> $wantTouch Hz" + if (ok) "" else " (refused)")
         }
+
+        val refreshAssigned = AppRefreshRates.all(c)
+        val targetRefresh = foreground.reversed().firstNotNullOfOrNull { uid ->
+            pm.getPackagesForUid(uid)?.firstNotNullOfOrNull { refreshAssigned[it] }
+        }
+        RefreshRates.applyForForeground(c, targetRefresh)
     }
 }

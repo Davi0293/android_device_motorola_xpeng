@@ -65,4 +65,17 @@
     <string name="touch_app_custom_toggle">Use custom polling rate</string>
     <string name="touch_app_default_desc">Follows the default rate, now %1$s</string>
     <string name="touch_app_footer">Used while this app is on screen, including split screen and picture-in-picture. Everywhere else, the default polling rate applies.</string>
+    <string name="refresh_apps_title">Per-app refresh rate</string>
+    <string name="refresh_apps_entry_none">Set a custom display refresh rate for individual apps</string>
+    <plurals name="refresh_apps_entry_count">
+        <item quantity="one">%d app has its own refresh rate</item>
+        <item quantity="other">%d apps have their own refresh rate</item>
+    </plurals>
+    <string name="refresh_apps_category_custom">With their own refresh rate</string>
+    <string name="refresh_hz_locked">%1$d Hz · Fixed</string>
+    <string name="refresh_app_default_desc">Follows the system refresh rate, now %1$s</string>
+    <string name="refresh_app_category_behavior">Adaptive refresh rate</string>
+    <string name="refresh_app_lock_title">Lock refresh rate</string>
+    <string name="refresh_app_lock_desc">Keep the display at %1$d Hz instead of dropping to lower rates when idle</string>
+    <string name="refresh_app_footer">Applied while this app is on screen, including split screen and picture-in-picture. Leaving the app restores your system refresh rate setting.</string>
 </resources>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- XpengParts: Settings > Battery thermal profiles, bypass charging, torch strength, and NPU provider. -->
 <manifest package="org.xpeng.parts"
-    android:versionCode="12" android:versionName="1.11"
+    android:versionCode="13" android:versionName="1.12"
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
@@ -10,6 +10,11 @@
          privileged permission missing there stops the system at boot). -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- Settings.System.PEAK_REFRESH_RATE / MIN_REFRESH_RATE (per-app refresh rate). Granted via platform signature. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
     <!-- the app list (and the foreground app's package) covers apps with a launcher icon -->
@@ -125,6 +130,22 @@
             android:name=".TouchAppRateActivity"
             android:exported="false"
             android:label="@string/touch_polling_title" />
+
+        <!-- Launched from Settings > Display > Refresh rate (ParanoidSettings RefreshRateSettings). -->
+        <activity
+            android:name=".RefreshAppListActivity"
+            android:exported="true"
+            android:label="@string/refresh_apps_title">
+            <intent-filter>
+                <action android:name="org.xpeng.parts.action.PER_APP_REFRESH_RATE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".RefreshAppRateActivity"
+            android:exported="false"
+            android:label="@string/refresh_apps_title" />
 
         <activity
             android:name=".AppListActivity"

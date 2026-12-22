@@ -64,4 +64,17 @@
     <string name="touch_app_custom_toggle">Usar taxa personalizada</string>
     <string name="touch_app_default_desc">Segue a taxa padrão, agora %1$s</string>
     <string name="touch_app_footer">Usada enquanto este app estiver na tela, inclusive em tela dividida e picture-in-picture. No restante do sistema, vale a taxa padrão.</string>
+    <string name="refresh_apps_title">Taxa de atualização por app</string>
+    <string name="refresh_apps_entry_none">Defina uma taxa de atualização personalizada para cada app</string>
+    <plurals name="refresh_apps_entry_count">
+        <item quantity="one">%d app tem taxa de atualização própria</item>
+        <item quantity="other">%d apps têm taxa de atualização própria</item>
+    </plurals>
+    <string name="refresh_apps_category_custom">Com taxa própria</string>
+    <string name="refresh_hz_locked">%1$d Hz · Fixa</string>
+    <string name="refresh_app_default_desc">Segue a taxa do sistema, agora %1$s</string>
+    <string name="refresh_app_category_behavior">Taxa de atualização adaptável</string>
+    <string name="refresh_app_lock_title">Travar taxa de atualização</string>
+    <string name="refresh_app_lock_desc">Mantém a tela em %1$d Hz sem reduzir para taxas menores quando ociosa</string>
+    <string name="refresh_app_footer">Aplicada enquanto este app estiver na tela, inclusive em tela dividida e picture-in-picture. Ao sair do app, a taxa do sistema é restaurada.</string>
 </resources>

@@ -1,0 +1,85 @@
+diff --git a/src/co/aospa/settings/display/RefreshRateSettings.java b/src/co/aospa/settings/display/RefreshRateSettings.java
+index 161df83..42d395e 100644
+--- a/src/co/aospa/settings/display/RefreshRateSettings.java
++++ b/src/co/aospa/settings/display/RefreshRateSettings.java
+@@ -6,9 +6,15 @@
+ package co.aospa.settings.display;
+ 
+ import android.content.Context;
++import android.content.Intent;
++import android.content.pm.PackageManager;
++import android.content.pm.ResolveInfo;
+ import android.graphics.drawable.Drawable;
++import android.net.Uri;
++import android.os.Bundle;
+ import android.util.Log;
+ 
++import androidx.preference.Preference;
+ import androidx.preference.PreferenceScreen;
+ import androidx.preference.SwitchPreferenceCompat;
+ 
+@@ -31,10 +37,16 @@ public class RefreshRateSettings extends RadioButtonPickerFragment {
+ 
+     private static final String TAG = "RefreshRateSettings";
+     private static final String KEY_VRR_PREF = "refresh_rate_vrr";
++    private static final String KEY_PER_APP_PREF = "refresh_rate_per_app";
++    private static final String ACTION_PER_APP_REFRESH_RATE =
++            "org.xpeng.parts.action.PER_APP_REFRESH_RATE";
++    private static final Uri PER_APP_SUMMARY_URI =
++            Uri.parse("content://org.xpeng.parts.summary");
+ 
+     private Context mContext;
+     private RefreshRateUtils mUtils;
+     private SwitchPreferenceCompat mVrrSwitchPref;
++    private Preference mPerAppPref;
+ 
+     @Override
+     public void onAttach(Context context) {
+@@ -61,6 +73,18 @@ public class RefreshRateSettings extends RadioButtonPickerFragment {
+         screen.addPreference(mVrrSwitchPref);
+         updateVrrPref();
+ 
++        final Intent perAppIntent = new Intent(ACTION_PER_APP_REFRESH_RATE);
++        final PackageManager pm = screen.getContext().getPackageManager();
++        final ResolveInfo resolved = pm.resolveActivity(perAppIntent, 0);
++        if (resolved != null) {
++            mPerAppPref = new Preference(screen.getContext());
++            mPerAppPref.setKey(KEY_PER_APP_PREF);
++            mPerAppPref.setTitle(resolved.loadLabel(pm));
++            mPerAppPref.setIntent(perAppIntent);
++            screen.addPreference(mPerAppPref);
++            updatePerAppPref();
++        }
++
+         final FooterPreference footerPreference = new FooterPreference(screen.getContext());
+         footerPreference.setTitle(R.string.refresh_rate_footer);
+         footerPreference.setSelectable(false);
+@@ -77,6 +101,28 @@ public class RefreshRateSettings extends RadioButtonPickerFragment {
+                 .collect(Collectors.toList());
+     }
+ 
++    @Override
++    public void onResume() {
++        super.onResume();
++        updatePerAppPref();
++    }
++
++    private void updatePerAppPref() {
++        if (mPerAppPref == null || mContext == null) return;
++        try {
++            final Bundle res = mContext.getContentResolver().call(
++                    PER_APP_SUMMARY_URI, "getDynamicSummary", "refresh_rate", null);
++            if (res != null) {
++                final String summary = res.getString("com.android.settings.summary");
++                if (summary != null) {
++                    mPerAppPref.setSummary(summary);
++                }
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to query per-app refresh rate summary", e);
++        }
++    }
++
+     private void updateVrrPref() {
+         if (mVrrSwitchPref == null) return;
+         mVrrSwitchPref.setEnabled(mUtils.isVrrPossible());
