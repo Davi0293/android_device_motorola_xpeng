@@ -4,6 +4,7 @@
 set_prop(xpeng_parts_app, vendor_xpeng_thermal_prop)
 set_prop(xpeng_parts_app, vendor_xpeng_charging_prop)
 set_prop(xpeng_parts_app, vendor_xpeng_torch_prop)
+set_prop(xpeng_parts_app, vendor_xpeng_touch_prop)
 
 # NPU service (process :nn): ONNX Runtime + QNN HTP on the cDSP through the FastRPC library in its own lib dir (an
 # unsigned PD). appdomain may ioctl/read /dev/fastrpc-cdsp but not open it; the library's file listener hands the DSP

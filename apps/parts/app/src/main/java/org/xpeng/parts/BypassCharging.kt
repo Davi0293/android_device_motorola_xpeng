@@ -14,3 +14,16 @@ object BypassCharging {
 
     fun set(on: Boolean): Boolean = SysProp.set(PROPERTY, if (on) "1" else "0")
 }
+
+/**
+ * High touch polling rate: persist.vendor.xpeng.touch_polling (0 | 1). init.xpeng.rc writes it to
+ * /sys/class/touchscreen/primary/interpolation, toggling Novatek 576 Hz report rate interpolation (0x71 / 0x72).
+ * The touch driver re-applies the configured mode across screen suspend/resume.
+ */
+object TouchPolling {
+    const val PROPERTY = "persist.vendor.xpeng.touch_polling"
+
+    fun isOn(): Boolean = SysProp.get(PROPERTY) == "1"
+
+    fun set(on: Boolean): Boolean = SysProp.set(PROPERTY, if (on) "1" else "0")
+}

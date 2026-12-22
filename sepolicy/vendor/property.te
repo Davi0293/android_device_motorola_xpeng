@@ -4,6 +4,7 @@
 vendor_public_prop(vendor_xpeng_thermal_prop)
 vendor_public_prop(vendor_xpeng_charging_prop)
 vendor_public_prop(vendor_xpeng_torch_prop)
+vendor_public_prop(vendor_xpeng_touch_prop)
 
 # xpvk Vulkan wrapper debug/disable knobs read in every app's RenderThread
 vendor_public_prop(vendor_xpeng_xpvk_prop)

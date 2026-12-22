@@ -1,3 +1,4 @@
 # sensors.motorola (AOSPA hardware/motorola): double tap via /sys/class/touchscreen/primary
 allow hal_sensors_default sysfs:dir r_dir_perms;
 rw_dir_file(hal_sensors_default, vendor_sysfs_touchpanel)
+get_prop(hal_sensors_default, vendor_xpeng_hw_prop)

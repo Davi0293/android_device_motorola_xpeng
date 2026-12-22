@@ -44,3 +44,6 @@
 
 # Vulkan wrapper HAL (xpvk/)
 /vendor/lib64/hw/vulkan\.xpvk\.so            u:object_r:same_process_hal_file:s0
+
+# Motorola RIL SAR cutback socket directory (created by init.mmi.rc, used by rild)
+/data/vendor/misc/cutback(/.*)?              u:object_r:vendor_radio_vendor_data_file:s0

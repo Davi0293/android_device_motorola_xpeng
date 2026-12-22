@@ -7,6 +7,9 @@ vendor.xpeng.thermal_active                  u:object_r:vendor_xpeng_thermal_pro
 # Bypass charging (Settings > Battery, org.xpeng.parts; init.xpeng.power.rc writes the mmi_charger node)
 persist.vendor.xpeng.bypass_charging         u:object_r:vendor_xpeng_charging_prop:s0 exact enum 0 1
 
+# High touch polling rate (Settings > Display, org.xpeng.parts; init.xpeng.rc writes touchscreen interpolation)
+persist.vendor.xpeng.touch_polling           u:object_r:vendor_xpeng_touch_prop:s0 exact enum 0 1
+
 # Camera session torch strength in percent of the camera HAL's torch current (org.xpeng.parts; init.xpeng.rc
 # writes the camera module's camera_torch_strength for FLASH_MODE_TORCH in a session)
 persist.vendor.xpeng.camera_torch_strength   u:object_r:vendor_xpeng_torch_prop:s0 exact int
@@ -32,3 +35,6 @@ ro.vendor.product.hardware.sku.variant       u:object_r:vendor_xpeng_hw_prop:s0
 ctl.vendor.goodix_hal                        u:object_r:vendor_ctl_fps_prop:s0
 ctl.fps_hal                                  u:object_r:vendor_ctl_fps_prop:s0
 ctl.ets_hal                                  u:object_r:vendor_ctl_fps_prop:s0
+
+# Motorola RIL SAR cutback properties (set by rild; sepolicy_vndr covers vendor.radio / ro.vendor.ril.)
+vendor.ril.radio.                            u:object_r:vendor_radio_prop:s0

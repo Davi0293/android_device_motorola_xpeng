@@ -66,3 +66,10 @@ allow {
     vendor_dmabuf_system_heap_device
     vendor_dmabuf_system_uncached_heap_device
 }:chr_file r_file_perms;
+
+# Fingerprint HAL loads TA buffers via qcom,qseecom-ta DMA-BUF heap
+allow hal_fingerprint_default vendor_dmabuf_qseecom_ta_heap_device:chr_file r_file_perms;
+
+# WFD HAL probes a raw socket during Miracast setup and falls back cleanly to UDP;
+# sepolicy_vndr's vndr_hal_neverallow.te forbids CAP_NET_RAW on vendor HALs.
+dontaudit vendor_wifidisplayhalservice_qti self:capability net_raw;

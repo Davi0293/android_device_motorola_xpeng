@@ -198,6 +198,7 @@ on post-fs-data
 
     # Create directory for cutback
     mkdir /data/vendor/misc/cutback 0770 radio wifi
+    restorecon_recursive /data/vendor/misc/cutback
 
     # Create bug2go folder
     mkdir /data/vendor/bug2go 0770 log log

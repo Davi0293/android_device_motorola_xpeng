@@ -3,11 +3,15 @@ get_prop(vendor_init, vendor_modprobe_prop)
 set_prop(vendor_init, vendor_xpeng_thermal_prop)
 get_prop(vendor_init, vendor_xpeng_charging_prop)
 get_prop(vendor_init, vendor_xpeng_torch_prop)
+get_prop(vendor_init, vendor_xpeng_touch_prop)
 set_prop(vendor_init, vendor_xpeng_hw_prop)
 set_prop(vendor_init, vendor_ims_prop)
 set_prop(vendor_init, vendor_camera_prop)
 # bypass charging: the mmi_charger node
 allow vendor_init vendor_sysfs_battery_supply:file { write open getattr };
+# high touch polling rate: Novatek touchscreen interpolation node
+allow vendor_init vendor_sysfs_touchpanel:dir search;
+allow vendor_init vendor_sysfs_touchpanel:file { write open getattr };
 # RT tasks' default uclamp.min, swappiness, and WALT sysctls
 allow vendor_init proc_sched:file { write open getattr };
 allow vendor_init vendor_proc_swappiness:file w_file_perms;

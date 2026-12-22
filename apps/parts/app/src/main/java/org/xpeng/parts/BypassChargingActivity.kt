@@ -65,3 +65,46 @@ fun BypassScreen(onBack: () -> Unit) {
         item { Footer(stringResource(R.string.bypass_intro) + "\n\n" + stringResource(R.string.bypass_footer)) }
     }
 }
+
+/** Settings > Display > High touch polling rate (tile title opens this page; switch goes to SwitchProvider). */
+class TouchPollingActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        setContent { XpengTheme { TouchPollingScreen(onBack = { finish() }) } }
+    }
+}
+
+@Composable
+fun TouchPollingScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(TouchPolling.isOn()) }
+    LifecycleResumeEffect(Unit) {
+        on = TouchPolling.isOn()
+        onPauseOrDispose { }
+    }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    SettingsPage(stringResource(R.string.touch_polling_title), onBack, snackbar) {
+        item {
+            MainSwitchBar(stringResource(R.string.touch_polling_switch), on) { want ->
+                if (TouchPolling.set(want)) {
+                    on = want
+                    context.contentResolver.notifyChange(SwitchProvider.URI_TOUCH_POLLING, null)
+                } else scope.launch {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar(context.getString(R.string.touch_polling_apply_failed))
+                }
+            }
+        }
+        item {
+            Preference(
+                title = stringResource(R.string.touch_polling_how),
+                summary = stringResource(R.string.touch_polling_how_desc),
+                pos = Pos.SINGLE,
+            )
+        }
+        item { Footer(stringResource(R.string.touch_polling_footer)) }
+    }
+}
