@@ -47,3 +47,7 @@
 
 # Motorola RIL SAR cutback socket directory (created by init.mmi.rc, used by rild)
 /data/vendor/misc/cutback(/.*)?              u:object_r:vendor_radio_vendor_data_file:s0
+
+# Dolby Atmos DMS AIDL HAL and state directory
+/vendor/bin/hw/vendor\.dolby\.dms\.service   u:object_r:hal_dolby_dms_default_exec:s0
+/data/vendor/dolby(/.*)?                     u:object_r:dolby_data_file:s0

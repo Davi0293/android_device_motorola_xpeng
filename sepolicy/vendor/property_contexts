@@ -39,3 +39,8 @@ ctl.ets_hal                                  u:object_r:vendor_ctl_fps_prop:s0
 
 # Motorola RIL SAR cutback properties (set by rild; sepolicy_vndr covers vendor.radio / ro.vendor.ril.)
 vendor.ril.radio.                            u:object_r:vendor_radio_prop:s0
+
+# Dolby Atmos DMS / SW DAP properties
+ro.vendor.dolby.                             u:object_r:vendor_dolby_prop:s0
+persist.vendor.audio.dolby.                  u:object_r:vendor_dolby_prop:s0
+vendor.dolby.                                u:object_r:vendor_dolby_prop:s0

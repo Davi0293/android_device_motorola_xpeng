@@ -479,8 +479,9 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json \
     $(LOCAL_PATH)/configs/perf/targetresourceconfigs.xml:$(TARGET_COPY_OUT_VENDOR)/etc/perf/targetresourceconfigs.xml
 
-# Motorola common (AOSPA hardware/motorola): MotoActions sensors sub-HAL (sensors.motorola) and its hals.conf
+# Motorola common (AOSPA hardware/motorola): MotoActions sensors sub-HAL (sensors.motorola) and MotoDolby
 TARGET_BUILDS_OSS_SENSORS_SUBHAL := true
+TARGET_USES_MOTO_DOLBY := true
 $(call inherit-product, hardware/motorola/common.mk)
 
 # Inherit from vendor blobs

@@ -1391,3 +1391,26 @@ vendor/lib64/libwfdutils_proprietary.so
 vendor/lib64/qti.video.utils.videobufferlayout.so
 vendor/lib64/vendor.qti.hardware.wifidisplaysession@1.0.so;MODULE_SUFFIX=_vendor
 vendor/lib64/vendor.qti.hardware.wifidisplaysessionl@1.0-halimpl.so
+
+# Dolby (64-bit AIDL SW DAP stack from Moto G85 malmo_g W1UOS36H.35-39-8)
+vendor/bin/hw/vendor.dolby.dms.service
+vendor/etc/dolby/dax-default.xml
+vendor/etc/dolby/dax-moto_1.xml
+vendor/etc/dolby/dax-moto_2.xml
+vendor/etc/dolby/dax-moto_3.xml
+vendor/etc/dolby/dax-moto_4.xml
+vendor/etc/dolby/dax-moto_5.xml
+vendor/etc/dolby/dax-moto_6.xml
+vendor/etc/init/dms-service.rc
+vendor/etc/vintf/manifest/dms-service.xml
+vendor/lib64/libdapparamstorage.so
+vendor/lib64/libdeccfg.so
+vendor/lib64/libdlbdsservice.so
+vendor/lib64/libdlbpreg.so
+vendor/lib64/libdmshal.so
+vendor/lib64/soundfx/libdlbvol.so
+vendor/lib64/soundfx/libswdap.so
+vendor/lib64/soundfx/libswgamedap.so
+vendor/lib64/vendor.dolby.dms-V1-ndk.so
+vendor/lib64/vendor.dolby.hardware.dms@2.0.so
+vendor/lib64/vendor.dolby.hardware.dms@2.1.so
