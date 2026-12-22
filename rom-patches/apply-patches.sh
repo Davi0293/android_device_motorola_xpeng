@@ -111,6 +111,10 @@ is_already_fixed() {
             [ -f "$repo/PowerHintSession.cpp" ] &&
                 grep -q 'sCpuBoostUnsupported' "$repo/PowerHintSession.cpp"
             ;;
+        paranoid-settings-per-app-refresh-rate.patch)
+            [ -f "$repo/src/co/aospa/settings/display/RefreshRateSettings.java" ] &&
+                grep -q 'ACTION_PER_APP_REFRESH_RATE' "$repo/src/co/aospa/settings/display/RefreshRateSettings.java"
+            ;;
         *)
             return 1
             ;;
@@ -167,12 +171,11 @@ apply_one "vendor/qcom/opensource/data-ipa-cfg-mgr-legacy" "qcom-ipacm-vector-he
 apply_one "hardware/qcom/wlan"                         "qcom-wlan-qcwcn-forward-decls.patch"
 apply_one "build/soong"                                "soong-build-gogc.patch"
 apply_one "system/memory/libion"                       "libion-dmabufheap-fallback.patch"
-apply_one "hardware/motorola"                          "motorola-sensors-touchscreen-class-path.patch"
-apply_one "hardware/motorola"                          "motorola-motoactions-settingslib-a17.patch"
 apply_one "frameworks/av"                              "codec2-dmabuf-usage-fallback.patch"
 apply_one "hardware/qcom/bootctrl"                     "qcom-bootctrl-split-lun-slots.patch"
 apply_one "vendor/qcom/opensource/audio-hal/primary-hal" "qcom-audio-wfd-proxy-policy.patch"
 apply_one "vendor/qcom/opensource/power"               "qcom-power-quiet-adpf.patch"
+apply_one "packages/apps/ParanoidSettings"             "paranoid-settings-per-app-refresh-rate.patch"
 
 if [ "$applied" -gt 0 ] || [ "$warned" -gt 0 ]; then
     log "done: applied=$applied skipped=$skipped warnings=$warned"

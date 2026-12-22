@@ -28,7 +28,7 @@ repositories `beans.xml` lists:
 | `kernel/motorola/xpeng` | Davi0293/android_kernel_motorola_xpeng | `seventeen` |
 | `kernel/motorola/xpeng-devicetrees` | Davi0293/android_kernel_motorola_xpeng-devicetrees | `seventeen` |
 | `kernel/motorola/xpeng-modules` | Davi0293/android_kernel_motorola_xpeng-modules | `seventeen` |
-| `hardware/motorola` | AOSPA/android_hardware_motorola | `uvite` |
+| `hardware/motorola` | Davi0293/android_hardware_motorola | `calcite` |
 
 plus AOSPA's lahaina platform repositories (`products/platforms/lahaina.xml`): the
 display, audio and media HALs built from source (`calcite-888`), the legacy GPS
@@ -61,9 +61,9 @@ the rest into `vendor_dlkm/`) and the uapi headers (kernel + techpacks) with the
 libraries the source-built HALs use (`qti_kernel_headers`, `audio_kernel_headers`, ...).
 `CLEAN=1` rebuilds from scratch.
 
-`rom-patches/motorola-sensors-touchscreen-class-path.patch` points AOSPA's Motorola sensors
-sub-HAL (double tap to wake) at `/sys/class/touchscreen/primary`, since xpeng's touchscreen
-sits under the QUP wrapper on 6.6.
+The Motorola sensors sub-HAL (double tap to wake), MotoActions (Android 17 Expressive
+gestures UI), and MotoDolby (AOSPA Dolby Atmos UI) live directly in `hardware/motorola`
+(`Davi0293/android_hardware_motorola`, branch `calcite`).
 
 `vendorsetup.sh` applies the source patches in `rom-patches/` on
 `source build/envsetup.sh`, skipping any that are already present. Set
