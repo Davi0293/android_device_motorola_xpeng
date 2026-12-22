@@ -41,11 +41,27 @@
     <string name="app_default_option">Usar o padrão</string>
     <string name="app_default_option_desc">Segue o perfil padrão, agora %1$s</string>
     <string name="app_footer">O perfil do app é usado enquanto o app estiver na tela, também em tela dividida e picture-in-picture (vale o app aberto por último). Em todo o resto, e com a tela desligada, vale o perfil padrão. A troca leva cerca de um segundo.</string>
-    <string name="touch_polling_title">Alta taxa de resposta ao toque</string>
-    <string name="touch_polling_summary">Aumenta a taxa de amostragem de toque para resposta mais rápida</string>
-    <string name="touch_polling_switch">Usar alta taxa de resposta ao toque</string>
-    <string name="touch_polling_how">Amostragem de toque</string>
-    <string name="touch_polling_how_desc">Ativa a interpolação de 576 Hz do controlador de toque para menor latência em jogos e rolagem rápida.</string>
-    <string name="touch_polling_footer">Vale na hora e continua ativo após desligar a tela ou reiniciar. Consome um pouco mais de bateria ao tocar na tela.</string>
+    <string name="touch_polling_title">Taxa de resposta ao toque</string>
+    <string name="touch_polling_category_default">Taxa padrão</string>
+    <string name="touch_polling_category_apps">Taxa por app</string>
+    <string name="touch_polling_slider_title">Taxa máxima</string>
+    <string name="touch_polling_default">Padrão</string>
+    <string name="touch_polling_hz">%1$d Hz</string>
+    <string name="touch_polling_hz_max">%1$d Hz (Máx.)</string>
+    <string name="touch_polling_desc_default">Taxa nativa do controlador de toque sem interpolação.</string>
+    <string name="touch_polling_desc_low">Limitada a %1$d Hz com interpolação desligada para economizar bateria.</string>
+    <string name="touch_polling_desc_mid">Interpolação por hardware ativa, limitada a %1$d Hz no driver.</string>
+    <string name="touch_polling_desc_max">Interpolação por hardware sem limite até %1$d Hz para menor latência.</string>
+    <string name="touch_polling_footer">O pico real acompanha a taxa de atualização da tela LCD in-cell (até 4× a taxa da tela: 576 Hz em 144 Hz, 480 Hz em 120 Hz, 360 Hz em 90 Hz, 240 Hz em 60 Hz). Vale na hora e persiste após desligar a tela ou reiniciar.</string>
     <string name="touch_polling_apply_failed">Não foi possível mudar a taxa de toque</string>
+    <string name="touch_apps_title">Taxa por app</string>
+    <string name="touch_apps_entry_none">Dê a um jogo ou app uma taxa de toque própria, usada enquanto ele estiver na tela</string>
+    <plurals name="touch_apps_entry_count">
+        <item quantity="one">%d app tem taxa de toque própria</item>
+        <item quantity="other">%d apps têm taxa de toque própria</item>
+    </plurals>
+    <string name="touch_apps_category_custom">Com taxa própria</string>
+    <string name="touch_app_custom_toggle">Usar taxa personalizada</string>
+    <string name="touch_app_default_desc">Segue a taxa padrão, agora %1$s</string>
+    <string name="touch_app_footer">Usada enquanto este app estiver na tela, inclusive em tela dividida e picture-in-picture. No restante do sistema, vale a taxa padrão.</string>
 </resources>

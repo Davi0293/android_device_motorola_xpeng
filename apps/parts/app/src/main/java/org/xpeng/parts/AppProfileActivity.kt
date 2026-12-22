@@ -7,6 +7,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,5 +58,72 @@ fun AppProfileScreen(pkg: String, label: String, onBack: () -> Unit) {
             }
         }
         item { Footer(stringResource(R.string.app_footer)) }
+    }
+}
+
+/** One app's touch polling rate: follow the default or set a custom Hz cap. */
+class TouchAppRateActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        val pkg = intent.getStringExtra(AppProfileActivity.EXTRA_PACKAGE)
+        val label = pkg?.let {
+            runCatching { packageManager.getApplicationInfo(it, 0).loadLabel(packageManager).toString() }.getOrNull()
+        }
+        if (pkg == null || label == null) {
+            finish()
+            return
+        }
+        setContent { XpengTheme { TouchAppRateScreen(pkg, label, onBack = { finish() }) } }
+    }
+}
+
+@Composable
+fun TouchAppRateScreen(pkg: String, label: String, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val defaultHz = remember { TouchPolling.defaultHz() }
+    val initialCustom = remember { TouchAppRates.get(context, pkg) }
+    var useCustom by remember { mutableStateOf(initialCustom != null) }
+    var sliderIdx by remember {
+        mutableIntStateOf(
+            TouchPolling.indexOf(initialCustom ?: if (defaultHz == TouchPolling.RATES.last()) 0 else TouchPolling.RATES.last()),
+        )
+    }
+    val chosenHz = TouchPolling.RATES[sliderIdx]
+
+    SettingsPage(stringResource(R.string.touch_polling_title), onBack) {
+        item { AppHeader(pkg, label) }
+        item {
+            SwitchPreference(
+                title = stringResource(R.string.touch_app_custom_toggle),
+                summary = if (useCustom) TouchPolling.label(context, chosenHz)
+                else stringResource(R.string.touch_app_default_desc, TouchPolling.shortLabel(context, defaultHz)),
+                checked = useCustom,
+                pos = if (useCustom) Pos.FIRST else Pos.SINGLE,
+                onCheckedChange = { custom ->
+                    useCustom = custom
+                    TouchAppRates.set(context, pkg, if (custom) TouchPolling.RATES[sliderIdx] else null)
+                },
+            )
+        }
+        if (useCustom) {
+            item {
+                SliderPreference(
+                    title = stringResource(R.string.touch_polling_slider_title),
+                    valueLabel = TouchPolling.label(context, chosenHz),
+                    summary = TouchPolling.description(context, chosenHz),
+                    minLabel = stringResource(R.string.touch_polling_default),
+                    maxLabel = stringResource(R.string.touch_polling_hz, TouchPolling.RATES.last()),
+                    index = sliderIdx,
+                    count = TouchPolling.RATES.size,
+                    pos = Pos.LAST,
+                    onIndexChange = { sliderIdx = it },
+                    onIndexChangeFinished = {
+                        TouchAppRates.set(context, pkg, TouchPolling.RATES[sliderIdx])
+                    },
+                )
+            }
+        }
+        item { Footer(stringResource(R.string.touch_app_footer)) }
     }
 }

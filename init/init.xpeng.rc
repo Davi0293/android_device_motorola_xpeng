@@ -74,9 +74,12 @@ on property:sys.boot_completed=1
 on property:sys.boot_completed=1 && property:persist.vendor.xpeng.bypass_charging=*
     write /sys/class/power_supply/battery/device/bypass_charging ${persist.vendor.xpeng.bypass_charging}
 
-# High touch polling rate control (XpengParts: Novatek 576 Hz interpolation)
+# Touch polling rate control (XpengParts: default copied to active on boot, per-app monitor updates active)
 on property:sys.boot_completed=1 && property:persist.vendor.xpeng.touch_polling=*
-    write /sys/class/touchscreen/primary/interpolation ${persist.vendor.xpeng.touch_polling}
+    setprop vendor.xpeng.touch_polling_active ${persist.vendor.xpeng.touch_polling}
+
+on property:sys.boot_completed=1 && property:vendor.xpeng.touch_polling_active=*
+    write /sys/class/touchscreen/primary/polling_rate ${vendor.xpeng.touch_polling_active}
 
 # Lower default RT task uclamp.min so non-ADPF RT threads do not pin max frequencies
 on boot

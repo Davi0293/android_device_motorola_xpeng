@@ -1,5 +1,5 @@
 diff --git a/PowerHintSession.cpp b/PowerHintSession.cpp
-index a8e25ca..2a9b2dc 100644
+index a8e25ca..fb5df56 100644
 --- a/PowerHintSession.cpp
 +++ b/PowerHintSession.cpp
 @@ -76,9 +76,15 @@ bool PowerHintSessionImpl::perfBoost(int boostVal, int hintType) {
@@ -19,6 +19,15 @@ index a8e25ca..2a9b2dc 100644
              return false;
          }
      }
+@@ -170,7 +176,7 @@ bool isSessionActive(PowerHintSessionImpl* session) {
+ }
+ 
+ std::shared_ptr<aidl::android::hardware::power::IPowerHintSession> setPowerHintSession(int32_t tgid, int32_t uid, const std::vector<int32_t>& threadIds, int64_t durationNanos){
+-    LOG(INFO) << "setPowerHintSession ";
++    LOG(VERBOSE) << "setPowerHintSession ";
+     std::shared_ptr<aidl::android::hardware::power::IPowerHintSession> mPowerSession = ndk::SharedRefBase::make<PowerHintSessionImpl>(tgid, uid, threadIds, durationNanos);
+ 
+     if (mPowerSession == nullptr) {
 @@ -309,7 +315,7 @@ double PowerHintSessionImpl::nextSupportedFPS(double fps) {
  
  ndk::ScopedAStatus PowerHintSessionImpl::updateTargetWorkDuration(int64_t in_targetDurationNanos){

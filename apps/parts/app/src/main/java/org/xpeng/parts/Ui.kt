@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -344,6 +345,54 @@ fun SwitchPreference(
     pos,
     interaction = Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
 ) { ItemRow(title, summary, enabled, leading = null, trailing = { XSwitch(checked, enabled) }) }
+
+/** A discrete stepped slider item inside a grouped Settings card. */
+@Composable
+fun SliderPreference(
+    title: String,
+    valueLabel: String,
+    summary: String,
+    minLabel: String,
+    maxLabel: String,
+    index: Int,
+    count: Int,
+    pos: Pos,
+    enabled: Boolean = true,
+    onIndexChange: (Int) -> Unit,
+    onIndexChangeFinished: () -> Unit,
+) = ItemSurface(pos, Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val alpha = if (enabled) 1f else 0.38f
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, style = TitleStyle, color = colors.onSurface.copy(alpha = alpha), modifier = Modifier.weight(1f))
+            Text(
+                valueLabel,
+                style = TextStyle(fontFamily = SysFonts.bodyMedium, fontSize = 14.sp, lineHeight = 20.sp),
+                color = colors.primary.copy(alpha = alpha),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(summary, style = SummaryStyle, color = colors.onSurfaceVariant.copy(alpha = alpha))
+        Spacer(Modifier.height(8.dp))
+        Slider(
+            value = index.toFloat(),
+            onValueChange = { onIndexChange(kotlin.math.round(it).toInt().coerceIn(0, count - 1)) },
+            onValueChangeFinished = onIndexChangeFinished,
+            valueRange = 0f..(count - 1).toFloat(),
+            steps = (count - 2).coerceAtLeast(0),
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(minLabel, style = SummaryStyle, color = colors.onSurfaceVariant.copy(alpha = alpha))
+            Text(maxLabel, style = SummaryStyle, color = colors.onSurfaceVariant.copy(alpha = alpha))
+        }
+    }
+}
 
 /** The page's main switch (MainSwitchPreference): a large primaryContainer bar. */
 @Composable

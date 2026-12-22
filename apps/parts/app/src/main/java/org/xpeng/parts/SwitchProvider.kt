@@ -9,48 +9,25 @@ import android.os.Bundle
 import android.os.Process
 
 /**
- * Switches for injected Settings tiles (meta-data com.android.settings.switch_uri + keyhint):
- *   - xpeng_bypass_charging (Settings > Battery > Bypass charging)
- *   - xpeng_touch_polling   (Settings > Display > High touch polling rate)
+ * The switch of the Settings > Battery > Bypass charging tile (meta-data com.android.settings.switch_uri + keyhint):
  * Settings calls "isChecked" and "onCheckedChanged" (SettingsLib EntriesProvider). Only the system uid (Settings)
- * may change state: the provider is exported for Settings, and hardware knobs must not be switchable by any app.
+ * may change the state: the provider is exported for Settings, and charging must not be switchable by any app.
  */
 class SwitchProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
-    private fun keyOf(arg: String?, extras: Bundle?): String =
-        extras?.getString(KEYHINT)
-            ?: arg?.let { Uri.parse(it).lastPathSegment }
-            ?: KEY
-
-    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        val key = keyOf(arg, extras)
-        return when (method) {
-            "isChecked" -> when (key) {
-                KEY -> Bundle().apply { putBoolean(CHECKED, BypassCharging.isOn()) }
-                KEY_TOUCH_POLLING -> Bundle().apply { putBoolean(CHECKED, TouchPolling.isOn()) }
-                else -> null
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = when (method) {
+        "isChecked" -> Bundle().apply { putBoolean(CHECKED, BypassCharging.isOn()) }
+        "onCheckedChanged" -> {
+            if (Binder.getCallingUid() != Process.SYSTEM_UID) throw SecurityException("not Settings")
+            val ok = extras != null && BypassCharging.set(extras.getBoolean(CHECKED))
+            if (ok) context?.contentResolver?.notifyChange(URI, null)
+            Bundle().apply {
+                putBoolean(ERROR, !ok)
+                if (!ok) putString(ERROR_MESSAGE, context?.getString(R.string.apply_failed))
             }
-            "onCheckedChanged" -> {
-                if (Binder.getCallingUid() != Process.SYSTEM_UID) throw SecurityException("not Settings")
-                val want = extras?.getBoolean(CHECKED)
-                val (ok, uri, failMsg) = when (key) {
-                    KEY -> Triple(want != null && BypassCharging.set(want), URI, R.string.apply_failed)
-                    KEY_TOUCH_POLLING -> Triple(
-                        want != null && TouchPolling.set(want),
-                        URI_TOUCH_POLLING,
-                        R.string.touch_polling_apply_failed,
-                    )
-                    else -> return null
-                }
-                if (ok) context?.contentResolver?.notifyChange(uri, null)
-                Bundle().apply {
-                    putBoolean(ERROR, !ok)
-                    if (!ok) putString(ERROR_MESSAGE, context?.getString(failMsg))
-                }
-            }
-            else -> null
         }
+        else -> null
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?,
@@ -63,11 +40,8 @@ class SwitchProvider : ContentProvider() {
     companion object {
         const val AUTHORITY = "org.xpeng.parts.switch"
         const val KEY = "xpeng_bypass_charging"
-        const val KEY_TOUCH_POLLING = "xpeng_touch_polling"
-        /** what Settings observes for each tile's switch state */
+        /** what Settings observes for the tile's switch state */
         val URI: Uri = Uri.parse("content://$AUTHORITY/isChecked/$KEY")
-        val URI_TOUCH_POLLING: Uri = Uri.parse("content://$AUTHORITY/isChecked/$KEY_TOUCH_POLLING")
-        private const val KEYHINT = "com.android.settings.keyhint"
         private const val CHECKED = "checked_state"
         private const val ERROR = "set_checked_error"
         private const val ERROR_MESSAGE = "set_checked_error_message"

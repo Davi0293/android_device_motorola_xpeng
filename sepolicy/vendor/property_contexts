@@ -7,8 +7,9 @@ vendor.xpeng.thermal_active                  u:object_r:vendor_xpeng_thermal_pro
 # Bypass charging (Settings > Battery, org.xpeng.parts; init.xpeng.power.rc writes the mmi_charger node)
 persist.vendor.xpeng.bypass_charging         u:object_r:vendor_xpeng_charging_prop:s0 exact enum 0 1
 
-# High touch polling rate (Settings > Display, org.xpeng.parts; init.xpeng.rc writes touchscreen interpolation)
-persist.vendor.xpeng.touch_polling           u:object_r:vendor_xpeng_touch_prop:s0 exact enum 0 1
+# Touch polling rate in Hz (Settings > Display, org.xpeng.parts; init.xpeng.rc writes touchscreen polling_rate)
+persist.vendor.xpeng.touch_polling           u:object_r:vendor_xpeng_touch_prop:s0 exact int
+vendor.xpeng.touch_polling_active            u:object_r:vendor_xpeng_touch_prop:s0 exact int
 
 # Camera session torch strength in percent of the camera HAL's torch current (org.xpeng.parts; init.xpeng.rc
 # writes the camera module's camera_torch_strength for FLASH_MODE_TORCH in a session)

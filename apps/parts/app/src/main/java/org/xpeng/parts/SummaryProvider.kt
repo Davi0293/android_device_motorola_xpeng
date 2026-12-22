@@ -16,11 +16,19 @@ class SummaryProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         if (method != "getDynamicSummary") return null
         val ctx = context ?: return null
+        val key = extras?.getString("com.android.settings.keyhint")
+            ?: arg?.let { Uri.parse(it).lastPathSegment }
         return Bundle().apply {
-            val profile = ctx.getString(ThermalProfiles.default().title)
-            val apps = AppProfiles.all(ctx).size
-            putString("com.android.settings.summary",
-                if (apps == 0) profile else ctx.resources.getQuantityString(R.plurals.tile_summary_apps, apps, profile, apps))
+            val summary = if (key == "touch_polling" || key == "xpeng_touch_polling") {
+                val rate = TouchPolling.shortLabel(ctx, TouchPolling.defaultHz())
+                val apps = TouchAppRates.all(ctx).size
+                if (apps == 0) rate else ctx.resources.getQuantityString(R.plurals.tile_summary_apps, apps, rate, apps)
+            } else {
+                val profile = ctx.getString(ThermalProfiles.default().title)
+                val apps = AppProfiles.all(ctx).size
+                if (apps == 0) profile else ctx.resources.getQuantityString(R.plurals.tile_summary_apps, apps, profile, apps)
+            }
+            putString("com.android.settings.summary", summary)
         }
     }
 

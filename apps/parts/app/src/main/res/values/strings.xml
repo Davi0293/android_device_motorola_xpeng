@@ -42,11 +42,27 @@
     <string name="app_default_option">Use the default</string>
     <string name="app_default_option_desc">Follows the default profile, now %1$s</string>
     <string name="app_footer">The app\'s profile is used while the app is on screen, also in split screen and picture-in-picture (the app opened last decides). Everywhere else, and with the screen off, the default profile applies. Switching takes about a second.</string>
-    <string name="touch_polling_title">High touch polling rate</string>
-    <string name="touch_polling_summary">Increase touch sampling rate for faster response</string>
-    <string name="touch_polling_switch">Use high touch polling rate</string>
-    <string name="touch_polling_how">Touch sampling</string>
-    <string name="touch_polling_how_desc">Enables the touch controller\'s 576 Hz report rate interpolation for lower input latency in games and fast scrolling.</string>
-    <string name="touch_polling_footer">Applies immediately and persists across screen-off and reboots. Uses slightly more power while touching the screen.</string>
+    <string name="touch_polling_title">Touch polling rate</string>
+    <string name="touch_polling_category_default">Default polling rate</string>
+    <string name="touch_polling_category_apps">Per-app polling rate</string>
+    <string name="touch_polling_slider_title">Maximum rate</string>
+    <string name="touch_polling_default">Default</string>
+    <string name="touch_polling_hz">%1$d Hz</string>
+    <string name="touch_polling_hz_max">%1$d Hz (Max)</string>
+    <string name="touch_polling_desc_default">Native touch controller rate without interpolation.</string>
+    <string name="touch_polling_desc_low">Capped at %1$d Hz with hardware interpolation off to save power.</string>
+    <string name="touch_polling_desc_mid">Hardware interpolation enabled, capped at %1$d Hz in the driver.</string>
+    <string name="touch_polling_desc_max">Uncapped hardware interpolation up to %1$d Hz for lowest latency.</string>
+    <string name="touch_polling_footer">Actual peak rate scales with display refresh rate on this in-cell LCD (up to 4× refresh: 576 Hz at 144 Hz, 480 Hz at 120 Hz, 360 Hz at 90 Hz, 240 Hz at 60 Hz). Applies immediately and persists across screen-off and reboots.</string>
     <string name="touch_polling_apply_failed">Could not change touch polling rate</string>
+    <string name="touch_apps_title">App polling rates</string>
+    <string name="touch_apps_entry_none">Give a game or app its own touch polling rate, used while it is on screen</string>
+    <plurals name="touch_apps_entry_count">
+        <item quantity="one">%d app has its own polling rate</item>
+        <item quantity="other">%d apps have their own polling rate</item>
+    </plurals>
+    <string name="touch_apps_category_custom">With their own polling rate</string>
+    <string name="touch_app_custom_toggle">Use custom polling rate</string>
+    <string name="touch_app_default_desc">Follows the default rate, now %1$s</string>
+    <string name="touch_app_footer">Used while this app is on screen, including split screen and picture-in-picture. Everywhere else, the default polling rate applies.</string>
 </resources>
