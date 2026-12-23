@@ -107,6 +107,10 @@ is_already_fixed() {
             [ -f "$repo/configs/common/audio_policy_configuration.xml" ] &&
                 grep -q 'AUDIO_DEVICE_OUT_PROXY' "$repo/configs/common/audio_policy_configuration.xml"
             ;;
+        qcom-audio-dolby-effects.patch)
+            [ -f "$repo/configs/lahaina/audio_effects.xml" ] &&
+                grep -q 'libswdap.so' "$repo/configs/lahaina/audio_effects.xml"
+            ;;
         qcom-power-quiet-adpf.patch)
             [ -f "$repo/PowerHintSession.cpp" ] &&
                 grep -q 'sCpuBoostUnsupported' "$repo/PowerHintSession.cpp"
@@ -174,6 +178,7 @@ apply_one "system/memory/libion"                       "libion-dmabufheap-fallba
 apply_one "frameworks/av"                              "codec2-dmabuf-usage-fallback.patch"
 apply_one "hardware/qcom/bootctrl"                     "qcom-bootctrl-split-lun-slots.patch"
 apply_one "vendor/qcom/opensource/audio-hal/primary-hal" "qcom-audio-wfd-proxy-policy.patch"
+apply_one "vendor/qcom/opensource/audio-hal/primary-hal" "qcom-audio-dolby-effects.patch"
 apply_one "vendor/qcom/opensource/power"               "qcom-power-quiet-adpf.patch"
 apply_one "packages/apps/ParanoidSettings"             "paranoid-settings-per-app-refresh-rate.patch"
 

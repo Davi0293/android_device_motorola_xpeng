@@ -27,9 +27,10 @@
 /dev/goodix_fp                           u:object_r:vendor_fp_device:s0
 /dev/esfp0                               u:object_r:vendor_fp_device:s0
 
-# Slotted fsg and Motorola prodpersist block partitions (sepolicy_vndr only labels unslotted fsg and persist)
-/dev/block/platform/soc/1d84000\.ufshc/by-name/fsg_[ab]    u:object_r:vendor_modem_efs_partition_device:s0
-/dev/block/platform/soc/1d84000\.ufshc/by-name/prodpersist u:object_r:vendor_persist_block_device:s0
+# Slotted fsg, Motorola extra A/B partitions (so hal_bootctl can stat() them), and prodpersist
+/dev/block/platform/soc/1d84000\.ufshc/by-name/fsg_[ab]                             u:object_r:vendor_modem_efs_partition_device:s0
+/dev/block/platform/soc/1d84000\.ufshc/by-name/(storsec|prov|spss|logo)_[ab]        u:object_r:vendor_custom_ab_block_device:s0
+/dev/block/platform/soc/1d84000\.ufshc/by-name/prodpersist                          u:object_r:vendor_persist_block_device:s0
 
 # Game thread placement script (dedicated mlstrustedsubject domain) and Motorola init shell scripts
 /vendor/bin/xpeng-gamesched\.sh          u:object_r:vendor_xpeng_gamesched_exec:s0

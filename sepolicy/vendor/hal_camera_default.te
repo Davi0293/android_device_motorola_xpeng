@@ -1,2 +1,5 @@
 # CamX walks every property area; the ones it may not read are skipped
 dontaudit hal_camera_default property_type:file { getattr map open read };
+
+# Factory camera calibration under /mnt/vendor/persist/camera (dualcal, focus, gyro, ledcal)
+r_dir_file(hal_camera_default, mnt_vendor_file)
