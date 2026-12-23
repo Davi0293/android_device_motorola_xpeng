@@ -99,7 +99,18 @@ rm -rf "$MODSTAGE"
 kmake INSTALL_MOD_PATH="$MODSTAGE" INSTALL_MOD_STRIP=1 modules_install
 
 # --- external modules (xpeng/build/NN-*, see xpeng/build/xpeng.mk) -----------
-# M= is relative to the kernel source, as kernel.mk passed it.
+# M= is relative to the kernel source, as kernel.mk passed it. Because M=../xpeng-modules/...
+# with O=$KOUT writes build artifacts to $(dirname "$KOUT")/xpeng-modules (shared between
+# out/kernel-xpeng and out/kernel-xpeng-debug), wipe that directory whenever kernel.release
+# changes so release and debug builds never inherit stale .ko files with mismatched vermagic.
+KREL=$(cat "$KOUT/include/config/kernel.release")
+EXT_OUT=$(dirname "$(cd "$KOUT" && pwd)")/xpeng-modules
+EXT_STAMP=$EXT_OUT/.xpeng-krel-stamp
+EXT_KEY="$(cd "$KOUT" && pwd)|$KREL"
+if [ "${CLEAN:-0}" = 1 ] || [ "$(cat "$EXT_STAMP" 2>/dev/null || true)" != "$EXT_KEY" ]; then
+    log "cleaning external module build dir $EXT_OUT (target: $EXT_KEY)"
+    rm -rf "$EXT_OUT"
+fi
 rpath=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$MODROOT" "$KSRC")
 for step in "${EXT_MODULES[@]}"; do
     log "external modules: $step"
@@ -108,6 +119,8 @@ for step in "${EXT_MODULES[@]}"; do
     "${m[@]}" </dev/null
     "${m[@]}" INSTALL_MOD_PATH="$MODSTAGE" INSTALL_MOD_STRIP=1 modules_install </dev/null
 done
+mkdir -p "$EXT_OUT"
+echo "$EXT_KEY" > "$EXT_STAMP"
 
 # --- stage --------------------------------------------------------------------
 log "staging into $DEST"
@@ -124,11 +137,21 @@ cp "$KOUT/arch/arm64/boot/dts/$DTB" "$DEST/dtbs/"
 python3 "$TOP/system/libufdt/utils/src/mkdtboimg.py" cfg_create "$DEST/dtbs/dtbo.img" "$DTBO_CFG" \
     -d "$KOUT/arch/arm64/boot/dts"
 
-# Modules: flatten, reject duplicate names, split by the device's module lists.
+# Modules: flatten, reject duplicate names, verify vermagic, split by the device's module lists.
 mkdir -p "$TMP/lib/modules/0.0"
 find "$MODSTAGE/lib/modules" -type f -name '*.ko' > "$TMP/all"
 dups=$(xargs -a "$TMP/all" -n1 basename | sort | uniq -d)
 [ -z "$dups" ] || die "duplicate module names: $dups"
+MODINFO=$(PATH="$PATH:/usr/sbin:/sbin" command -v modinfo) || die "modinfo not found"
+bad_vermagic=$(while IFS= read -r ko; do
+    vm=$("$MODINFO" -F vermagic "$ko")
+    case "$vm" in
+        "$KREL "*) ;;
+        *) printf '%s (%s)\n' "$(basename "$ko")" "$vm" ;;
+    esac
+done < "$TMP/all")
+[ -z "$bad_vermagic" ] || die "vermagic mismatch (expected $KREL):
+$bad_vermagic"
 xargs -a "$TMP/all" cp -t "$TMP/lib/modules/0.0/"
 depmod -b "$TMP" 0.0
 python3 - "$TMP/lib/modules/0.0" "$DEV" "$DEST" <<'EOF'
