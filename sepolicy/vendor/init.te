@@ -1,7 +1,12 @@
 # init.xpeng.gpu.rc: the a660 SQE microcode from /vendor/firmware over the firmware partition's, and the 762.43
 # drivers' settings directory from /vendor/etc/gpu over /data/vendor/gpu
 allow init firmware_file:file mounton;
-allow init vendor_gles_data_file:dir mounton;
+# vendor_gles_data_file is only declared in sepolicy_vndr's userdebug/eng test policy;
+# on user builds /data/vendor/gpu inherits vendor_data_file until bind-mounted from /vendor/etc/gpu.
+userdebug_or_eng(`
+    allow init vendor_gles_data_file:dir mounton;
+')
+allow init vendor_data_file:dir mounton;
 # init.xpeng.fingerprint.rc hides the fingerprint feature file when no sensor works
 allow init vendor_configs_file:file mounton;
 
