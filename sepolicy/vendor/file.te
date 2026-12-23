@@ -6,3 +6,6 @@ type vendor_proc_walt, fs_type, proc_type;
 
 # Devcoredump sysfs nodes (/sys/devices/virtual/devcoredump, xpeng-crashdump.sh)
 type vendor_sysfs_devcoredump, fs_type, sysfs_type;
+
+# FPC fingerprint sysfs nodes (/sys/devices/platform/soc/soc:fpc_fpc1020, /sys/class/fingerprint/fpc1020)
+type vendor_sysfs_fpc, fs_type, sysfs_type;

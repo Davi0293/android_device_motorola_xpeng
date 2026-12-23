@@ -25,6 +25,9 @@ vendor.hw.                                   u:object_r:vendor_xpeng_hw_prop:s0
 vendor.boot_completed                        u:object_r:vendor_xpeng_hw_prop:s0
 vendor.powerhal.                             u:object_r:vendor_xpeng_hw_prop:s0
 persist.vendor.hardware.fingerprint          u:object_r:vendor_xpeng_hw_prop:s0
+persist.vendor.fpc.                          u:object_r:vendor_xpeng_hw_prop:s0
+vendor.fpc.                                  u:object_r:vendor_xpeng_hw_prop:s0
+vendor.false_touch_quality                   u:object_r:vendor_xpeng_hw_prop:s0
 ro.vendor.hw.                                u:object_r:vendor_xpeng_hw_prop:s0
 ro.vendor.mot.                               u:object_r:vendor_xpeng_hw_prop:s0
 ro.vendor.manufacturedate                    u:object_r:vendor_xpeng_hw_prop:s0

@@ -13,6 +13,7 @@ allow vendor_qti_init_shell vendor_sysfs_touchpanel:file setattr;
 # init.mmi.{boot,touch}.sh and init.oem.hw.sh expose device hardware properties
 allow vendor_qti_init_shell vendor_file:system module_load;
 allow vendor_qti_init_shell vendor_fp_device:chr_file getattr;
+r_dir_file(vendor_qti_init_shell, vendor_sysfs_fpc)
 set_prop(vendor_qti_init_shell, vendor_xpeng_hw_prop)
 set_prop(vendor_qti_init_shell, vendor_ctl_fps_prop)
 
@@ -40,10 +41,14 @@ allow vendor_xpeng_gamesched kmsg_device:chr_file { write open getattr };
 dontaudit vendor_xpeng_gamesched system_server:dir r_dir_perms;
 dontaudit vendor_xpeng_gamesched system_server:file r_file_perms;
 
-# Fingerprint HAL (Goodix / Egis / FPC): device node, uinput wake events, QSEE TA, status prop
+# Fingerprint HAL (Goodix / Egis / FPC): device nodes, FPC sysfs, uinput, QSEE TA/firmware, state dirs, props
 allow hal_fingerprint_default vendor_fp_device:chr_file rw_file_perms;
 allow hal_fingerprint_default uhid_device:chr_file rw_file_perms;
 allow hal_fingerprint_default tee_device:chr_file rw_file_perms;
+r_dir_file(hal_fingerprint_default, firmware_file)
+rw_dir_file(hal_fingerprint_default, vendor_sysfs_fpc)
+allow hal_fingerprint_default fingerprint_vendor_data_file:dir create_dir_perms;
+allow hal_fingerprint_default fingerprint_vendor_data_file:file create_file_perms;
 set_prop(hal_fingerprint_default, vendor_xpeng_hw_prop)
 
 # Motorola RIL (libmdmcutback): SAR cutback IPC socket and hardware/wifi state props
