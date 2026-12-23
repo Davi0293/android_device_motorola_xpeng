@@ -26,7 +26,12 @@ BUILD_BROKEN_VENDOR_PROPERTY_NAMESPACE := true
 # Kernel
 BOARD_BOOT_HEADER_VERSION := 3
 BOARD_KERNEL_BASE := 0x00000000
-BOARD_KERNEL_CMDLINE := androidboot.hardware=qcom androidboot.serialconsole=0
+# Keep console=ttyMSM0,115200n8 and androidboot.console=ttyMSM0: Motorola ABL
+# rewrites console=ttyMSM0,115200n8 -> console=null and strips androidboot.console=ttyMSM0,
+# and blacks out right after the bootloader warning if they are missing.
+# androidboot.serialconsole=0 passes through so init still disables service console.
+BOARD_KERNEL_CMDLINE := console=ttyMSM0,115200n8
+BOARD_KERNEL_CMDLINE += androidboot.hardware=qcom androidboot.console=ttyMSM0 androidboot.serialconsole=0
 BOARD_KERNEL_CMDLINE += androidboot.memcg=1
 BOARD_KERNEL_CMDLINE += service_locator.enable=1 androidboot.usbcontroller=a600000.dwc3
 BOARD_KERNEL_CMDLINE += swiotlb=0 loop.max_part=7 cgroup.memory=nokmem,nosocket
