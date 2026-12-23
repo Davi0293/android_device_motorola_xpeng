@@ -45,9 +45,6 @@ on early-init
     # Trigger priority stage of MMI init
     trigger mmi-priority
 
-    # Log kernel wake-up source
-    write /sys/module/msm_show_resume_irq/parameters/debug_mask 1
-
 on fs
     mkdir /mnt/vendor/persist/fps 0770 system system
     exec_start vendor.ident-fps-sh
@@ -238,10 +235,6 @@ on post-fs-data
     chmod 0664 /data/vendor/touchrec/touch_data.txt
 
 on boot
-   # restore default console_loglevel to KERN_DEBUG
-   # restore default_message_loglevel to KERN_WARNING
-   write /proc/sys/kernel/printk "7 4 1 7"
-
     # MOTO, NJH348, IKHALFMWK-1864, change system max tcp buffer sizes based on RAT changes
     # Define system changable TCP buffer max values
     chown system system /proc/sys/net/core/rmem_max
