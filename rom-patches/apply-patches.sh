@@ -119,6 +119,10 @@ is_already_fixed() {
             [ -f "$repo/src/co/aospa/settings/display/RefreshRateSettings.java" ] &&
                 grep -q 'ACTION_PER_APP_REFRESH_RATE' "$repo/src/co/aospa/settings/display/RefreshRateSettings.java"
             ;;
+        frameworks-base-phonewindowmanager-keyevent-cast.patch)
+            [ -f "$repo/services/core/java/com/android/server/policy/PhoneWindowManager.java" ] &&
+                grep -q 'KeyEvent volEvent = (KeyEvent) msg\.obj;' "$repo/services/core/java/com/android/server/policy/PhoneWindowManager.java"
+            ;;
         *)
             return 1
             ;;
@@ -181,6 +185,7 @@ apply_one "vendor/qcom/opensource/audio-hal/primary-hal" "qcom-audio-wfd-proxy-p
 apply_one "vendor/qcom/opensource/audio-hal/primary-hal" "qcom-audio-dolby-effects.patch"
 apply_one "vendor/qcom/opensource/power"               "qcom-power-quiet-adpf.patch"
 apply_one "packages/apps/ParanoidSettings"             "paranoid-settings-per-app-refresh-rate.patch"
+apply_one "frameworks/base"                            "frameworks-base-phonewindowmanager-keyevent-cast.patch"
 
 if [ "$applied" -gt 0 ] || [ "$warned" -gt 0 ]; then
     log "done: applied=$applied skipped=$skipped warnings=$warned"
