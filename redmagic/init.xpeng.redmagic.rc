@@ -210,6 +210,12 @@ on property:sys.thermal.wifi.5G=1
 on property:sys.thermal.wifi.5G=0
     setprop vendor.thermal.mode_type ${sys.thermal.mode_type:-0}
 
+# RedMagic keeps the chosen icon shape when a theme without shapes (it sets the first property to nothing) follows one with them.
+# It then finds no mask of that name, and every icon without an own picture in the theme gets square. Ask the theme service for
+# the default shape, the way the system does: it has its own copy, so setting the property would only help after a restart.
+on property:persist.sys.supprot_icon_change_shape= && property:sys.boot_completed=1
+    exec_background u:r:shell:s0 system system -- /system/bin/sh -c "getprop persist.sys.icon_config_mask | grep -q ^config_ && am broadcast -a com.zte.theme.ICON_SHAPE_CHANGE --es CONFIG_NAME config --ez THIRD_PART ${persist.sys.icon_close_third_beautify:-0}"
+
 on property:persist.zte.dualthermal.enable=0
     stop thermal-engine
 
