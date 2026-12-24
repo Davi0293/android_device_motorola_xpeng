@@ -155,15 +155,21 @@ static VkResult link_all(xp_device *d, VkPipelineCache cache, const VkGraphicsPi
 		}
 	}
 	VkPipelineRenderingCreateInfo *ri = (void *)find(head, VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
-	uint8_t num[32]; VkFormat ef[8]; VkPipelineRenderingCreateInfo er; VkPipelineColorBlendAttachmentState ea[8]; VkPipelineColorBlendStateCreateInfo eb;
+	uint8_t num[32]; VkFormat ef[8]; VkPipelineRenderingCreateInfo er; VkPipelineColorBlendAttachmentState ea[8]; VkPipelineColorBlendStateCreateInfo eb; VkPipelineMultisampleStateCreateInfo em;
 	static const VkVertexInputBindingDescription eo = { 0, 16, VK_VERTEX_INPUT_RATE_VERTEX }; VkVertexInputAttributeDescription et[32];
 	VkPipelineVertexInputStateCreateInfo ev = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, NULL, 0, 1, &eo, 0, et };
 	VkPipelineInputAssemblyStateCreateInfo ei = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST };
+	if (early) {	/* no guesses about what the driver indexes with: it reads as many attachments of the subpass as the blend state names */
+		int known = !m.renderPass || xp_rp_colors(m.renderPass, m.subpass) >= 0;
+		for (uint32_t i = 0; i < m.stageCount; i++) known &= st[i].stage != VK_SHADER_STAGE_GEOMETRY_BIT;	/* wants its own topology */
+		if (!c[2]->pMultisampleState && !(c[3] && c[3]->pMultisampleState)) { if (m.renderPass) known = 0; em = (VkPipelineMultisampleStateCreateInfo){ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, NULL, 0, VK_SAMPLE_COUNT_1_BIT }; }
+		if (!known) { xp_dru_free(x); return VK_INCOMPLETE; }
+	}
 	if (early && !c[3]) {
 		static const VkFormat of[4] = { VK_FORMAT_UNDEFINED, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SINT, VK_FORMAT_R8G8B8A8_UINT };
 		uint32_t n = interface(c[2], VK_SHADER_STAGE_FRAGMENT_BIT, 3, num, 8); for (int i = 0; i < 8; i++) ef[i] = i < (int)n ? of[num[i]] : VK_FORMAT_UNDEFINED;
 		for (int i = 0; i < 8; i++) ea[i] = (VkPipelineColorBlendAttachmentState){ .colorWriteMask = 15 };
-		eb = (VkPipelineColorBlendStateCreateInfo){ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, 0, 0, m.renderPass ? 8 : n, ea };
+		eb = (VkPipelineColorBlendStateCreateInfo){ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, 0, 0, m.renderPass ? (uint32_t)xp_rp_colors(m.renderPass, m.subpass) : n, ea };
 		if (!m.renderPass) {
 			if (!ri) { er = (VkPipelineRenderingCreateInfo){ VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, head }; head = ri = &er; }
 			ri->colorAttachmentCount = n; ri->pColorAttachmentFormats = ef;
@@ -192,6 +198,7 @@ static VkResult link_all(xp_device *d, VkPipelineCache cache, const VkGraphicsPi
 		m.pVertexInputState = &ev; m.pInputAssemblyState = &ei;
 	}
 	if (early && !c[3]) m.pColorBlendState = &eb;
+	if (early && !m.pMultisampleState) m.pMultisampleState = &em;
 	VkPipelineDynamicStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, nd, dyn };
 	if (nd) m.pDynamicState = &ds;
 	/* without the app's cache the device's: every later link of the same shaders is then fast */

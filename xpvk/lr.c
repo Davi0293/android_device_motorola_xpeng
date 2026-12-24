@@ -32,7 +32,8 @@ static xp_map g_fdrp;	/* VkRenderPass -> its subpasses with float depth, as bits
 static xp_map g_fbrp;	/* VkRenderPass -> its subpasses that read what they write (see "feedback" below), as bits */
 static xp_map g_fbcb;	/* VkCommandBuffer -> the bits of the subpasses to come */
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
-static void init(void) { xp_map_init(&g_images); xp_map_init(&g_views); xp_map_init(&g_fbrp); xp_map_init(&g_fdrp); xp_map_init(&g_fbcb); }
+static xp_map g_rpcol;	/* with pipeline libraries: VkRenderPass -> colour attachments of the first 15 subpasses, 4 bits each */
+static void init(void) { xp_map_init(&g_rpcol); xp_map_init(&g_images); xp_map_init(&g_views); xp_map_init(&g_fbrp); xp_map_init(&g_fdrp); xp_map_init(&g_fbcb); }
 
 /* command buffers with a converted rendering open: the handle, bit 0 set. Two places each; if both are taken the
  * rendering stays the driver's. A mark left by a reset is taken over by the same command buffer's next rendering. */
@@ -451,10 +452,20 @@ static void feedback(xp_device *d, VkRenderPass rp, uint64_t bits)
 	if (z < (ci)->attachmentCount && ((ci)->pAttachments[z].format == VK_FORMAT_D32_SFLOAT || (ci)->pAttachments[z].format == VK_FORMAT_D32_SFLOAT_S8_UINT)) m |= 1ull << (i < 63 ? i : 63); } } while (0)
 int xp_rp_float_depth(VkRenderPass rp, uint32_t sub) { return (uint64_t)(uintptr_t)xp_map_get(&g_fdrp, (uint64_t)rp) >> (sub < 63 ? sub : 63) & 1; }
 
+/* how many colour attachments a subpass has, -1: not known */
+int xp_rp_colors(VkRenderPass rp, uint32_t sub)
+{
+	uint64_t m = (uint64_t)(uintptr_t)xp_map_get(&g_rpcol, (uint64_t)rp);
+	return !m || sub > 14 || (m >> sub * 4 & 15) > 8 ? -1 : (int)(m >> sub * 4 & 15);
+}
+#define COLOR_COUNTS(ci) do { uint64_t q = 1ull << 60; for (uint32_t i = 0; i < 15; i++) q |= (uint64_t)(i >= (ci)->subpassCount || (ci)->pSubpasses[i].colorAttachmentCount > 8 ? 15 : (ci)->pSubpasses[i].colorAttachmentCount) << i * 4; \
+	xp_map_put(&g_rpcol, (uint64_t)*out, (void *)(uintptr_t)q); } while (0)
+
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateRenderPass(VkDevice dev, const VkRenderPassCreateInfo *ci, const VkAllocationCallbacks *a, VkRenderPass *out)
 {
 	xp_device *d = xp_dev_of(dev); uint64_t m = 0;
 	VkResult r = d->CreateRenderPass(dev, ci, a, out);
+	if (r == VK_SUCCESS && d->gpl) COLOR_COUNTS(ci);
 	if (r == VK_SUCCESS) { FEEDBACK_BITS(m, ci); feedback(d, *out, m); }
 	if (r == VK_SUCCESS && d->unrestricted) { m = 0; DEPTH_BITS(m, ci); if (m) xp_map_put(&g_fdrp, (uint64_t)*out, (void *)(uintptr_t)m); }
 	return r;
@@ -464,6 +475,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateRenderPass2(VkDevice dev, const V
 {
 	xp_device *d = xp_dev_of(dev); uint64_t m = 0;
 	VkResult r = d->CreateRenderPass2(dev, ci, a, out);
+	if (r == VK_SUCCESS && d->gpl) COLOR_COUNTS(ci);
 	if (r == VK_SUCCESS) { FEEDBACK_BITS(m, ci); feedback(d, *out, m); }
 	if (r == VK_SUCCESS && d->unrestricted) { m = 0; DEPTH_BITS(m, ci); if (m) xp_map_put(&g_fdrp, (uint64_t)*out, (void *)(uintptr_t)m); }
 	return r;
@@ -474,6 +486,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyRenderPass(VkDevice dev, VkRenderPas
 	xp_device *d = xp_dev_of(dev);
 	if (rp && atomic_load_explicit(&d->feedback, memory_order_relaxed)) xp_map_del(&g_fbrp, (uint64_t)rp);
 	if (rp && d->unrestricted) xp_map_del(&g_fdrp, (uint64_t)rp);
+	if (rp && d->gpl) xp_map_del(&g_rpcol, (uint64_t)rp);
 	d->DestroyRenderPass(dev, rp, a);
 }
 

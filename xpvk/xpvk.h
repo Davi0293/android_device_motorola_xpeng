@@ -194,6 +194,7 @@ const void *xp_clone_fs_next(const xp_dru *x);	/* the fragment stage's pNext wit
 int xp_dru_static(const xp_dru *x);	/* its static viewports go above 1: always the variant */
 int xp_dru_out(const VkViewport *v);	/* a depth range that needs the variant */
 int xp_rp_float_depth(VkRenderPass rp, uint32_t subpass);
+int xp_rp_colors(VkRenderPass rp, uint32_t subpass);	/* how many colour attachments, -1: not known */
 const VkPipelineShaderStageCreateInfo *xp_dru_fs(const xp_dru *x);
 /* the variant's create info in *v (fs_module: the fragment stage's rewritten module, or VK_NULL_HANDLE) */
 void xp_dru_build(const xp_dru *x, VkShaderModule fs_module, xp_dru_ci *v);
