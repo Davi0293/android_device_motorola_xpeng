@@ -12,28 +12,63 @@
 // (RENDERING_LOCAL_READ or GENERAL) becomes
 // vkCmdBeginRenderPass on a cached equivalent render pass (colour i = input attachment i, the default mapping) and
 // framebuffer; vkCmdEndRendering ends it. Renderings that suspend/resume, use secondary command buffers or carry
-// pNext structures stay native. Everything else (and every device without the feature) passes straight through.
+// pNext structures stay native.
+//
+// All other renderings run as render passes too, without the input attachments, because the driver's own way is slow:
+// for every vkCmdBeginRendering it makes a render pass and a framebuffer and drops them again, among them a 66 KB block
+// that is just too large for the allocator's caches and comes from mmap (measured 2026-12-24: 25 us of CPU per pass, a
+// render pass that exists already 1.7 us). Here both are made once per set of attachments.
 #define LOG_TAG "xpvk"
 #include "xpvk.h"
 #include <log/log.h>
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { VkFormat fmt; VkSampleCountFlagBits samples; } xp_view;
+typedef struct { VkFormat fmt; VkSampleCountFlagBits samples; atomic_int used; } xp_view;	/* used: a pass was made with it */
 
 static xp_map g_images;	/* VkImage -> samples */
 static xp_map g_views;	/* VkImageView -> xp_view */
-static xp_map g_lrcb;	/* VkCommandBuffer -> 1 while a converted rendering is open */
 static xp_map g_fbrp;	/* VkRenderPass -> its subpasses that read what they write (see "feedback" below), as bits */
 static xp_map g_fbcb;	/* VkCommandBuffer -> the bits of the subpasses to come */
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
-static void init(void) { xp_map_init(&g_images); xp_map_init(&g_views); xp_map_init(&g_lrcb); xp_map_init(&g_fbrp); xp_map_init(&g_fbcb); }
+static void init(void) { xp_map_init(&g_images); xp_map_init(&g_views); xp_map_init(&g_fbrp); xp_map_init(&g_fbcb); }
 
-/* render pass / framebuffer caches, per device */
+/* command buffers with a converted rendering open: the handle, bit 0 set. Two places each; if both are taken the
+ * rendering stays the driver's. A mark left by a reset is taken over by the same command buffer's next rendering. */
+#define OPEN 1024
+static _Atomic(uintptr_t) g_open[OPEN];
+static inline unsigned open_at(VkCommandBuffer c) { uintptr_t k = (uintptr_t)c >> 4; return (unsigned)((k * 0x9e3779b97f4a7c15ull) >> 54) & (OPEN - 1); }
+static int open_set(VkCommandBuffer c)
+{
+	unsigned h = open_at(c); uintptr_t k = (uintptr_t)c | 1;
+	for (int i = 0; i < 2; i++) {
+		uintptr_t o = atomic_load_explicit(&g_open[(h + i) & (OPEN - 1)], memory_order_relaxed);
+		if (o == k || (!o && atomic_compare_exchange_strong(&g_open[(h + i) & (OPEN - 1)], &o, k))) return 1;
+	}
+	return 0;
+}
+static inline int is_open(VkCommandBuffer c)
+{
+	unsigned h = open_at(c); uintptr_t k = (uintptr_t)c | 1;
+	return atomic_load_explicit(&g_open[h], memory_order_relaxed) == k || atomic_load_explicit(&g_open[(h + 1) & (OPEN - 1)], memory_order_relaxed) == k;
+}
+static inline int open_clear(VkCommandBuffer c)
+{
+	unsigned h = open_at(c); uintptr_t k = (uintptr_t)c | 1; int r = 0;
+	for (int i = 0; i < 2; i++) if (atomic_load_explicit(&g_open[(h + i) & (OPEN - 1)], memory_order_relaxed) == k) { atomic_store_explicit(&g_open[(h + i) & (OPEN - 1)], 0, memory_order_relaxed); r = 1; }
+	return r;
+}
+
+/* render passes and framebuffers, per device. A pass is found by all of the rendering's words, views included. */
 #define LR_MAXATT 20
+#define PASSES 256
 typedef struct lr_rp { struct lr_rp *next; uint32_t key[128]; uint32_t nkey; VkRenderPass rp; } lr_rp;
-typedef struct lr_fb { struct lr_fb *next; VkRenderPass rp; VkImageView v[LR_MAXATT]; uint32_t nv, w, h, layers; VkFramebuffer fb; } lr_fb;
-typedef struct { pthread_mutex_t lock; lr_rp *rps; lr_fb *fbs; } lr_dev;
+typedef struct lr_pass {
+	struct lr_pass *next; uint32_t hash, nk; VkRenderPass rp; VkFramebuffer fb;
+	uint32_t na; uint8_t clear[LR_MAXATT];	/* where the clear value of attachment i is: colour 0-7, 8 depth/stencil, 9 none */
+	uint32_t nv; VkImageView v[LR_MAXATT]; uint32_t key[];
+} lr_pass;
+typedef struct { pthread_mutex_t lock; lr_rp *rps; lr_pass *p[PASSES]; uint32_t n; } lr_dev;
 static xp_map g_lrdev;	/* xp_device -> lr_dev */
 
 static lr_dev *lrd(xp_device *d)
@@ -56,7 +91,12 @@ void xp_lr_device_init(xp_device *d, const VkDeviceCreateInfo *ci)
 		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR &&
 		    ((const VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR *)s)->dynamicRenderingLocalRead)
 			d->local_read = 1;
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES && ((const VkPhysicalDeviceVulkan13Features *)s)->dynamicRendering)
+			d->passes = 1;
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES && ((const VkPhysicalDeviceDynamicRenderingFeatures *)s)->dynamicRendering)
+			d->passes = 1;
 	}
+	if (!d->CmdBeginRenderPass || !d->CmdEndRenderPass || !d->CreateRenderPass2 || !d->CreateFramebuffer || !d->CmdEndRendering) d->passes = 0;
 	if (d->local_read && (!d->CmdBeginRenderPass || !d->CmdEndRenderPass || !d->CreateRenderPass2 || !d->CreateFramebuffer)) d->local_read = 0;
 	if (g_log && d->local_read) xp_log("dynamicRenderingLocalRead enabled: local-read renderings run as render passes");
 }
@@ -66,7 +106,7 @@ void xp_lr_device_destroy(xp_device *d)
 	pthread_once(&g_once, init);
 	lr_dev *l = xp_map_del(&g_lrdev, (uint64_t)(uintptr_t)d);
 	if (!l) return;
-	for (lr_fb *f = l->fbs, *n; f; f = n) { n = f->next; d->DestroyFramebuffer(d->dev, f->fb, NULL); free(f); }
+	for (int i = 0; i < PASSES; i++) for (lr_pass *f = l->p[i], *n; f; f = n) { n = f->next; d->DestroyFramebuffer(d->dev, f->fb, NULL); free(f); }
 	for (lr_rp *r = l->rps, *n; r; r = n) { n = r->next; d->DestroyRenderPass(d->dev, r->rp, NULL); free(r); }
 	free(l);
 }
@@ -84,14 +124,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateImage(VkDevice dev, const VkImage
 			own = *ci; own.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT; ci = &own; break;
 		}
 	VkResult r = d->CreateImage(dev, ci, a, out);
-	if (r == VK_SUCCESS && d->local_read) xp_map_put(&g_images, (uint64_t)*out, (void *)(uintptr_t)ci->samples);
+	if (r == VK_SUCCESS && ci->samples != VK_SAMPLE_COUNT_1_BIT && (d->local_read || d->passes)) xp_map_put(&g_images, (uint64_t)*out, (void *)(uintptr_t)ci->samples);
 	return r;
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyImage(VkDevice dev, VkImage i, const VkAllocationCallbacks *a)
 {
 	xp_device *d = xp_dev_of(dev);
-	if (i && d->local_read) xp_map_del(&g_images, (uint64_t)i);
+	if (i && (d->local_read || d->passes)) xp_map_del(&g_images, (uint64_t)i);
 	d->DestroyImage(dev, i, a);
 }
 
@@ -99,8 +139,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateImageView(VkDevice dev, const VkI
 {
 	xp_device *d = xp_dev_of(dev);
 	VkResult r = d->CreateImageView(dev, ci, a, out);
-	if (r == VK_SUCCESS && d->local_read) {
-		xp_view *v = malloc(sizeof(*v));
+	/* only what can be an attachment */
+	if (r == VK_SUCCESS && (d->local_read || d->passes) && (ci->viewType == VK_IMAGE_VIEW_TYPE_2D || ci->viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY) && ci->format < VK_FORMAT_BC1_RGB_UNORM_BLOCK) {
+		xp_view *v = calloc(1, sizeof(*v)); if (!v) return r;
 		uintptr_t s = (uintptr_t)xp_map_get(&g_images, (uint64_t)ci->image);
 		v->fmt = ci->format; v->samples = s ? (VkSampleCountFlagBits)s : VK_SAMPLE_COUNT_1_BIT;
 		xp_map_put(&g_views, (uint64_t)*out, v);
@@ -111,17 +152,20 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateImageView(VkDevice dev, const VkI
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyImageView(VkDevice dev, VkImageView v, const VkAllocationCallbacks *a)
 {
 	xp_device *d = xp_dev_of(dev);
-	if (v && d->local_read) {
-		free(xp_map_del(&g_views, (uint64_t)v));
+	if (v && (d->local_read || d->passes)) {
+		xp_view *x = xp_map_del(&g_views, (uint64_t)v);
 		/* framebuffers made with the view go with it (the app may not destroy a view a pending command buffer uses) */
-		lr_dev *l = lrd(d);
-		pthread_mutex_lock(&l->lock);
-		for (lr_fb **pp = &l->fbs; *pp;) {
-			lr_fb *f = *pp; int uses = 0;
-			for (uint32_t i = 0; i < f->nv; i++) uses |= f->v[i] == v;
-			if (uses) { *pp = f->next; d->DestroyFramebuffer(d->dev, f->fb, NULL); free(f); } else pp = &f->next;
+		if (x && atomic_load_explicit(&x->used, memory_order_acquire)) {
+			lr_dev *l = lrd(d);
+			pthread_mutex_lock(&l->lock);
+			for (int b = 0; b < PASSES; b++) for (lr_pass **pp = &l->p[b]; *pp;) {
+				lr_pass *f = *pp; int uses = 0;
+				for (uint32_t i = 0; i < f->nv; i++) uses |= f->v[i] == v;
+				if (uses) { *pp = f->next; l->n--; d->DestroyFramebuffer(d->dev, f->fb, NULL); free(f); } else pp = &f->next;
+			}
+			pthread_mutex_unlock(&l->lock);
 		}
-		pthread_mutex_unlock(&l->lock);
+		free(x);
 	}
 	d->DestroyImageView(dev, v, a);
 }
@@ -155,38 +199,42 @@ static VkRenderPass get_rp(xp_device *d, const uint32_t *key, uint32_t nkey, con
 	return rp;
 }
 
-static VkFramebuffer get_fb(xp_device *d, VkRenderPass rp, const VkImageView *v, uint32_t nv, uint32_t w, uint32_t h, uint32_t layers)
+/* the rendering's words; 0: more than we handle */
+#define KEYS 128
+static uint32_t pass_key(const VkRenderingInfo *ri, int reads, uint32_t *k)
 {
-	lr_dev *l = lrd(d);
-	pthread_mutex_lock(&l->lock);
-	for (lr_fb *f = l->fbs; f; f = f->next)
-		if (f->rp == rp && f->nv == nv && f->w == w && f->h == h && f->layers == layers && !memcmp(f->v, v, nv * sizeof(*v))) {
-			pthread_mutex_unlock(&l->lock); return f->fb;
-		}
-	VkFramebufferCreateInfo ci = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, NULL, 0, rp, nv, v, w, h, layers };
-	VkFramebuffer fb = VK_NULL_HANDLE;
-	if (d->CreateFramebuffer(d->dev, &ci, NULL, &fb) == VK_SUCCESS) {
-		lr_fb *f = calloc(1, sizeof(*f));
-		f->rp = rp; memcpy(f->v, v, nv * sizeof(*v)); f->nv = nv; f->w = w; f->h = h; f->layers = layers; f->fb = fb;
-		f->next = l->fbs; l->fbs = f;
+	uint32_t n = 0;
+	k[n++] = ri->colorAttachmentCount | (uint32_t)reads << 8; k[n++] = ri->viewMask; k[n++] = ri->layerCount;
+	k[n++] = ri->renderArea.offset.x + ri->renderArea.extent.width; k[n++] = ri->renderArea.offset.y + ri->renderArea.extent.height;
+	const VkRenderingAttachmentInfo *a = ri->pColorAttachments;
+	for (uint32_t i = 0; i < ri->colorAttachmentCount + 2; i++) {
+		const VkRenderingAttachmentInfo *c = i < ri->colorAttachmentCount ? &a[i] : i == ri->colorAttachmentCount ? ri->pDepthAttachment : ri->pStencilAttachment;
+		if (!c || !c->imageView) { k[n++] = ~0u; continue; }
+		if (c->pNext) return 0;
+		uint64_t v = (uint64_t)c->imageView, r = c->resolveMode ? (uint64_t)c->resolveImageView : 0;
+		k[n++] = (uint32_t)v; k[n++] = v >> 32; k[n++] = c->imageLayout; k[n++] = c->loadOp ^ c->storeOp << 16;
+		if (!r) { k[n++] = 0; continue; }
+		k[n++] = c->resolveMode; k[n++] = (uint32_t)r; k[n++] = r >> 32; k[n++] = c->resolveImageLayout;
 	}
-	pthread_mutex_unlock(&l->lock);
-	return fb;
+	return n;
 }
+static inline uint32_t hash(const uint32_t *k, uint32_t n) { uint64_t h = n; for (uint32_t i = 0; i < n; i++) h = (h ^ k[i]) * 0x9e3779b97f4a7c15ull, h ^= h >> 29; return (uint32_t)(h >> 16); }
+
+/* both aspects are in the format: the one the rendering does not name must keep its contents */
+static int two_aspects(VkFormat f) { return f == VK_FORMAT_D16_UNORM_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT; }
 
 #define K(x) do { if (nk < 128) key[nk++] = (uint32_t)(x); else return 0; } while (0)
 
-/* returns 1 if the rendering was begun as a render pass */
-static void settle(xp_device *d, VkCommandBuffer cb);
-static int begin_as_rp(xp_device *d, VkCommandBuffer cb, const VkRenderingInfo *ri)
+/* makes the render pass and framebuffer for a rendering; reads: its attachments are input attachments too.
+ * Returns with the lock held, or NULL: the driver does it. */
+static __attribute__((noinline)) lr_pass *make_pass(xp_device *d, lr_dev *l, const VkRenderingInfo *ri, int reads, const uint32_t *pk, uint32_t npk, uint32_t h)
 {
 	uint32_t nc = ri->colorAttachmentCount;
-	if (nc > 8) return 0;
-	VkAttachmentDescription2 ad[LR_MAXATT]; VkImageView views[LR_MAXATT]; VkClearValue cv[LR_MAXATT]; uint32_t na = 0;
+	VkAttachmentDescription2 ad[LR_MAXATT]; VkImageView views[LR_MAXATT]; uint8_t cv[LR_MAXATT]; uint32_t na = 0; xp_view *used[LR_MAXATT];
 	VkAttachmentReference2 cref[8], rref[8], iref[8], dref, dsrref;
 	VkAttachmentDescriptionStencilLayout adsl; VkAttachmentReferenceStencilLayout drsl;
 	uint32_t key[128], nk = 0; int any_resolve = 0;
-	K(nc); K(ri->viewMask);
+	K(nc | (uint32_t)reads << 8); K(ri->viewMask);
 	for (uint32_t i = 0; i < nc; i++) {
 		const VkRenderingAttachmentInfo *c = &ri->pColorAttachments[i];
 		cref[i] = (VkAttachmentReference2){ VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, NULL, VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_UNDEFINED, 0 };
@@ -196,7 +244,7 @@ static int begin_as_rp(xp_device *d, VkCommandBuffer cb, const VkRenderingInfo *
 		if (!v || c->pNext) return 0;
 		ad[na] = (VkAttachmentDescription2){ VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2, NULL, 0, v->fmt, v->samples, c->loadOp, c->storeOp,
 			VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, c->imageLayout, c->imageLayout };
-		views[na] = c->imageView; cv[na] = c->clearValue;
+		views[na] = c->imageView; used[na] = v; cv[na] = i;
 		cref[i] = (VkAttachmentReference2){ VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, NULL, na, c->imageLayout, VK_IMAGE_ASPECT_COLOR_BIT };
 		K(1); K(v->fmt); K(v->samples); K(c->loadOp); K(c->storeOp); K(c->imageLayout);
 		na++;
@@ -206,7 +254,7 @@ static int begin_as_rp(xp_device *d, VkCommandBuffer cb, const VkRenderingInfo *
 			ad[na] = (VkAttachmentDescription2){ VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2, NULL, 0, rv->fmt, VK_SAMPLE_COUNT_1_BIT,
 				VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
 				c->resolveImageLayout, c->resolveImageLayout };
-			views[na] = c->resolveImageView; memset(&cv[na], 0, sizeof(cv[na]));
+			views[na] = c->resolveImageView; used[na] = rv; cv[na] = 9;
 			rref[i] = (VkAttachmentReference2){ VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, NULL, na, c->resolveImageLayout, VK_IMAGE_ASPECT_COLOR_BIT };
 			K(2); K(rv->fmt); K(c->resolveImageLayout);
 			na++; any_resolve = 1;
@@ -234,9 +282,11 @@ static int begin_as_rp(xp_device *d, VkCommandBuffer cb, const VkRenderingInfo *
 			drsl = (VkAttachmentReferenceStencilLayout){ VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_STENCIL_LAYOUT, NULL, sl };
 			ad[na].pNext = &adsl; dref.pNext = &drsl;
 		}
-		views[na] = x->imageView;
-		cv[na].depthStencil.depth = da ? da->clearValue.depthStencil.depth : 0;
-		cv[na].depthStencil.stencil = sa ? sa->clearValue.depthStencil.stencil : 0;
+		if (two_aspects(v->fmt)) {
+			if (!da) { ad[na].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ad[na].storeOp = VK_ATTACHMENT_STORE_OP_STORE; }
+			if (!sa) { ad[na].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ad[na].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE; }
+		}
+		views[na] = x->imageView; used[na] = v; cv[na] = 8;
 		K(3); K(v->fmt); K(v->samples); K(ad[na].loadOp); K(ad[na].storeOp); K(ad[na].stencilLoadOp); K(ad[na].stencilStoreOp); K(dl); K(sl);
 		na++;
 		VkResolveModeFlagBits dm = da ? da->resolveMode : VK_RESOLVE_MODE_NONE, sm = sa ? sa->resolveMode : VK_RESOLVE_MODE_NONE;
@@ -249,28 +299,61 @@ static int begin_as_rp(xp_device *d, VkCommandBuffer cb, const VkRenderingInfo *
 				VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, rl, rl };
 			dsrref = (VkAttachmentReference2){ VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, NULL, na, rl, 0 };
 			dsr.depthResolveMode = dm; dsr.stencilResolveMode = sm; dsr.pDepthStencilResolveAttachment = &dsrref;
-			views[na] = rv; memset(&cv[na], 0, sizeof(cv[na]));
+			views[na] = rv; used[na] = r; cv[na] = 9;
 			K(4); K(r->fmt); K(rl); K(dm); K(sm);
 			na++;
 		}
 	}
 	VkSubpassDescription2 sd = { VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2, dsr.pDepthStencilResolveAttachment ? &dsr : NULL, 0,
-		VK_PIPELINE_BIND_POINT_GRAPHICS, ri->viewMask, nc, iref, nc, cref, any_resolve ? rref : NULL, have_ds ? &dref : NULL, 0, NULL };
+		VK_PIPELINE_BIND_POINT_GRAPHICS, ri->viewMask, reads ? nc : 0, reads ? iref : NULL, nc, cref, any_resolve ? rref : NULL, have_ds ? &dref : NULL, 0, NULL };
 	const VkPipelineStageFlags fb_stages = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
 		VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 	const VkAccessFlags fb_access = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
 		VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 	VkSubpassDependency2 dep = { VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, NULL, 0, 0, fb_stages, fb_stages, fb_access, fb_access,
 		VK_DEPENDENCY_BY_REGION_BIT | (ri->viewMask & (ri->viewMask - 1) ? VK_DEPENDENCY_VIEW_LOCAL_BIT : 0), 0 };
-	VkRenderPassCreateInfo2 rpci = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2, NULL, 0, na, ad, 1, &sd, 1, &dep, 0, NULL };
+	VkRenderPassCreateInfo2 rpci = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2, NULL, 0, na, ad, 1, &sd, reads, &dep, 0, NULL };
 	VkRenderPass rp = get_rp(d, key, nk, &rpci);
 	if (!rp) return 0;
-	uint32_t w = ri->renderArea.offset.x + ri->renderArea.extent.width, h = ri->renderArea.offset.y + ri->renderArea.extent.height;
-	VkFramebuffer fb = get_fb(d, rp, views, na, w, h, ri->viewMask ? 1 : ri->layerCount);
-	if (!fb) return 0;
-	VkRenderPassBeginInfo bi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, rp, fb, ri->renderArea, na, cv };
+	lr_pass *p = malloc(sizeof(*p) + npk * 4);
+	if (!p) return 0;
+	VkFramebufferCreateInfo ci = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, NULL, 0, rp, na, views, pk[3], pk[4], ri->viewMask ? 1 : ri->layerCount };
+	*p = (lr_pass){ NULL, h, npk, rp, VK_NULL_HANDLE, na };
+	if (d->CreateFramebuffer(d->dev, &ci, NULL, &p->fb) != VK_SUCCESS) { free(p); return 0; }
+	memcpy(p->clear, cv, na); memcpy(p->v, views, na * sizeof(*views)); p->nv = na; memcpy(p->key, pk, npk * 4);
+	for (uint32_t i = 0; i < na; i++) atomic_store_explicit(&used[i]->used, 1, memory_order_release);
+	pthread_mutex_lock(&l->lock);	/* two threads may have made the same one: harmless */
+	p->next = l->p[h % PASSES]; l->p[h % PASSES] = p; l->n++;
+	return p;
+}
+
+static void settle(xp_device *d, VkCommandBuffer cb);
+/* returns 1 if the rendering was begun as a render pass */
+static int begin_as_rp(xp_device *d, VkCommandBuffer cb, const VkRenderingInfo *ri, int reads)
+{
+	uint32_t k[KEYS], nk;
+	if (ri->colorAttachmentCount > 8 || !(nk = pass_key(ri, reads, k)) || !open_set(cb)) return 0;
+	uint32_t h = hash(k, nk); lr_dev *l = d->lr ? d->lr : (d->lr = lrd(d));
+	pthread_mutex_lock(&l->lock);
+	lr_pass *p = l->p[h % PASSES];
+	while (p && (p->hash != h || p->nk != nk || memcmp(p->key, k, nk * 4))) p = p->next;
+	if (__builtin_expect(!p, 0)) {
+		int full = l->n > 8192;
+		pthread_mutex_unlock(&l->lock);
+		if (full || !(p = make_pass(d, l, ri, reads, k, nk, h))) { open_clear(cb); return 0; }
+	}
+	VkClearValue cv[LR_MAXATT];
+	VkRenderPassBeginInfo bi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, p->rp, p->fb, ri->renderArea, p->na, cv };
+	for (uint32_t i = 0; i < p->na; i++) {
+		if (p->clear[i] < 8) cv[i] = ri->pColorAttachments[p->clear[i]].clearValue;
+		else if (p->clear[i] == 8) {
+			cv[i].depthStencil.depth = ri->pDepthAttachment ? ri->pDepthAttachment->clearValue.depthStencil.depth : 0;
+			cv[i].depthStencil.stencil = ri->pStencilAttachment ? ri->pStencilAttachment->clearValue.depthStencil.stencil : 0;
+		} else memset(&cv[i], 0, sizeof(cv[i]));
+	}
+	pthread_mutex_unlock(&l->lock);
 	d->CmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
-	settle(d, cb);
+	if (reads) settle(d, cb);
 	return 1;
 }
 
@@ -372,27 +455,24 @@ int xp_spv_reads_subpass(const uint32_t *code, size_t n)
 	return 0;
 }
 
-/* Converted only once the app has a dynamic-rendering pipeline that reads input attachments: the input-attachment
- * references of the render pass cost the A660 30% GPU time on their own (measured: 2000 draws 3.45 -> 4.42 ms with
+/* With input attachments only once the app has a dynamic-rendering pipeline that reads them: these
+ * references cost the A660 30% GPU time on their own (measured: 2000 draws 3.45 -> 4.42 ms with
  * no reads), and many apps render in GENERAL layout without ever reading locally. */
 static VKAPI_ATTR void VKAPI_CALL xp_CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *ri)
 {
 	xp_device *d = xp_dev_of_cmd(cb);
-	if (d->local_read && atomic_load_explicit(&d->lr_reads, memory_order_relaxed)) {
-		if (!ri->pNext && !(ri->flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT | VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT)) &&
-		    uses_local_read(ri) && begin_as_rp(d, cb, ri)) {
-			xp_map_put(&g_lrcb, (uint64_t)(uintptr_t)cb, (void *)1);
-			return;
-		}
-		xp_map_del(&g_lrcb, (uint64_t)(uintptr_t)cb);	/* a reset command buffer may have left the mark */
+	if ((d->passes || d->local_read) && !ri->pNext && !ri->flags) {
+		int reads = d->local_read && atomic_load_explicit(&d->lr_reads, memory_order_relaxed) && uses_local_read(ri);
+		if ((reads || (d->passes && !atomic_load_explicit(&d->lr_remap, memory_order_relaxed))) && begin_as_rp(d, cb, ri, reads)) return;
 	}
+	open_clear(cb);	/* a reset command buffer may have left the mark */
 	d->CmdBeginRendering(cb, ri);
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_CmdEndRendering(VkCommandBuffer cb)
 {
 	xp_device *d = xp_dev_of_cmd(cb);
-	if (d->local_read && xp_map_del(&g_lrcb, (uint64_t)(uintptr_t)cb)) { d->CmdEndRenderPass(cb); return; }
+	if (open_clear(cb)) { d->CmdEndRenderPass(cb); return; }
 	d->CmdEndRendering(cb);
 }
 
@@ -400,14 +480,14 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdEndRendering(VkCommandBuffer cb)
 static VKAPI_ATTR void VKAPI_CALL xp_CmdSetRenderingAttachmentLocations(VkCommandBuffer cb, const VkRenderingAttachmentLocationInfo *li)
 {
 	xp_device *d = xp_dev_of_cmd(cb);
-	if (d->local_read && xp_map_get(&g_lrcb, (uint64_t)(uintptr_t)cb)) return;
+	if (is_open(cb)) return;
 	d->CmdSetRenderingAttachmentLocations(cb, li);
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_CmdSetRenderingInputAttachmentIndices(VkCommandBuffer cb, const VkRenderingInputAttachmentIndexInfo *ii)
 {
 	xp_device *d = xp_dev_of_cmd(cb);
-	if (d->local_read && xp_map_get(&g_lrcb, (uint64_t)(uintptr_t)cb)) return;
+	if (is_open(cb)) return;
 	d->CmdSetRenderingInputAttachmentIndices(cb, ii);
 }
 

@@ -20,6 +20,7 @@ cc_library_shared {
         "ext.c",
         "lr.c",
         "pushd.c",
+        "sets.c",
         "dru.c",
         "bary.c",
         "spv.c",

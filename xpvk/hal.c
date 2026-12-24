@@ -528,9 +528,9 @@ static int hook_unneeded(const xp_device *d, const char *n)
 	if (!strcmp(n, "vkCmdSetColorWriteEnableEXT")) return !d->ext_cwe;
 	if (!strncmp(n, "vkCmdBeginRendering", 19) || !strncmp(n, "vkCmdEndRendering", 17) || !strncmp(n, "vkCmdSetRendering", 17) ||
 	    !strcmp(n, "vkDestroyImage") || !strcmp(n, "vkCreateImageView") || !strcmp(n, "vkDestroyImageView"))
-		return !d->local_read;
+		return !d->local_read && !d->passes;
 	if (!strncmp(n, "vkCmdDrawMulti", 14)) return !d->mdraw;
-	if (!strcmp(n, "vkCreateImage")) return !d->local_read && !d->compctl;
+	if (!strcmp(n, "vkCreateImage")) return !d->local_read && !d->passes && !d->compctl;
 	if (!strcmp(n, "vkCreateQueryPool") || !strcmp(n, "vkDestroyQueryPool") || !strcmp(n, "vkCmdBeginQueryIndexedEXT") || !strcmp(n, "vkCmdEndQueryIndexedEXT"))
 		return !d->ext_pgq;
 	return 0;
@@ -546,6 +546,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice de
 	PFN_vkVoidFunction w = xp_ext_device_proc(name);
 	if (!w) w = xp_lr_proc(name);
 	if (!w) w = xp_virt_proc(name);
+	if (!w) w = xp_sets_proc(name);
 	if (!w && d->dbuf) w = xp_dbuf_proc(name);
 	if (w && hook_unneeded(d, name)) w = NULL;
 	if (!w) w = real;
@@ -616,6 +617,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetInstanceProcAddr(VkInstanc
 		if (!w) w = xp_ext_device_proc(name);
 		if (!w) w = xp_lr_proc(name);
 		if (!w) w = xp_virt_proc(name);
+		if (!w) w = xp_sets_proc(name);
 		if (!w) w = xp_cond_instance_proc(name);
 		if (!w) w = xp_dbuf_proc(name);
 		if (!w) w = xp_cmi_instance_proc(name);

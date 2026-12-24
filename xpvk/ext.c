@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ---------------- memory budget ---------------- */
 
@@ -20,13 +21,18 @@ static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static xp_map g_pgq;
 static void init(void) { xp_map_init(&g_mem); xp_map_init(&g_pgq); }
 
+/* read at most every 20 ms: it takes the kernel 4 us, and some engines ask every frame or more often */
 static uint64_t mem_available(void)
 {
+	static _Atomic uint64_t when, last; struct timespec t; clock_gettime(CLOCK_MONOTONIC_COARSE, &t);
+	uint64_t now = t.tv_sec * 1000ull + t.tv_nsec / 1000000 + 1, w = atomic_load_explicit(&when, memory_order_acquire);
+	if (w && now - w < 20) return atomic_load_explicit(&last, memory_order_relaxed);
 	FILE *f = fopen("/proc/meminfo", "re");
 	if (!f) return 0;
 	char line[128]; unsigned long long kb = 0;
 	while (fgets(line, sizeof(line), f)) if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) break;
 	fclose(f);
+	atomic_store_explicit(&last, (uint64_t)kb * 1024, memory_order_relaxed); atomic_store_explicit(&when, now, memory_order_release);
 	return (uint64_t)kb * 1024;
 }
 
@@ -48,9 +54,12 @@ static void fill_budget(const VkPhysicalDeviceMemoryProperties *mp, VkPhysicalDe
 static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceMemoryProperties2(VkPhysicalDevice pd, VkPhysicalDeviceMemoryProperties2 *p)
 {
 	xp_instance *in = xp_inst_of_pd(pd);
+	/* the budget is ours alone: the driver need not work one out */
+	VkBaseOutStructure *l = (VkBaseOutStructure *)p, *b = NULL;
+	while (l->pNext && l->pNext->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT) l = l->pNext;
+	if ((b = l->pNext)) l->pNext = b->pNext;
 	in->GetPhysicalDeviceMemoryProperties2(pd, p);
-	for (VkBaseOutStructure *s = p->pNext; s; s = s->pNext)
-		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT) fill_budget(&p->memoryProperties, (void *)s);
+	if (b) { l->pNext = b; fill_budget(&p->memoryProperties, (void *)b); }
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_AllocateMemory(VkDevice dev, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *a, VkDeviceMemory *out)

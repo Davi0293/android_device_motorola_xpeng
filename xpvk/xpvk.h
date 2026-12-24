@@ -46,7 +46,7 @@ void *xp_map_del(xp_map *m, uint64_t k);
 	X(AllocateCommandBuffers) X(FreeCommandBuffers) X(BeginCommandBuffer) X(ResetCommandBuffer) X(ResetCommandPool) \
 	X(DestroyCommandPool) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdExecuteCommands) \
 	X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory) \
-	X(BindBufferMemory) X(CmdPipelineBarrier) X(CmdDispatch) X(CmdDispatchIndirect) X(CreateBufferView) X(DestroyBufferView) X(MapMemory) X(GetDeviceProcAddr) X(CreateQueryPool) X(DestroyQueryPool) X(CmdBeginQuery) X(CmdEndQuery)
+	X(BindBufferMemory) X(CmdPipelineBarrier) X(CmdUpdateBuffer) X(CmdCopyBuffer) X(CmdDispatch) X(CmdDispatchIndirect) X(CreateBufferView) X(DestroyBufferView) X(MapMemory) X(GetDeviceProcAddr) X(CreateQueryPool) X(DestroyQueryPool) X(CmdBeginQuery) X(CmdEndQuery)
 #define XP_DEVICE_FUNCS_OPT(X) \
 	X(CmdPushDescriptorSet) X(CmdPushDescriptorSetWithTemplate) X(GetDeviceBufferMemoryRequirements) \
 	X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT) X(GetDescriptorSetLayoutSupport) \
@@ -82,6 +82,9 @@ typedef struct xp_device {
 	PFN_vkCmdNextSubpass cCmdNextSubpass; PFN_vkCmdNextSubpass2 cCmdNextSubpass2; PFN_vkCmdEndRendering cCmdEndRendering;
 	PFN_vkCmdEndRenderPass cCmdEndRenderPass; PFN_vkCmdEndRenderPass2 cCmdEndRenderPass2;
 	int local_read;	/* the app enabled dynamicRenderingLocalRead (lr.c) */
+	int passes;	/* the app enabled dynamicRendering: its renderings run as render passes (lr.c) */
+	void *_Atomic lr;	/* lr.c: them */
+	atomic_int lr_remap;	/* a pipeline with an attachment mapping of its own exists: only the driver's rendering knows these */
 	int mdraw;	/* the app enabled VK_EXT_multi_draw */
 	atomic_int draw_index;	/* with it: a shader reads DrawIndex, or one whose code was not seen may (ext.c) */
 	atomic_int feedback;	/* lr.c: 1: a render pass with a subpass that reads what it writes exists, 2: past the first subpass */
@@ -248,6 +251,14 @@ VkDescriptorSet xp_layout_embedded(VkPipelineLayout l, uint32_t set);
 void xp_module_ref(xp_device *d, VkShaderModule m);
 void xp_module_unref(xp_device *d, VkShaderModule m);
 PFN_vkVoidFunction xp_virt_proc(const char *name);
+
+/* sets.c: descriptor copies, dynamic offsets, vkCmdUpdateBuffer */
+int xp_cb_scratch_map(VkCommandBuffer c, uint32_t bytes, VkBuffer *buf, uint32_t *off, uint8_t **map);
+void **xp_cb_dyn(VkCommandBuffer c);
+void xp_dyn_forget(void *p);
+void xp_update_sets(xp_device *d, uint32_t nw, const VkWriteDescriptorSet *w, uint32_t nc, const VkCopyDescriptorSet *c);
+void xp_bind_dynamic(xp_device *d, VkCommandBuffer c, VkPipelineBindPoint bp, VkPipelineLayout layout, uint32_t first, uint32_t n, const VkDescriptorSet *sets, uint32_t ndyn, const uint32_t *dyn);
+PFN_vkVoidFunction xp_sets_proc(const char *name);
 void xp_virt_device_init(xp_device *d);
 void xp_virt_device_destroy(xp_device *d);
 
