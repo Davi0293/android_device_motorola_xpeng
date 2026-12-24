@@ -72,7 +72,7 @@ allow vendor_qti_init_shell {
 
 # Allow vendor_init to set RedMagic thermal & feature props
 set_prop(vendor_init, vendor_rm_thermal_prop)
-get_prop(vendor_init, vendor_rm_feature_prop)
+set_prop(vendor_init, vendor_rm_feature_prop)
 
 # All domains (framework, SystemUI, Settings, GameSpace, SurfaceFlinger) read ro.vendor.feature.* & vendor.thermal.*
 get_prop(domain, vendor_rm_feature_prop)
@@ -99,3 +99,60 @@ allow { system_server system_app priv_app platform_app surfaceflinger } {
     vendor_sysfs_rm_bridge
 }:file rw_file_perms;
 allow { system_server system_app priv_app } vendor_sysfs_battery_supply:file rw_file_perms;
+
+# >>> ZTE types referenced by NX819J system_ext *_contexts (from redmagic_vendor_overlay.cil)
+type fidoca_hwservice, hwservice_manager_type;
+type hal_ifaa_hwservice, hwservice_manager_type;
+type hal_laser_hwservice, hwservice_manager_type;
+type hal_subsys_hwservice, hwservice_manager_type;
+type vendor_hal_zperf_hwservice, hwservice_manager_type;
+type aidl_tof_service, service_manager_type;
+type aurora_tee_service_service, service_manager_type;
+type goodix_aidl_service, service_manager_type;
+type hal_camera_transfer_service, protected_service, service_manager_type, hal_service_type;
+type hal_subsys_service, protected_service, service_manager_type, hal_service_type;
+type vendor_acoustic_service, service_manager_type;
+type vendor_aimodel_service, service_manager_type;
+type zte_card_visibility_service, system_server_service, system_api_service, service_manager_type;
+type ztellm_service, service_manager_type;
+type hotplug_cpu_exec, file_type, exec_type, system_file_type;
+type procrank_exec, file_type, exec_type, system_file_type;
+type sensor_sar_exec, file_type, exec_type, system_file_type;
+type ueventd_exec, file_type, exec_type, system_file_type;
+type vfmservice_exec, file_type, exec_type, system_file_type;
+type xdja_exec, file_type, exec_type, system_file_type;
+type audio_smartpa_prop, property_type, system_property_type, system_public_property_type;
+type bootsound_prop, property_type, system_property_type, system_public_property_type;
+type bt_default_prop, property_type, system_property_type, system_public_property_type;
+type chvsfirstboot_prop, property_type, system_property_type, system_public_property_type;
+type duallcd_default_prop, property_type, system_property_type, system_public_property_type;
+type ftmd_default_prop, property_type, system_property_type, system_public_property_type;
+type joystick_prop, property_type, system_property_type, system_public_property_type;
+type oma_defalut_prop, property_type, system_property_type, system_public_property_type;
+type persist_iris_memc_prop, property_type, system_property_type, system_public_property_type, mlstrustedobject;
+type subsys_carrier_prop, property_type, system_property_type, system_public_property_type;
+type telephony_prop, property_type, system_property_type, system_public_property_type;
+type vendor_jsonweb_system_prop, property_type, system_property_type, system_public_property_type, mlstrustedobject;
+type ztecamera_prop, property_type, system_property_type, system_public_property_type;
+type AutoScreenEnhacement_Service, app_api_service, service_manager_type;
+type MediaColorEffect_Service, app_api_service, service_manager_type;
+type PCModeManager_Service, app_api_service, service_manager_type;
+type ThirdPartyFM_Service, service_manager_type;
+type VendorLocationManager_Service, service_manager_type;
+type ZServiceExManager_Service, service_manager_type;
+type ZswGeneral_Service, service_manager_type;
+type ZswNetworkAlign_Service, service_manager_type;
+type ZteDeviceIdentify_Service, service_manager_type;
+type ZtePermissionCheck_Service, service_manager_type;
+type alipay_service, service_manager_type;
+type autolaunch_service, system_server_service, app_api_service, service_manager_type;
+type goodix_fingerprint_service, service_manager_type;
+type long_screen_shot_service, system_server_service, app_api_service, service_manager_type;
+type mifavorcommon_service, system_server_service, app_api_service, service_manager_type;
+type powertracker_service, service_manager_type;
+type softkey_service, system_server_service, app_api_service, ephemeral_app_api_service, service_manager_type;
+type themes_service, system_server_service, app_api_service, service_manager_type;
+type vendor_network_management_service, protected_service, service_manager_type, mlstrustedobject;
+type wifimanagerserviceex_service, service_manager_type;
+type zte_ai_service, system_server_service, app_api_service, service_manager_type;
+type vendor_hal_iop_hwservice, hwservice_manager_type, protected_hwservice;
