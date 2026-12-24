@@ -83,6 +83,9 @@ blob_fixups: blob_fixups_user_type = {
     # xpeng 6.6: clamp unsigned timestamp delta in Tundra 64-bit libqcodec2_v4l2codec.so (avoids UBSAN abort on EOS/seeks)
     'vendor/lib64/libqcodec2_v4l2codec.so': blob_fixup()
         .patch_file('blob-patches/xpeng_blob_patches.py', 'qc2-v4l2-ts-underflow'),
+    # xpeng 6.6: the codec service allocates too little memory for the store class of our libcodec2_hidl@1.0
+    'vendor/bin/hw/vendor.qti.media.c2@1.0-service': blob_fixup()
+        .patch_file('blob-patches/xpeng_blob_patches.py', 'c2-store-size'),
     # xpeng 6.6: switch 64-bit WFD libwfdmmsrc_proprietary.so from audio@7.0 HAL capture to built-in TinyALSA AFE-PROXY TX
     'vendor/lib64/libwfdmmsrc_proprietary.so': blob_fixup()
         .patch_file('blob-patches/xpeng_blob_patches.py', 'wfd-tinyalsa-capture'),
