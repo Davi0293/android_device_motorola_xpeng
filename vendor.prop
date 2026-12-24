@@ -647,7 +647,7 @@ ro.vendor.feature.zte_feature_allow_transform_switch=false
 ro.vendor.feature.transform_default_variant_id=GEN_NON_EEA
 ro.vendor.feature.zte_feature_pre_start_surface=true
 ro.vendor.feature.zte_feature_stgy_cta=true
-ro.vendor.feature.zte_feature_disp=true
+ro.vendor.feature.zte_feature_disp=false
 ro.vendor.feature.zte_feature_support_quick_share_ext_mosey=false
 ro.vendor.feature.zte_feature_privacy_version_code=2
 ro.vendor.feature.zte_setup_diagnostic_data=true
@@ -765,3 +765,9 @@ vendor.gpp.Frc1x_Ais2x_max_res=1480*650
 vendor.gpp.Frc2x_Ais2x_max_res=1480*650
 # RedMagic's own switch: Game Space offers both for every game, not only for the ones in gpp_app_list
 vendor.gpp.allgame.enable=1
+
+# Always-on display brightness: write it to the driver. RedMagic's way through SurfaceFlinger needs Qualcomm's display
+# extension, which doesn't start here, and SurfaceFlinger then crashes on a null pointer (zte_feature_disp=false above)
+# Lock screen: above 0.01, SystemUI takes a fixed colour behind the PIN pad in dark mode; otherwise it works one out of
+# the wallpaper on its main thread, 40-60 ms each time. It also dims the lock wallpaper by this share (1 %)
+ro.wallpaper.dark.factor=0.011

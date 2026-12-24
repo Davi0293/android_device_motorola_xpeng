@@ -4,4 +4,10 @@
          icons by (height - 82 px) instead of centering them. 106 px puts them level with the camera hole, whose
          centre is at 65 px and lower edge at 101.5 px. -->
     <string name="config_mainBuiltInDisplayCutoutRectApproximation" translatable="false">M -36.5 0 L -36.5 106 L 36.5 106 L 36.5 0 Z</string>
+
+    <!-- RedMagic made its screen-off clock for OLED, where a dim picture on black is still readable. On this LCD the whole
+         backlight dims, and nothing could be seen while it was lit. About 62 and 49 nits, instead of 34 and 27.
+         The second is also what the screen dims to before it times out; the clock then stays at that brightness. -->
+    <item name="config_screenBrightnessDozeFloat" format="float" type="dimen">0.13</item>
+    <item name="config_screenBrightnessDimFloat" format="float" type="dimen">0.1</item>
 </resources>
