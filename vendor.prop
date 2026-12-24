@@ -361,10 +361,11 @@ ro.vendor.feature.sysui_fingerprint_under_lcd=false
 ro.vendor.feature.zte_feature_fp_support_aod=false
 ro.vendor.feature.zte_feature_decouple_udfps=false
 
-# Physical Game Space switch (xpeng Assistant side button -> SW_PEN_INSERTED)
-ro.vendor.feature.zte_feature_redmagic_gamekey=true
+# Slide key as on NX819J (xpeng Assistant side button -> SW_KEYPAD_SLIDE). redmagic_gamekey=true would pick
+# the older switch path, which crashes with anti_misoperate_nubia=true (GameModeController is never created).
+ro.vendor.feature.zte_feature_redmagic_gamekey=false
 ro.vendor.feature.zte_feature_redmagic_touch_gamekey=false
-ro.vendor.feature.zte_feature_side_shortcut_key=false
+ro.vendor.feature.zte_feature_side_shortcut_key=true
 
 # Gaming touch (nova_0flash_mmi 240/576 Hz polling + /proc/touchscreen/* bridge)
 ro.vendor.feature.zte_feature_touchhal_interface=true

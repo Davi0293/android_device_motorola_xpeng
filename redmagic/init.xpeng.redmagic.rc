@@ -37,7 +37,7 @@ on boot
     chown system system /sys/class/qcom-battery/enable_otg
     chmod 0664 /sys/class/qcom-battery/enable_otg
 
-    # Game Space hardware switch (xpeng Assistant side button -> SW_PEN_INSERTED)
+    # Game Space hardware switch (xpeng Assistant side button -> SW_KEYPAD_SLIDE)
     chown system system /sys/bus/platform/devices/soc:gpio_keys/GamekeyStatus
     chmod 0664 /sys/bus/platform/devices/soc:gpio_keys/GamekeyStatus
     chown system system /sys/devices/platform/soc/soc:gpio_keys/GamekeyStatus
