@@ -1,0 +1,68 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+// Custom vendor AIDL HAL services and RedMagic OS 12 wiring for Moto g200 (xpeng).
+//
+
+cc_defaults {
+    name: "xpeng_redmagic_aidl_defaults",
+    vendor: true,
+    relative_install_path: "hw",
+    compile_multilib: "64",
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+    ],
+    shared_libs: [
+        "libbinder_ndk",
+        "liblog",
+    ],
+}
+
+cc_binary {
+    name: "vendor.qti.hardware.display.ztedisp-service",
+    defaults: ["xpeng_redmagic_aidl_defaults"],
+    srcs: ["ztedisp/ztedisp_service.cpp"],
+    vintf_fragments: ["vintf/vendor.qti.hardware.display.ztedisp.xml"],
+}
+
+cc_binary {
+    name: "vendor.zte.tpdautotest.touchhal-service",
+    defaults: ["xpeng_redmagic_aidl_defaults"],
+    srcs: ["touchhal/touchhal_service.cpp"],
+    vintf_fragments: ["vintf/zte-touchhal-default.xml"],
+}
+
+cc_binary {
+    name: "vendor.zte.ldd.cmd-service",
+    defaults: ["xpeng_redmagic_aidl_defaults"],
+    srcs: ["lddcmd/lddcmd_service.cpp"],
+    vintf_fragments: ["vintf/vendor-ldd-zte.xml"],
+}
+
+prebuilt_etc {
+    name: "init.xpeng.redmagic.rc",
+    src: "init.xpeng.redmagic.rc",
+    sub_dir: "init",
+    vendor: true,
+}
+
+sh_binary {
+    name: "xpeng-rm-thermal-init.sh",
+    src: "xpeng-rm-thermal-init.sh",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "zte_thermal_broadcast.xml",
+    src: "configs/zte_thermal_broadcast.xml",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "thermallevel_to_fps.xml",
+    src: "configs/thermallevel_to_fps.xml",
+    sub_dir: "display",
+    vendor: true,
+}

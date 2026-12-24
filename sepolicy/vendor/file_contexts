@@ -56,3 +56,9 @@
 # Dolby Atmos DMS AIDL HAL and state directory
 /vendor/bin/hw/vendor\.dolby\.dms\.service   u:object_r:hal_dolby_dms_default_exec:s0
 /data/vendor/dolby(/.*)?                     u:object_r:dolby_data_file:s0
+
+# RedMagic OS 12 custom vendor AIDL HALs and thermal init helper
+/vendor/bin/hw/vendor\.qti\.hardware\.display\.ztedisp-service   u:object_r:hal_ztedisp_default_exec:s0
+/vendor/bin/hw/vendor\.zte\.tpdautotest\.touchhal-service        u:object_r:hal_touchhal_default_exec:s0
+/vendor/bin/hw/vendor\.zte\.ldd\.cmd-service                     u:object_r:hal_ldd_cmd_default_exec:s0
+/vendor/bin/xpeng-rm-thermal-init\.sh                            u:object_r:vendor_qti_init_shell_exec:s0

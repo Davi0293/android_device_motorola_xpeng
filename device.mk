@@ -484,5 +484,15 @@ TARGET_BUILDS_OSS_SENSORS_SUBHAL := true
 TARGET_USES_MOTO_DOLBY := true
 $(call inherit-product, hardware/motorola/common.mk)
 
+# RedMagic OS 12 (NX819J) custom vendor AIDL HALs, thermal switcher, and configs
+PRODUCT_PACKAGES += \
+    vendor.qti.hardware.display.ztedisp-service \
+    vendor.zte.tpdautotest.touchhal-service \
+    vendor.zte.ldd.cmd-service \
+    init.xpeng.redmagic.rc \
+    xpeng-rm-thermal-init.sh \
+    zte_thermal_broadcast.xml \
+    thermallevel_to_fps.xml
+
 # Inherit from vendor blobs
 $(call inherit-product, vendor/motorola/xpeng/xpeng-vendor.mk)

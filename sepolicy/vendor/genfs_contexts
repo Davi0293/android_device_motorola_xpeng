@@ -61,3 +61,26 @@ genfscon sysfs /devices/platform/soc/ae00000.qcom,mdss_mdp/drm/card0/card0-DSI-1
 genfscon sysfs /devices/virtual/devcoredump u:object_r:vendor_sysfs_devcoredump:s0
 genfscon sysfs /module/camera/parameters/torch_strength u:object_r:sysfs_xpeng_torch:s0
 genfscon proc /sys/walt u:object_r:vendor_proc_walt:s0
+
+# RedMagic OS 12 kernel bridge procfs & sysfs labels
+genfscon proc /touchscreen u:object_r:vendor_proc_rm_touch:s0
+genfscon proc /driver/lcd_thermal_max_brightness u:object_r:vendor_proc_rm_lcd:s0
+genfscon proc /driver/lcd_bl_limit u:object_r:vendor_proc_rm_lcd:s0
+genfscon proc /driver/lcd_acl u:object_r:vendor_proc_rm_lcd:s0
+genfscon proc /driver/lcd_aod_bl u:object_r:vendor_proc_rm_lcd:s0
+genfscon proc /driver/lcd_fps u:object_r:vendor_proc_rm_lcd:s0
+genfscon proc /driver/lcd_mfd_fps u:object_r:vendor_proc_rm_lcd:s0
+genfscon proc /driver/lcd_id u:object_r:vendor_proc_rm_lcd:s0
+genfscon proc /driver/lcd_hdr u:object_r:vendor_proc_rm_lcd:s0
+genfscon proc /driver/lcd_ltm_sensor_bl u:object_r:vendor_proc_rm_lcd:s0
+genfscon proc /driver/lcd_gesture u:object_r:vendor_proc_rm_lcd:s0
+genfscon proc /driver/lcd_lp u:object_r:vendor_proc_rm_lcd:s0
+genfscon sysfs /kernel/fan u:object_r:vendor_sysfs_rm_bridge:s0
+genfscon sysfs /zte u:object_r:vendor_sysfs_rm_bridge:s0
+genfscon sysfs /nubia_hw_version u:object_r:vendor_sysfs_rm_bridge:s0
+genfscon sysfs /module/zte_misc/parameters u:object_r:vendor_sysfs_rm_bridge:s0
+genfscon sysfs /devices/platform/soc/soc:gpio_keys/GamekeyStatus u:object_r:vendor_sysfs_rm_bridge:s0
+genfscon sysfs /class/qcom-battery/battery_charging_enabled u:object_r:vendor_sysfs_battery_supply:s0
+genfscon sysfs /class/qcom-battery/charge_mode u:object_r:vendor_sysfs_battery_supply:s0
+genfscon sysfs /class/qcom-battery/cis_level u:object_r:vendor_sysfs_battery_supply:s0
+genfscon sysfs /class/qcom-battery/enable_otg u:object_r:vendor_sysfs_battery_supply:s0

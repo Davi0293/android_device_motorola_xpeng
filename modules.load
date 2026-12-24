@@ -170,3 +170,5 @@ camera.ko
 cci_intf.ko
 msm-cvp.ko
 ntsync.ko
+zte_misc.ko
+xpeng_redmagic.ko

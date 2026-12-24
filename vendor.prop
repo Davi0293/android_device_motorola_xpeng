@@ -334,3 +334,107 @@ persist.vendor.xpeng.thermal_profile=balanced
 # ADPF clients (powerhint_lahaina.json AdpfConfig)
 debug.hwui.use_hint_manager=true
 debug.sf.enable_adpf_cpu_hint=true
+
+# RedMagic OS 12 (NX819J) vendor feature flags tuned for Moto g200 (xpeng)
+ro.vendor.feature.zte_platform=true
+ro.vendor.feature.soc_vendor=qcom
+ro.vendor.build.overseas=true
+ro.vendor.product.ztename=REDMAGIC 12 Pro
+ro.vendor.dolby.dax.version=DAX3_3.14.1.14.r1
+
+# Display & refresh rate (xpeng Tianma NT36672E IPS LCD, 60/90/120/144 Hz)
+ro.vendor.feature.lcd_type=lcd
+ro.vendor.feature.zte_oled_acl_enabled=false
+ro.vendor.feature.zte_feature_screen_refresh_rate_enabled=true
+ro.vendor.feature.change_screen_refresh_rate_show_high=true
+ro.vendor.feature.zte_feature_refresh_rate_lite_option_mode=true
+ro.vendor.feature.zte_supported_refresh_rate=60,90,120,144
+ro.vendor.feature.zte_feature_lockrefreshrate_automode=144
+ro.vendor.feature.over_scroll_adjust_fps_enabled=true
+
+# Side capacitive fingerprint (disable NX819J ultrasonic UDFPS & OLED AoD FP)
+ro.vendor.feature.zte_underscreen_fingerprint_enable=false
+ro.vendor.feature.zte_ultrasonic_fingerprint_enable=false
+ro.vendor.feature.sysui_fingerprint_under_lcd=false
+ro.vendor.feature.zte_feature_fp_support_aod=false
+ro.vendor.feature.zte_feature_decouple_udfps=false
+
+# Physical Game Space switch (xpeng Assistant side button -> SW_PEN_INSERTED)
+ro.vendor.feature.zte_feature_redmagic_gamekey=true
+ro.vendor.feature.zte_feature_redmagic_touch_gamekey=false
+ro.vendor.feature.zte_feature_side_shortcut_key=false
+
+# Gaming touch (nova_0flash_mmi 240/576 Hz polling + /proc/touchscreen/* bridge)
+ro.vendor.feature.zte_feature_touchhal_interface=true
+ro.vendor.feature.zte_touch_rate_gear_configuration=240,576
+ro.vendor.feature.zte_feature_game_space_tp_sen=true
+ro.vendor.feature.zte_feature_game_space_tp_follow=true
+ro.vendor.feature.zte_feature_game_space_tp_microsensitive=true
+ro.vendor.feature.zte_feature_game_space_tp_gyrosen=true
+ro.vendor.feature.zte_feature_game_space_tp_protectopen=true
+
+# Charge Separation (real hardware via mmi_charger bypass_charging)
+ro.vendor.feature.zte_feature_support_charge_separation=true
+ro.vendor.feature.zte_charger_mfv_phone_nubia_v4=true
+ro.vendor.feature.zte_feature_turbo_charger=true
+ro.vendor.feature.zte_wireless_charger=false
+
+# RedMagic Cube / Thermal / IFAS / Game Space feature suite
+ro.vendor.feature.zte_feature_zperf_cube=true
+ro.vendor.feature.zte_feature_ifas=true
+ro.vendor.feature.zte_feature_ifas4=true
+ro.vendor.feature.zte_feature_cube_throttle_boost=true
+ro.vendor.feature.zte_feature_thermal_networklimit=true
+ro.vendor.feature.zte_scene_decision_enabled=true
+ro.vendor.feature.zte_feature_superior_quality_game=true
+ro.vendor.feature.zte_feature_game_space_gpu=true
+ro.vendor.feature.zte_feature_game_space_display_enh=true
+ro.vendor.feature.zte_feature_game_space_color_enh=true
+ro.vendor.feature.zte_feature_game_space_wifi_latency=true
+ro.vendor.feature.zte_feature_game_space_change_net=true
+ro.vendor.feature.zte_feature_game_space_play_mouse=true
+ro.vendor.feature.zte_feature_game_space_play_mirror=true
+ro.vendor.feature.zte_feature_game_space_play_handle=true
+ro.vendor.feature.zte_feature_game_one_key_link=true
+ro.vendor.feature.zte_feature_magic_game_assist=true
+ro.vendor.feature.zte_feature_gameaiasst=true
+ro.vendor.feature.zte_feature_game_ai_tips=true
+ro.vendor.feature.zte_feature_game_ai_jarvis=true
+ro.vendor.feature.zte_feature_game_agent_space=true
+ro.vendor.feature.zte_feature_game_report=true
+ro.vendor.feature.zte_feature_redmagic_pc_game=true
+ro.vendor.feature.zte_feature_redmagic_x_gravity_gamepad=true
+ro.vendor.feature.zte_feature_gameassist_plugin_data_panel=true
+ro.vendor.feature.zte_feature_gameassist_plugin_card_assist=true
+ro.vendor.feature.zte_feature_gameassist_plugin_ai_trigger=true
+ro.vendor.feature.zte_feature_gameassist_plugin_ai_gamenotes=true
+ro.vendor.feature.zte_feature_gameassist_plugin_mode_card=true
+ro.vendor.feature.zte_feature_gameassist_plugin_fixedlook=true
+ro.vendor.feature.zte_feature_gameassist_plugin_sort=true
+ro.vendor.feature.zte_feature_gameassist_plugin_biablo=true
+ro.vendor.feature.zte_feature_gameassist_plugin_game_ratio=true
+ro.vendor.feature.zte_feature_gameassist_global_search=true
+ro.vendor.feature.zte_feature_game_plugin_counter=true
+ro.vendor.feature.zte_feature_game_random_record=true
+ro.vendor.feature.zte_feature_game_sound_probe=true
+ro.vendor.feature.zte_feature_game_display_filter_effect=true
+ro.vendor.feature.zte_feature_game_screenshot_logo=true
+ro.vendor.feature.zte_feature_game_fan=true
+ro.vendor.feature.zte_feature_fan_light=false
+ro.vendor.feature.zte_feature_fan_colorful_light=false
+ro.vendor.feature.zte_feature_ai_tools_manager_enabled=true
+ro.vendor.feature.zte_feature_ai_game_prediction=true
+ro.vendor.feature.zte_feature_magic_game_screen_saver=true
+ro.vendor.feature.zte_feature_game_function_recommend=true
+ro.vendor.feature.zte_feature_system_record_voip_enabled=true
+ro.vendor.feature.zte_feature_superkiller_enabled=true
+ro.vendor.feature.zte_feature_traversal_accelerate_enabled=true
+ro.vendor.feature.zte_feature_alarm_controller_enabled=true
+ro.vendor.feature.zte_feature_power_controller_enabled=true
+ro.vendor.feature.zte_feature_fps_control_code_enable=true
+ro.vendor.feature.zte_feature_fps_control_wait_frame=true
+ro.vendor.feature.zte_feature_fps_control_replenish_buffer=true
+ro.vendor.feature.zte_feature_fps_control_limit_frame=true
+ro.vendor.feature.zte_feature_fps_control_draw_call=true
+ro.vendor.feature.zte_feature_fps_control_vk_cmdcount=true
+ro.vendor.feature.zte_feature_game_direct_dispatch_enabled=true

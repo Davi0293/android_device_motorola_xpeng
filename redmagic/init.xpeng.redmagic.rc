@@ -1,0 +1,211 @@
+# RedMagic OS 12 (NX819J) vendor services, sysfs permissions, and thermal switching for xpeng
+
+# --- Custom RedMagic Vendor AIDL Services ---
+
+service vendor.ztedisp /vendor/bin/hw/vendor.qti.hardware.display.ztedisp-service
+    class hal
+    user system
+    group graphics drmrpc system
+
+service vendor.zte.touchhal /vendor/bin/hw/vendor.zte.tpdautotest.touchhal-service
+    class hal
+    user system
+    group system input
+
+service vendor.zte.ldd.cmd /vendor/bin/hw/vendor.zte.ldd.cmd-service
+    class hal
+    user system
+    group system
+
+service vendor.xpeng_rm_thermal_init /vendor/bin/xpeng-rm-thermal-init.sh
+    class main
+    user root
+    group root system
+    oneshot
+    disabled
+
+# --- Boot / Post-FS Permissions for RedMagic Kernel Bridge Nodes ---
+
+on boot
+    # Charge separation & battery compatibility
+    chown system system /sys/class/qcom-battery/battery_charging_enabled
+    chmod 0664 /sys/class/qcom-battery/battery_charging_enabled
+    chown system system /sys/class/qcom-battery/charge_mode
+    chmod 0664 /sys/class/qcom-battery/charge_mode
+    chown system system /sys/class/qcom-battery/cis_level
+    chmod 0664 /sys/class/qcom-battery/cis_level
+    chown system system /sys/class/qcom-battery/enable_otg
+    chmod 0664 /sys/class/qcom-battery/enable_otg
+
+    # Game Space hardware switch (xpeng Assistant side button -> SW_PEN_INSERTED)
+    chown system system /sys/bus/platform/devices/soc:gpio_keys/GamekeyStatus
+    chmod 0664 /sys/bus/platform/devices/soc:gpio_keys/GamekeyStatus
+    chown system system /sys/devices/platform/soc/soc:gpio_keys/GamekeyStatus
+    chmod 0664 /sys/devices/platform/soc/soc:gpio_keys/GamekeyStatus
+
+    # Touch gaming bridge (/proc/touchscreen/* -> nova_0flash_mmi)
+    chown system system /proc/touchscreen/play_game
+    chmod 0666 /proc/touchscreen/play_game
+    chown system system /proc/touchscreen/tp_report_rate
+    chmod 0666 /proc/touchscreen/tp_report_rate
+    chown system system /proc/touchscreen/sensibility
+    chmod 0666 /proc/touchscreen/sensibility
+    chown system system /proc/touchscreen/follow_hand_level
+    chmod 0666 /proc/touchscreen/follow_hand_level
+    chown system system /proc/touchscreen/stability_level
+    chmod 0666 /proc/touchscreen/stability_level
+    chown system system /proc/touchscreen/edge_report_limit
+    chmod 0666 /proc/touchscreen/edge_report_limit
+    chown system system /proc/touchscreen/rotation_limit_level
+    chmod 0666 /proc/touchscreen/rotation_limit_level
+    chown system system /proc/touchscreen/wake_gesture
+    chmod 0666 /proc/touchscreen/wake_gesture
+    chown system system /proc/touchscreen/single_tap
+    chmod 0666 /proc/touchscreen/single_tap
+    chown system system /proc/touchscreen/fake_sleep
+    chmod 0666 /proc/touchscreen/fake_sleep
+    chown system system /proc/touchscreen/glass_protector_mode
+    chmod 0666 /proc/touchscreen/glass_protector_mode
+    chown system system /proc/touchscreen/screen_off_awake
+    chmod 0666 /proc/touchscreen/screen_off_awake
+
+    # Display procfs bridge
+    chown system system /proc/driver/lcd_thermal_max_brightness
+    chmod 0666 /proc/driver/lcd_thermal_max_brightness
+    chown system system /proc/driver/lcd_bl_limit
+    chmod 0666 /proc/driver/lcd_bl_limit
+    chown system system /proc/driver/lcd_acl
+    chmod 0666 /proc/driver/lcd_acl
+    chown system system /proc/driver/lcd_aod_bl
+    chmod 0666 /proc/driver/lcd_aod_bl
+    chown system system /proc/driver/lcd_fps
+    chmod 0666 /proc/driver/lcd_fps
+    chown system system /proc/driver/lcd_mfd_fps
+    chmod 0666 /proc/driver/lcd_mfd_fps
+    chown system system /proc/driver/lcd_hdr
+    chmod 0666 /proc/driver/lcd_hdr
+    chown system system /proc/driver/lcd_ltm_sensor_bl
+    chmod 0666 /proc/driver/lcd_ltm_sensor_bl
+    chown system system /proc/driver/lcd_gesture
+    chmod 0666 /proc/driver/lcd_gesture
+    chown system system /proc/driver/lcd_lp
+    chmod 0666 /proc/driver/lcd_lp
+
+    # IFAS CPU freq QoS, Nubia scheduler, throttle_boost, virtual fan
+    chown system system /sys/kernel/ifas/cpu_min_freq_limit_cluster0
+    chown system system /sys/kernel/ifas/cpu_max_freq_limit_cluster0
+    chown system system /sys/kernel/ifas/cpu_min_freq_limit_cluster1
+    chown system system /sys/kernel/ifas/cpu_max_freq_limit_cluster1
+    chown system system /sys/kernel/ifas/cpu_min_freq_limit_cluster2
+    chown system system /sys/kernel/ifas/cpu_max_freq_limit_cluster2
+    chown system system /sys/kernel/ifas/cpu_min_freq_limit_cluster3
+    chown system system /sys/kernel/ifas/cpu_max_freq_limit_cluster3
+    chown system system /sys/nbia/sched_nbia_render_tid_array
+    chown system system /sys/nbia/sched_nbia_loaded_tid
+    chown system system /sys/nbia/sched_prio_adjusted_info
+    chown system system /sys/nbia/sched_affinity_ctrl
+    chown system system /sys/nbia/sched_early_upmigrate
+    chown system system /sys/nbia/sched_early_downmigrate
+    chown system system /sys/nbia/sched_class_persisted
+    chown system system /sys/zte/throttle_boost
+    chown system system /sys/kernel/fan/fan_enable
+    chown system system /sys/kernel/fan/fan_speed_level
+    chown system system /sys/class/leds/aw22xxx_led/effect
+    chown system system /sys/module/zte_misc/parameters/policy_enable
+    chown system system /sys/module/zte_misc/parameters/super_charge_mode
+    chown system system /sys/module/zte_misc/parameters/screen_on
+    chown system system /sys/module/zte_misc/parameters/demo_charging_policy
+    chown system system /sys/module/zte_misc/parameters/expired_charging_policy
+    chown system system /sys/module/zte_misc/parameters/enable_to_shutdown
+
+    # Publish SM8350 cooling_device indices for RedMagic thermal & zte-services
+    start vendor.xpeng_rm_thermal_init
+
+# Re-run permissions once vendor_dlkm modules (zte_misc, xpeng_redmagic, qti_battery_charger) finish loading
+on property:sys.boot_completed=1
+    start vendor.xpeng_rm_thermal_init
+
+# --- RedMagic Thermal Switching -> xpeng thermal-engine profiles ---
+# Maps RedMagic Cube / Game Space sys.thermal.mode_type (and sys.cpu.mode_type)
+# directly onto xpeng's 4 real thermal-engine-xpeng-{cool,balanced,gaming,performance}.conf
+# configs via vendor.xpeng.thermal_active (init_thermal-engine.rc restarts thermal-engine).
+
+on property:sys.thermal.mode_type=0
+    setprop vendor.thermal.mode_type 0
+    setprop vendor.xpeng.thermal_active balanced
+
+on property:sys.thermal.mode_type=1
+    setprop vendor.thermal.mode_type 1
+    setprop vendor.xpeng.thermal_active cool
+
+on property:sys.thermal.mode_type=2
+    setprop vendor.thermal.mode_type 2
+    setprop vendor.xpeng.thermal_active gaming
+
+on property:sys.thermal.mode_type=3
+    setprop vendor.thermal.mode_type 3
+    setprop vendor.xpeng.thermal_active performance
+
+on property:sys.thermal.mode_type=4
+    setprop vendor.thermal.mode_type 4
+    setprop vendor.xpeng.thermal_active performance
+
+on property:sys.thermal.mode_type=5
+    setprop vendor.thermal.mode_type 5
+    setprop vendor.xpeng.thermal_active performance
+
+on property:sys.cpu.mode_type=0
+    setprop vendor.xpeng.thermal_active balanced
+
+on property:sys.cpu.mode_type=1
+    setprop vendor.xpeng.thermal_active cool
+
+on property:sys.cpu.mode_type=2
+    setprop vendor.xpeng.thermal_active gaming
+
+on property:sys.cpu.mode_type=3
+    setprop vendor.xpeng.thermal_active performance
+
+on property:sys.thermal.wifi.5G=1
+    setprop vendor.thermal.mode_type 3
+    setprop vendor.xpeng.thermal_active performance
+
+on property:sys.thermal.wifi.5G=0
+    setprop vendor.thermal.mode_type ${sys.thermal.mode_type:-0}
+
+on property:persist.zte.dualthermal.enable=0
+    stop thermal-engine
+
+on property:persist.zte.dualthermal.enable=1
+    start thermal-engine
+
+on property:persist.sys.emode.thermal=0
+    stop thermal-engine
+
+on property:persist.sys.emode.thermal=1
+    start thermal-engine
+
+# Direct cooling-device capping triggers from RedMagic framework (safe SM8350 states)
+on property:sys.temp.antutu_level=1
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu0_cooling_index}/cur_state 2
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu4_cooling_index}/cur_state 3
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu7_cooling_index}/cur_state 3
+    write /sys/class/thermal/cooling_device${vendor.thermal.gpu_cooling_index}/cur_state 2
+
+on property:sys.temp.antutu_level=0
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu0_cooling_index}/cur_state 0
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu4_cooling_index}/cur_state 0
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu7_cooling_index}/cur_state 0
+    write /sys/class/thermal/cooling_device${vendor.thermal.gpu_cooling_index}/cur_state 0
+
+on property:sys.temp.level=1
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu0_cooling_index}/cur_state 2
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu4_cooling_index}/cur_state 3
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu7_cooling_index}/cur_state 3
+    write /sys/class/thermal/cooling_device${vendor.thermal.gpu_cooling_index}/cur_state 2
+
+on property:sys.temp.level=0
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu0_cooling_index}/cur_state 0
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu4_cooling_index}/cur_state 0
+    write /sys/class/thermal/cooling_device${vendor.thermal.cpu7_cooling_index}/cur_state 0
+    write /sys/class/thermal/cooling_device${vendor.thermal.gpu_cooling_index}/cur_state 0

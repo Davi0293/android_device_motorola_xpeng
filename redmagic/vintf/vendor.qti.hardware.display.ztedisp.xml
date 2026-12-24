@@ -1,0 +1,7 @@
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>vendor.qti.hardware.display.ztedisp</name>
+        <version>2</version>
+        <fqname>IZteDisplay/default</fqname>
+    </hal>
+</manifest>

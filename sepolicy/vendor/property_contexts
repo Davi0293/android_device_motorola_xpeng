@@ -48,3 +48,13 @@ vendor.ril.gsm.                              u:object_r:vendor_radio_prop:s0
 ro.vendor.dolby.                             u:object_r:vendor_dolby_prop:s0
 persist.vendor.audio.dolby.                  u:object_r:vendor_dolby_prop:s0
 vendor.dolby.                                u:object_r:vendor_dolby_prop:s0
+
+# RedMagic OS 12 feature flags and thermal mode / cooling indices
+ro.vendor.feature.                           u:object_r:vendor_rm_feature_prop:s0
+ro.vendor.build.overseas                     u:object_r:vendor_rm_feature_prop:s0
+ro.vendor.product.ztename                    u:object_r:vendor_rm_feature_prop:s0
+vendor.thermal.mode_type                     u:object_r:vendor_rm_thermal_prop:s0
+vendor.thermal.cpu0_cooling_index            u:object_r:vendor_rm_thermal_prop:s0
+vendor.thermal.cpu4_cooling_index            u:object_r:vendor_rm_thermal_prop:s0
+vendor.thermal.cpu7_cooling_index            u:object_r:vendor_rm_thermal_prop:s0
+vendor.thermal.gpu_cooling_index             u:object_r:vendor_rm_thermal_prop:s0

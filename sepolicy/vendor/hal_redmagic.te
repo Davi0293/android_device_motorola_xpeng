@@ -1,0 +1,101 @@
+# RedMagic OS 12 (NX819J) vendor SELinux policy for Moto g200 (xpeng)
+
+# --- Custom ZTE vendor HAL attributes referenced by NX819J system_ext_sepolicy.cil ---
+hal_attribute(board_engine)
+hal_attribute(nook_diag)
+hal_attribute(nook_modem)
+hal_attribute(nook_sample)
+hal_attribute(nook_sns)
+hal_attribute(ldd_cmd)
+hal_attribute(zte_touch)
+
+type hal_board_engine_service, hal_service_type, protected_service, service_manager_type;
+type hal_nook_diag_service, hal_service_type, protected_service, service_manager_type;
+type hal_nook_modem_service, hal_service_type, protected_service, service_manager_type;
+type hal_nook_sample_service, hal_service_type, protected_service, service_manager_type;
+type hal_nook_sns_service, hal_service_type, protected_service, service_manager_type;
+type hal_ldd_cmd_service, hal_service_type, protected_service, service_manager_type;
+type touchhal_service, hal_service_type, protected_service, service_manager_type;
+
+hal_attribute_service(hal_board_engine, hal_board_engine_service)
+hal_attribute_service(hal_nook_diag, hal_nook_diag_service)
+hal_attribute_service(hal_nook_modem, hal_nook_modem_service)
+hal_attribute_service(hal_nook_sample, hal_nook_sample_service)
+hal_attribute_service(hal_nook_sns, hal_nook_sns_service)
+hal_attribute_service(hal_ldd_cmd, hal_ldd_cmd_service)
+hal_attribute_service(hal_zte_touch, touchhal_service)
+
+binder_call(hal_ldd_cmd_client, hal_ldd_cmd_server)
+binder_call(hal_ldd_cmd_server, hal_ldd_cmd_client)
+binder_call(hal_zte_touch_client, hal_zte_touch_server)
+binder_call(hal_zte_touch_server, hal_zte_touch_client)
+
+# --- 1. IZteDisplay/default (linked by NX819J SurfaceFlinger) ---
+type hal_ztedisp_default, domain;
+type hal_ztedisp_default_exec, exec_type, file_type, vendor_file_type;
+init_daemon_domain(hal_ztedisp_default)
+hal_server_domain(hal_ztedisp_default, hal_graphics_composer)
+binder_use(hal_ztedisp_default)
+allow hal_ztedisp_default vendor_proc_rm_lcd:file rw_file_perms;
+
+# --- 2. IZteTouchHal/default (gaming touch bridge -> /proc/touchscreen/*) ---
+type hal_touchhal_default, domain;
+type hal_touchhal_default_exec, exec_type, file_type, vendor_file_type;
+init_daemon_domain(hal_touchhal_default)
+hal_server_domain(hal_touchhal_default, hal_zte_touch)
+binder_use(hal_touchhal_default)
+allow hal_touchhal_default vendor_proc_rm_touch:dir r_dir_perms;
+allow hal_touchhal_default vendor_proc_rm_touch:file rw_file_perms;
+
+# --- 3. IZteLddCmd/default (charging / LDD policy bridge) ---
+type hal_ldd_cmd_default, domain;
+type hal_ldd_cmd_default_exec, exec_type, file_type, vendor_file_type;
+init_daemon_domain(hal_ldd_cmd_default)
+hal_server_domain(hal_ldd_cmd_default, hal_ldd_cmd)
+binder_use(hal_ldd_cmd_default)
+allow hal_ldd_cmd_default vendor_sysfs_battery_supply:file rw_file_perms;
+
+# --- Thermal cooling index init helper & RedMagic props ---
+set_prop(vendor_qti_init_shell, vendor_rm_thermal_prop)
+allow vendor_qti_init_shell sysfs_thermal:dir r_dir_perms;
+allow vendor_qti_init_shell sysfs_thermal:file r_file_perms;
+allow vendor_qti_init_shell {
+    vendor_proc_rm_touch
+    vendor_proc_rm_lcd
+    vendor_sysfs_rm_bridge
+}:dir r_dir_perms;
+allow vendor_qti_init_shell {
+    vendor_proc_rm_touch
+    vendor_proc_rm_lcd
+    vendor_sysfs_rm_bridge
+}:file { getattr setattr rw_file_perms };
+
+# Allow vendor_init to set RedMagic thermal & feature props
+set_prop(vendor_init, vendor_rm_thermal_prop)
+get_prop(vendor_init, vendor_rm_feature_prop)
+
+# All domains (framework, SystemUI, Settings, GameSpace, SurfaceFlinger) read ro.vendor.feature.* & vendor.thermal.*
+get_prop(domain, vendor_rm_feature_prop)
+get_prop(domain, vendor_rm_thermal_prop)
+
+# RedMagic system_server, system_app, priv_app, platform_app & surfaceflinger client access
+hal_client_domain(system_server, hal_zte_touch)
+hal_client_domain(system_app, hal_zte_touch)
+hal_client_domain(priv_app, hal_zte_touch)
+hal_client_domain(platform_app, hal_zte_touch)
+hal_client_domain(system_server, hal_ldd_cmd)
+hal_client_domain(system_app, hal_ldd_cmd)
+hal_client_domain(priv_app, hal_ldd_cmd)
+hal_client_domain(platform_app, hal_ldd_cmd)
+
+allow { system_server system_app priv_app platform_app surfaceflinger } {
+    vendor_proc_rm_touch
+    vendor_proc_rm_lcd
+    vendor_sysfs_rm_bridge
+}:dir r_dir_perms;
+allow { system_server system_app priv_app platform_app surfaceflinger } {
+    vendor_proc_rm_touch
+    vendor_proc_rm_lcd
+    vendor_sysfs_rm_bridge
+}:file rw_file_perms;
+allow { system_server system_app priv_app } vendor_sysfs_battery_supply:file rw_file_perms;

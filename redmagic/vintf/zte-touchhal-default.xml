@@ -1,0 +1,7 @@
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>vendor.zte.tpdautotest.touchhal</name>
+        <version>1</version>
+        <fqname>IZteTouchHal/default</fqname>
+    </hal>
+</manifest>

@@ -1,1 +1,4 @@
 vendor.dolby.dms.IDms/default u:object_r:hal_dolby_dms_service:s0
+vendor.qti.hardware.display.ztedisp.IZteDisplay/default u:object_r:vendor_hal_vnddisplayconfig_service:s0
+vendor.zte.tpdautotest.touchhal.IZteTouchHal/default u:object_r:touchhal_service:s0
+vendor.zte.ldd.cmd.IZteLddCmd/default u:object_r:hal_ldd_cmd_service:s0

@@ -12,3 +12,7 @@ vendor_public_prop(vendor_xpeng_xpvk_prop)
 # Motorola / xpeng hardware, touch, boot, and fingerprint detection properties
 vendor_internal_prop(vendor_xpeng_hw_prop)
 vendor_internal_prop(vendor_ctl_fps_prop)
+
+# RedMagic OS 12 feature flags and thermal mode / cooling index properties
+vendor_public_prop(vendor_rm_feature_prop)
+vendor_public_prop(vendor_rm_thermal_prop)

@@ -9,3 +9,8 @@ type vendor_sysfs_devcoredump, fs_type, sysfs_type;
 
 # FPC fingerprint sysfs nodes (/sys/devices/platform/soc/soc:fpc_fpc1020, /sys/class/fingerprint/fpc1020)
 type vendor_sysfs_fpc, fs_type, sysfs_type;
+
+# RedMagic OS 12 kernel bridge procfs/sysfs types
+type vendor_proc_rm_touch, fs_type, proc_type;
+type vendor_proc_rm_lcd, fs_type, proc_type;
+type vendor_sysfs_rm_bridge, fs_type, sysfs_type;

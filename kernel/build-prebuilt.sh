@@ -58,7 +58,7 @@ EXT_MODULES=(
     01-utags 03-rproc-boot 04-regpd 05-sys-temp 06-data 07-wlan 08-bt
     09-ext-display 10-audio 11-display 12-backlight 13-touch 14-charger
     15-nfc 16-fastrpc 17-kgsl 18-securemsm 19-video 20-synx-cvp 21-camera
-    22-fingerprint 23-pstore
+    22-fingerprint 23-pstore 24-redmagic
 )
 DTB=vendor/qcom/lahaina-moto-base-v2.1.dtb
 DTBO_CFG=$DEV/configs/kernel/dtbo.cfg
