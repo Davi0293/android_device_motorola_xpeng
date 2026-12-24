@@ -123,16 +123,18 @@ typedef struct { uint32_t *code; size_t n; int refs, dead, order; } xp_module;
 typedef struct cwe_more { uint32_t mask; VkPipeline p; struct cwe_more *next; } cwe_more;
 /* dru: deep copy for the depth-range variant (dru.c), made on first use: dru_var 0 not yet, 1 failed, else the variant */
 typedef struct { int kind; xp_pl *pl; uint32_t cwe_n, cwe_nvar; uint32_t cwe_mask[4]; VkPipeline cwe_var[4]; xp_dru *cwe_src; cwe_more *_Atomic cwe_more;
+	VkPipelineCache cwe_cache;	/* the app's cache it was made with, see cwe_make */
 	xp_dru *dru; int dru_static; _Atomic uint64_t dru_var;
 	xp_dru *cons; float cons_extra; int cons_last, cons_static, ncons; VkViewport cons_vp[8]; VkPipeline cons_var[8]; } xp_pipe;
 static pthread_mutex_t g_cons_lock = PTHREAD_MUTEX_INITIALIZER, g_cwe_lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct { VkDescriptorUpdateTemplateType type; uint32_t n; VkDescriptorUpdateTemplateEntry *e; VkPipelineLayout layout; uint32_t set; VkPipelineBindPoint bp; } xp_tmpl;
 
 static xp_map g_dsls, g_pls, g_modules, g_pipes, g_cbs, g_tmpls, g_varcount, g_pools;
+static xp_map g_appcache;	/* VkPipelineCache of the app that cwe_make may use -> xp_device */
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static void init_maps(void)
 {
-	xp_map_init(&g_dsls); xp_map_init(&g_pls); xp_map_init(&g_modules); xp_map_init(&g_pipes); xp_map_init(&g_cbs);
+	xp_map_init(&g_dsls); xp_map_init(&g_pls); xp_map_init(&g_modules); xp_map_init(&g_pipes); xp_map_init(&g_appcache); xp_map_init(&g_cbs);
 	xp_map_init(&g_tmpls); xp_map_init(&g_varcount); xp_map_init(&g_pools);
 }
 
@@ -709,8 +711,21 @@ static xp_pipe *cwe_variants(xp_device *d, VkPipelineCache cache, const VkGraphi
 		VkGraphicsPipelineCreateInfo c = *app; VkPipelineColorBlendStateCreateInfo cb = *app->pColorBlendState; const VkBaseInStructure *s = cb.pNext;
 		if (s && s->sType == VK_STRUCTURE_TYPE_PIPELINE_COLOR_WRITE_CREATE_INFO_EXT) cb.pNext = s->pNext;
 		c.pColorBlendState = &cb; x->cwe_src = xp_ci_clone(&c); if (x->cwe_src) clone_ref(d, x->cwe_src);
+		if (cache != xp_device_cache(d)) { x->cwe_cache = cache; pthread_mutex_lock(&g_cwe_lock); xp_map_put(&g_appcache, H(cache), d); pthread_mutex_unlock(&g_cwe_lock); }
 	}
 	return x;
+}
+
+/* threads of the app that record make pipelines too (cwe_make), so its caches are never externally synchronized */
+static VKAPI_ATTR VkResult VKAPI_CALL xp_CreatePipelineCache(VkDevice dev, const VkPipelineCacheCreateInfo *ci, const VkAllocationCallbacks *a, VkPipelineCache *out)
+{
+	VkPipelineCacheCreateInfo c = *ci; c.flags &= ~(VkPipelineCacheCreateFlags)VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT;
+	return xp_dev_of(dev)->CreatePipelineCache(dev, &c, a, out);
+}
+static VKAPI_ATTR void VKAPI_CALL xp_DestroyPipelineCache(VkDevice dev, VkPipelineCache c, const VkAllocationCallbacks *a)
+{
+	if (c) { pthread_mutex_lock(&g_cwe_lock); xp_map_del(&g_appcache, H(c)); pthread_mutex_unlock(&g_cwe_lock); }
+	xp_dev_of(dev)->DestroyPipelineCache(dev, c, a);
 }
 
 static __thread int t_dru_inner;	/* creating a variant: no copy, not recorded */
@@ -727,7 +742,9 @@ static VkPipeline cwe_make(xp_device *d, xp_pipe *x, VkPipeline p, uint32_t mask
 		VkPipelineDynamicStateCreateInfo dy = *c.pDynamicState; VkDynamicState st[dy.dynamicStateCount]; uint32_t k = 0;
 		for (uint32_t i = 0; i < dy.dynamicStateCount; i++) if (dy.pDynamicStates[i] != VK_DYNAMIC_STATE_COLOR_WRITE_ENABLE_EXT) st[k++] = dy.pDynamicStates[i];
 		dy.dynamicStateCount = k; dy.pDynamicStates = st; c.pDynamicState = &dy;
-		t_dru_inner = 1; VkResult r = xp_CreateGraphicsPipelines(d->dev, xp_device_cache(d), 1, &c, NULL, &v); t_dru_inner = 0;
+		/* in the app's cache, while it lives, are the shaders: 0.1 ms, 7 ms without them */
+		VkPipelineCache pc = x->cwe_cache && xp_map_get(&g_appcache, H(x->cwe_cache)) == d ? x->cwe_cache : xp_device_cache(d);
+		t_dru_inner = 1; VkResult r = xp_CreateGraphicsPipelines(d->dev, pc, 1, &c, NULL, &v); t_dru_inner = 0;
 		cwe_more *m = malloc(sizeof(*m));
 		if (r != VK_SUCCESS || !v) v = p;	/* every attachment stays enabled */
 		if (m) { *m = (cwe_more){ mask, v, atomic_load(&x->cwe_more) }; atomic_store(&x->cwe_more, m); }
@@ -791,6 +808,38 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out);
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyShaderModule(VkDevice dev, VkShaderModule m, const VkAllocationCallbacks *a);
 
+static int cons_fs_ok(const VkGraphicsPipelineCreateInfo *ci)	/* one sample and one shading rate: bary.c may change the fragment shader */
+{
+	const VkPipelineMultisampleStateCreateInfo *m = ci->pMultisampleState;
+	if (!m || m->rasterizationSamples != VK_SAMPLE_COUNT_1_BIT) return 0;
+	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR) return 0;
+	for (uint32_t i = 0; ci->pDynamicState && i < ci->pDynamicState->dynamicStateCount; i++) if (ci->pDynamicState->pDynamicStates[i] == VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR || ci->pDynamicState->pDynamicStates[i] == VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT) return 0;
+	return 1;
+}
+static int cons_tests(const VkGraphicsPipelineCreateInfo *ci)	/* depth or stencil: 0 not tested, 1 only tested, 2 may be written */
+{
+	const VkPipelineDepthStencilStateCreateInfo *z = ci->pDepthStencilState; int dt = 0, dw = 0, st = 0;
+	for (uint32_t i = 0; ci->pDynamicState && i < ci->pDynamicState->dynamicStateCount; i++) {
+		VkDynamicState d = ci->pDynamicState->pDynamicStates[i];
+		dt |= d == VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE; dw |= d == VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE; st |= d == VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE;
+	}
+	if (!z) return dt || st ? 2 : 0;
+	dt |= z->depthTestEnable; st |= z->stencilTestEnable;
+	return st || (dt && (dw || z->depthWriteEnable)) ? 2 : dt || z->depthBoundsTestEnable;
+}
+static int cons_clips(const VkPipelineRasterizationStateCreateInfo *r)
+{
+	for (const VkBaseInStructure *s = r->pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT) return ((const VkPipelineRasterizationDepthClipStateCreateInfoEXT *)s)->depthClipEnable;
+	return !r->depthClampEnable;
+}
+static int cons_cull(const VkGraphicsPipelineCreateInfo *ci)	/* 1: what goes clockwise on the screen is culled, -1: what goes counterclockwise */
+{
+	VkCullModeFlags c = ci->pRasterizationState->cullMode;
+	for (uint32_t i = 0; ci->pDynamicState && i < ci->pDynamicState->dynamicStateCount; i++) if (ci->pDynamicState->pDynamicStates[i] == VK_DYNAMIC_STATE_CULL_MODE || ci->pDynamicState->pDynamicStates[i] == VK_DYNAMIC_STATE_FRONT_FACE) return 0;
+	if (c != VK_CULL_MODE_FRONT_BIT && c != VK_CULL_MODE_BACK_BIT) return 0;
+	return (c == VK_CULL_MODE_BACK_BIT) == (ci->pRasterizationState->frontFace == VK_FRONT_FACE_COUNTER_CLOCKWISE) ? 1 : -1;
+}
+
 static VkPipeline cons_get(xp_device *d, xp_pipe *x, const VkViewport *vp)
 {
 	VkPipeline r = VK_NULL_HANDLE;
@@ -809,23 +858,32 @@ static VkPipeline cons_get(xp_device *d, xp_pipe *x, const VkViewport *vp)
 	const uint32_t *vc, *fc; size_t vn, fn;
 	if (vs < 0 || fs < 0 || !stage_code(&ci->pStages[vs], &vc, &vn) || !stage_code(&ci->pStages[fs], &fc, &fn)) goto fail;
 	float v[4] = { vp->x, vp->y, vp->width, vp->height };
-	uint32_t *gs; size_t gsn;
-	if (xpvk_conservative(vc, vn, ci->pStages[vs].pName, fc, fn, ci->pStages[fs].pName, v, x->cons_extra, x->cons_last, &gs, &gsn)) goto fail;
-	VkShaderModule gm = VK_NULL_HANDLE;
+	uint32_t *gs, *nf = NULL; size_t gsn, nfn = 0; int clip = cons_clips(ci->pRasterizationState);
+	if (xpvk_conservative(vc, vn, ci->pStages[vs].pName, fc, fn, ci->pStages[fs].pName, v, x->cons_extra, x->cons_last, ci->pStages[fs].module && cons_fs_ok(ci), cons_tests(ci), cons_cull(ci), &clip, &gs, &gsn, &nf, &nfn)) goto fail;
+	VkShaderModule gm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE;
 	VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, gsn * 4, gs };
 	VkResult e = xp_CreateShaderModule(d->dev, &mi, NULL, &gm);
 	free(gs);
+	if (e == VK_SUCCESS && nf) { mi.codeSize = nfn * 4; mi.pCode = nf; e = xp_CreateShaderModule(d->dev, &mi, NULL, &fm); }
+	free(nf);
 	VkPipeline p = VK_NULL_HANDLE;
 	if (e == VK_SUCCESS) {
 		VkGraphicsPipelineCreateInfo c = *ci; VkPipelineShaderStageCreateInfo st[3];
 		memcpy(st, ci->pStages, 2 * sizeof(st[0]));
 		st[2] = (VkPipelineShaderStageCreateInfo){ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_GEOMETRY_BIT, gm, "main", NULL };
+		if (fm) st[fs].module = fm;
+		VkPipelineRasterizationStateCreateInfo rs = *c.pRasterizationState; VkPipelineRasterizationProvokingVertexStateCreateInfoEXT pv;
+		if (clip) {	/* the shaders do the clipping (what else is chained here means nothing to the variant) */
+			rs.depthClampEnable = VK_TRUE; rs.pNext = NULL; c.pRasterizationState = &rs;
+			for (const VkBaseInStructure *s = ci->pRasterizationState->pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT) { pv = *(const VkPipelineRasterizationProvokingVertexStateCreateInfoEXT *)s; pv.pNext = NULL; rs.pNext = &pv; }
+		}
 		c.stageCount = 3; c.pStages = st;
 		t_dru_inner = 1;
 		e = xp_CreateGraphicsPipelines(d->dev, xp_device_cache(d), 1, &c, NULL, &p);
 		t_dru_inner = 0;
 	}
 	if (gm) xp_DestroyShaderModule(d->dev, gm, NULL);
+	if (fm) xp_DestroyShaderModule(d->dev, fm, NULL);
 	if (g_log) xp_log("conservative variant for viewport %.0fx%.0f+%.0f+%.0f: %d", vp->width, vp->height, vp->x, vp->y, e);
 	if (e != VK_SUCCESS) goto fail;
 	x->cons_vp[x->ncons] = *vp; x->cons_var[x->ncons++] = p; r = p;
@@ -1050,6 +1108,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyPipeline(VkDevice dev, VkPipeline p,
 	free(x);
 	d->DestroyPipeline(dev, p, a);
 }
+void xp_destroy_pipeline(xp_device *d, VkPipeline p) { xp_DestroyPipeline(d->dev, p, NULL); }
 
 /* ================= descriptor update templates ================= */
 
@@ -1779,6 +1838,7 @@ PFN_vkVoidFunction xp_virt_proc(const char *n)
 		F("vkCreateShaderModule", xp_CreateShaderModule) F("vkDestroyShaderModule", xp_DestroyShaderModule)
 		F("vkCreateGraphicsPipelines", xp_CreateGraphicsPipelines) F("vkCreateComputePipelines", xp_CreateComputePipelines)
 		F("vkDestroyPipeline", xp_DestroyPipeline)
+		F("vkCreatePipelineCache", xp_CreatePipelineCache) F("vkDestroyPipelineCache", xp_DestroyPipelineCache)
 		F("vkCreateDescriptorSetLayout", xp_CreateDescriptorSetLayout) F("vkDestroyDescriptorSetLayout", xp_DestroyDescriptorSetLayout)
 		F("vkAllocateDescriptorSets", xp_AllocateDescriptorSets)
 		F("vkCreatePipelineLayout", xp_CreatePipelineLayout) F("vkDestroyPipelineLayout", xp_DestroyPipelineLayout)

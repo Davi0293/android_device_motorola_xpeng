@@ -207,9 +207,11 @@ int xpvk_bary(const uint32_t *vs, size_t vsn, const char *vs_entry, const uint32
 	      VkPrimitiveTopology topo, uint32_t **fs_out, size_t *fs_outn, uint32_t **gs_out, size_t *gs_outn);
 
 /* VK_EXT_conservative_rasterization (overestimation) for one viewport {x, y, width, height}: 0 and the geometry shader
- * to add in *gs_out (malloc'd), <0 not done */
+ * to add in *gs_out (malloc'd), <0 not done. change_fs: one sample per pixel; then *fs_out may be a fragment shader to use
+ * instead of the app's (malloc'd, else NULL). early: depth or stencil may be 1 tested, 2 written. cull: 1 / -1: triangles that go clockwise / counterclockwise on the screen
+ * are not drawn. *clip: the pipeline clips depth; still set afterwards: the shaders do it, the variant must not */
 int xpvk_conservative(const uint32_t *vs, size_t vsn, const char *vs_entry, const uint32_t *fs, size_t fsn, const char *fs_entry,
-		      const float *viewport, float extra, int prov_last, uint32_t **gs_out, size_t *gs_outn);
+		      const float *viewport, float extra, int prov_last, int change_fs, int early, int cull, int *clip, uint32_t **gs_out, size_t *gs_outn, uint32_t **fs_out, size_t *fs_outn);
 
 /* a6xx.c: conditional rendering and primitive order, through the driver's own objects */
 extern int xp_a6xx_ok;	/* the driver is the build whose offsets are known */
@@ -278,6 +280,7 @@ int xp_gpl_destroy(xp_device *d, VkPipeline p);
 /* virt.c */
 VkResult xp_create_pipelines(xp_device *d, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out);
 VkPipelineCache xp_device_cache(xp_device *d);
+void xp_destroy_pipeline(xp_device *d, VkPipeline p);
 void **xp_cb_cmi(VkCommandBuffer c);	/* cmi.c's state of a recording (freed at the next one) */
 int xp_cb_scratch(VkCommandBuffer c, uint32_t bytes, VkBuffer *buf, uint32_t *off);	/* storage and indirect memory until the next recording */
 void **xp_cb_pushd(VkCommandBuffer c);	/* pushd.c's (freed with it) */
