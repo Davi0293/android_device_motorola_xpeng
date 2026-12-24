@@ -336,6 +336,8 @@ debug.hwui.use_hint_manager=true
 debug.sf.enable_adpf_cpu_hint=true
 
 # RedMagic OS 12 (NX819J) vendor feature flags tuned for Moto g200 (xpeng)
+# RedMagic UI needs window blur (Liquid Glass, panels); the AOSPA branches keep it off
+ro.surface_flinger.supports_background_blur=1
 ro.vendor.feature.zte_platform=true
 ro.vendor.feature.soc_vendor=qcom
 ro.vendor.build.overseas=true
@@ -419,7 +421,7 @@ ro.vendor.feature.zte_feature_game_random_record=true
 ro.vendor.feature.zte_feature_game_sound_probe=true
 ro.vendor.feature.zte_feature_game_display_filter_effect=true
 ro.vendor.feature.zte_feature_game_screenshot_logo=true
-ro.vendor.feature.zte_feature_game_fan=true
+ro.vendor.feature.zte_feature_game_fan=false
 ro.vendor.feature.zte_feature_fan_light=false
 ro.vendor.feature.zte_feature_fan_colorful_light=false
 ro.vendor.feature.zte_feature_ai_tools_manager_enabled=true
@@ -601,7 +603,7 @@ ro.vendor.feature.zte_feature_gameassist_voice_controller=true
 ro.vendor.feature.zte_feature_redmagic_sports_handle=true
 ro.vendor.feature.zte_feature_ai_translation=true
 ro.vendor.feature.zte_feature_low_sugar=true
-ro.vendor.feature.zte_feature_fan_peripheral=true
+ro.vendor.feature.zte_feature_fan_peripheral=false
 ro.vendor.feature.zte_feature_expand_projection_screen_3d=true
 ro.vendor.feature.zte_feature_expand_projection_screen_hostmode=true
 ro.vendor.feature.zte_feature_expand_projection_screen_3d_touchpanel=true
