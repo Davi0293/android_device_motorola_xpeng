@@ -26,6 +26,7 @@ cc_library_shared {
         "bary.c",
         "spv.c",
         "spv_8bit.c",
+        "spv_coord.c",
         "spv_int64.c",
         "spv_heap.c",
         "spv_hints.c",

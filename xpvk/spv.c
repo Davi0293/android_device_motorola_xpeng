@@ -234,7 +234,7 @@ uint32_t xpvk_caps(const uint32_t *code, size_t n)
 		}
 		if (!(code[i] >> 16)) break;
 	}
-	return r;
+	return xpvk_frag_coord(code, n) ? r | XPC_COORD : r;
 }
 
 /* a variable or struct member is BuiltIn DrawIndex (the annotations come before the first type) */

@@ -309,6 +309,7 @@ void xp_virt_device_destroy(xp_device *d);
 int xpvk_vattr(const uint32_t *code, size_t nwords, uint64_t have, uint32_t **out, size_t *outn);
 int xpvk_lower_8bit(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_coord(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_int64(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 typedef struct {
 	uint32_t base[XP_MAX_SETS];	/* binding offset in the merged set for app set s (s >= XP_VSET) */

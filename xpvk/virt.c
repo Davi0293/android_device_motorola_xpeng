@@ -457,11 +457,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const 
 	caps &= ~(uint32_t)XPC_DRAWPARAMS;
 	if (!caps && xp_a6xx_ok) return d->CreateShaderModule(dev, ci, a, out);
 	int order = !!(caps & XPC_INTERLOCK);	/* see spv_hints.c */
-	uint32_t *lo = NULL, *hs = NULL, *b6 = NULL; size_t lon = 0, hsn = 0, b6n = 0;
+	uint32_t *lo = NULL, *hs = NULL, *b6 = NULL, *fc = NULL; size_t lon = 0, hsn = 0, b6n = 0, fcn = 0;
 	VkShaderModuleCreateInfo c = *ci;
 	if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(c.pCode, c.codeSize / 4, &hs, &hsn) == 1) { c.pCode = hs; c.codeSize = hsn * 4; }
 	if ((caps & XPC_8BIT) && xpvk_lower_8bit(c.pCode, c.codeSize / 4, &lo, &lon) == 1) { c.pCode = lo; c.codeSize = lon * 4; }
 	if ((caps & XPC_INT64) && xpvk_int64(c.pCode, c.codeSize / 4, &b6, &b6n) == 1) { c.pCode = b6; c.codeSize = b6n * 4; }
+	if ((caps & XPC_COORD) && xpvk_coord(c.pCode, c.codeSize / 4, &fc, &fcn) == 1) { c.pCode = fc; c.codeSize = fcn * 4; }
 	VkResult r = d->CreateShaderModule(dev, &c, a, out);
 	if (r == VK_SUCCESS && (!xp_a6xx_ok || order)) {
 		xp_module *m = calloc(1, sizeof(*m));
@@ -469,7 +470,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const 
 		if (order) { m->order = 1; atomic_store(&d->order_mod, 1); }
 		xp_map_put(&g_modules, H(*out), m);
 	}
-	free(lo); free(hs); free(b6);
+	free(lo); free(hs); free(b6); free(fc);
 	return r;
 }
 
@@ -539,7 +540,7 @@ static void clone_free(xp_device *d, xp_dru *x)
 typedef struct {
 	VkPipelineShaderStageCreateInfo st[8];
 	VkShaderModule tmp[8]; int ntmp;
-	uint32_t *bufs[42]; int nbufs;
+	uint32_t *bufs[43]; int nbufs;
 	int order;	/* the fragment shader wants primitive order */
 	VkBaseOutStructure *unlinked_pred[9]; const void *unlinked_next[9]; int nunlinked;
 } stage_fix;
@@ -617,6 +618,7 @@ static int fix_stages(xp_device *d, const VkPipelineShaderStageCreateInfo *in, u
 			if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_8BIT) && xpvk_lower_8bit(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_INT64) && xpvk_int64(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
+			if ((caps & XPC_COORD) && xpvk_coord(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 		} else continue;
 		if (vattr && in[i].stage == VK_SHADER_STAGE_VERTEX_BIT) {
 			uint32_t *va; size_t van;
