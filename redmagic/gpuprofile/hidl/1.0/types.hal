@@ -1,0 +1,15 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Reconstructed from the prebuilt vendor.qti.qspmhal@1.0.so (symbols, vtable and transaction order).
+ */
+package vendor.qti.qspmhal@1.0;
+
+enum Status : uint32_t {
+    SUCCESS = 0,
+    FAILURE = 1,
+};
+
+enum Command : uint32_t {
+    ADD = 0,
+};

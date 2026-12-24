@@ -1,0 +1,15 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Reconstructed from the prebuilt vendor.qti.qspmhal@1.0.so (symbols, vtable and transaction order).
+ */
+package vendor.qti.qspmhal@1.0;
+
+interface IQspmhal {
+    getGpuProf(uint32_t pid) generates (memory profile, uint32_t size, string name, string appVersion,
+                                        string lastModified, Status status);
+    getCpuProf(string name) generates (memory profile, uint32_t size, string appVersion, string lastModified,
+                                       Status status);
+    oneway setAppInfoH(uint32_t pid, string name, string appVersion);
+    setAppProfile(memory profile, uint32_t size, string name, Command command);
+};

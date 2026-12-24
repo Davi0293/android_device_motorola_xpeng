@@ -17,6 +17,12 @@ service vendor.zte.ldd.cmd /vendor/bin/hw/vendor.zte.ldd.cmd-service
     user system
     group system
 
+# Game Space's per-game GPU settings -> Adreno driver. readproc: it looks up the calling game's package name.
+service vendor.xpeng.gpuprofile /vendor/bin/hw/vendor.xpeng.gpuprofile-service
+    class hal
+    user system
+    group system readproc
+
 service vendor.xpeng_rm_thermal_init /vendor/bin/xpeng-rm-thermal-init.sh
     class main
     user root

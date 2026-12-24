@@ -63,6 +63,18 @@
 (typeattributeset hal_zte_touch_client (system_server_202604 system_app_202604 priv_app_202604 platform_app_202604))
 (typeattributeset hal_ldd_cmd_client (system_server_202604 system_app_202604 priv_app_202604 platform_app_202604))
 
+; --- Game Space GPU settings bridge (gpuprofile/gpuprofile_service.cpp), runs in the QSPM HAL's domain ---
+; AOSPA's client list stops at untrusted_app_29, so newer games could not ask for their profile
+(typeattributeset vendor_hal_qspmhal_client (untrusted_app_30_202604 untrusted_app_32_202604 untrusted_app_34_202604))
+(allow appdomain vendor_hal_qspmhal_default (memfd_file (getattr map read write)))
+(allow vendor_hal_qspmhal_default vendor_hal_snapx_service (service_manager (add find)))
+(allow system_app_202604 vendor_hal_snapx_service (service_manager (find)))
+; It reads the calling game's /proc/<pid>/cmdline; apps run with MLS categories, so the domain has to be trusted for that
+(typeattributeset mlstrustedsubject (vendor_hal_qspmhal_default))
+(allow vendor_hal_qspmhal_default appdomain (dir (search)))
+(allow vendor_hal_qspmhal_default appdomain (file (getattr open read)))
+(dontaudit vendor_hal_qspmhal_default domain (dir (search)))
+
 ; --- RedMagic kernel bridge procfs/sysfs types ---
 (type vendor_proc_rm_touch)
 (roletype object_r vendor_proc_rm_touch)
