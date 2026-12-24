@@ -144,38 +144,111 @@ std::string callerPackage(pid_t pid) {
     return name[0] == '.' ? std::string() : name;
 }
 
+// Mipmap LOD bias: NubiaGPUDrivers puts it into the profile of one game only (com.tencent.tmgp.sgame) and just remembers it
+// for all others. Our driver takes it from any game, so put it back in.
+constexpr const char* kRemembered = "/data/user/0/cn.nubia.gpu.drivers/shared_prefs/game_settings.xml";
+
+std::string readFile(const std::string& path) {
+    std::string out;
+    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return out;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= kMaxProfile) {
+        out.resize(static_cast<size_t>(st.st_size));
+        if (TEMP_FAILURE_RETRY(read(fd, out.data(), out.size())) != st.st_size) out.clear();
+    }
+    close(fd);
+    return out;
+}
+
+// <string name="PACKAGE-mlb">-1.0</string>
+std::string rememberedLodBias(const std::string& pkg) {
+    const std::string prefs = readFile(kRemembered), key = "\"" + pkg + "-mlb\">";
+    size_t at = prefs.find(key);
+    if (at == std::string::npos) return {};
+    at += key.size();
+    const std::string value = prefs.substr(at, std::min<size_t>(prefs.find('<', at) - at, 16));
+    char* end;
+    const float bias = strtof(value.c_str(), &end);
+    return !value.empty() && *end == '\0' && bias != 0 && bias >= -16 && bias <= 15 ? value : std::string();
+}
+
+bool readVarint(const std::string& s, size_t* at, uint64_t* v) {
+    *v = 0;
+    for (int shift = 0; *at < s.size() && shift < 64; shift += 7) {
+        const auto b = static_cast<uint8_t>(s[(*at)++]);
+        *v |= static_cast<uint64_t>(b & 0x7f) << shift;
+        if (!(b & 0x80)) return true;
+    }
+    return false;
+}
+
+std::string bytesField(int number, const std::string& bytes) {
+    std::string out(1, static_cast<char>(number << 3 | 2));
+    size_t n = bytes.size();
+    for (; n > 0x7f; n >>= 7) out += static_cast<char>(n | 0x80);
+    return out + static_cast<char>(n) + bytes;
+}
+
+// Reads one protobuf field from *at: its number and, for number and byte fields, its value.
+bool readField(const std::string& s, size_t* at, uint64_t* number, uint64_t* value, std::string* bytes) {
+    uint64_t tag;
+    if (!readVarint(s, at, &tag)) return false;
+    *number = tag >> 3;
+    bytes->clear();
+    if ((tag & 7) == 0) return readVarint(s, at, value);
+    if ((tag & 7) != 2 || !readVarint(s, at, value) || *value > s.size() - *at) return false;
+    *bytes = s.substr(*at, *value);
+    *at += *value;
+    return true;
+}
+
+// Profiles { repeated Profile = 1 }, Profile { Any private = 1; repeated Setting = 2; Api api = 3 (0 GLES, 1 Vulkan) },
+// Setting { string name = 1; string value = 2 }. Returns the input if it looks different or already has the setting.
+std::string withLodBias(const std::string& in, const std::string& bias) {
+    if (in.find("MipLodBias") != std::string::npos) return in;
+    std::string out, profile, inner;
+    uint64_t number, value;
+    for (size_t at = 0; at < in.size();) {
+        if (!readField(in, &at, &number, &value, &profile) || number != 1 || profile.empty()) return in;
+        uint64_t api = 0;
+        for (size_t p = 0; p < profile.size();) {
+            if (!readField(profile, &p, &number, &value, &inner)) return in;
+            if (number == 3) api = value;
+        }
+        const char* name = api == 0 ? "MipLodBias" : "ro.vendor.qcom.adreno.qgl.MipLodBias";
+        out += bytesField(1, profile + bytesField(2, bytesField(1, name) + bytesField(2, bias)));
+    }
+    return out;
+}
+
 struct GpuProfile : public IQspmhal {
     Return<void> getGpuProf(uint32_t, getGpuProf_cb cb) override {
         const auto fail = [&cb] { cb(hidl_memory(), 0, "", "", "", Status::FAILURE); return Void(); };
         const std::string pkg = callerPackage(android::hardware::IPCThreadState::self()->getCallingPid());
         if (pkg.empty()) return fail();
 
-        int file = open((kProfileDir + pkg + "-gpu").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-        if (file < 0) return fail();  // no settings for this app: the usual case
-        struct stat st;
-        int shm = -1;
-        void* map = MAP_FAILED;
-        if (fstat(file, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= kMaxProfile) {
-            const auto size = static_cast<size_t>(st.st_size);
-            shm = ashmem_create_region("gpuprofile", size);
-            if (shm >= 0) map = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0);
-            if (map != MAP_FAILED) {
-                const ssize_t n = TEMP_FAILURE_RETRY(read(file, map, size));
-                munmap(map, size);
-                if (n != st.st_size) map = MAP_FAILED;
-            }
-        }
-        close(file);
+        const std::string path = kProfileDir + pkg + "-gpu";
+        std::string profile = readFile(path);
+        if (profile.empty()) return fail();  // no settings for this app: the usual case
+        const std::string bias = rememberedLodBias(pkg);
+        if (!bias.empty()) profile = withLodBias(profile, bias);
+        struct stat st = {};
+        stat(path.c_str(), &st);
+        const int shm = ashmem_create_region("gpuprofile", profile.size());
+        void* map = shm < 0 ? MAP_FAILED : mmap(nullptr, profile.size(), PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0);
         if (map == MAP_FAILED) {
             ALOGE("cannot share the profile of %s: %s", pkg.c_str(), strerror(errno));
             if (shm >= 0) close(shm);
             return fail();
         }
+        memcpy(map, profile.data(), profile.size());
+        munmap(map, profile.size());
         native_handle_t* handle = native_handle_create(1, 0);
         handle->data[0] = shm;
-        ALOGI("GPU settings for %s: %lld bytes", pkg.c_str(), static_cast<long long>(st.st_size));
-        cb(hidl_memory("ashmem", handle, static_cast<uint64_t>(st.st_size)), static_cast<uint32_t>(st.st_size), pkg,
-           "0", std::to_string(st.st_mtime), Status::SUCCESS);
+        ALOGI("GPU settings for %s: %zu bytes, LOD bias %s", pkg.c_str(), profile.size(), bias.empty() ? "0" : bias.c_str());
+        cb(hidl_memory("ashmem", handle, profile.size()), static_cast<uint32_t>(profile.size()), pkg, "0",
+           std::to_string(st.st_mtime), Status::SUCCESS);
         native_handle_close(handle);
         native_handle_delete(handle);
         return Void();

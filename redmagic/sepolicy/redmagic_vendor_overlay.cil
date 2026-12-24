@@ -74,6 +74,12 @@
 (allow vendor_hal_qspmhal_default appdomain (dir (search)))
 (allow vendor_hal_qspmhal_default appdomain (file (getattr open read)))
 (dontaudit vendor_hal_qspmhal_default domain (dir (search)))
+; It adds the LOD bias that NubiaGPUDrivers (android.uid.system) only remembers in its shared_prefs
+(allow vendor_hal_qspmhal_default system_data_root_file_202604 (dir (search)))
+(allow vendor_hal_qspmhal_default system_userdir_file_202604 (dir (search)))
+(allow vendor_hal_qspmhal_default system_data_file_202604 (dir (search)))
+(allow vendor_hal_qspmhal_default system_app_data_file_202604 (dir (search)))
+(allow vendor_hal_qspmhal_default system_app_data_file_202604 (file (getattr open read)))
 ; It switches the thermal profile when the active game profile changes (/sys/kernel/ifas/thermal_profile)
 (allow vendor_hal_qspmhal_default sysfs_kernel_ifas (dir (search)))
 (allow vendor_hal_qspmhal_default sysfs_kernel_ifas (file (getattr open read)))
