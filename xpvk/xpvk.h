@@ -53,7 +53,8 @@ void *xp_map_del(xp_map *m, uint64_t k);
 	X(CmdBeginRendering) X(CmdEndRendering) X(CmdBeginRenderPass) X(CmdEndRenderPass) X(CreateRenderPass2) X(DestroyRenderPass) \
 	X(CreateFramebuffer) X(DestroyFramebuffer) X(CreateImage) X(DestroyImage) X(CreateImageView) X(DestroyImageView) \
 	X(CmdSetRenderingAttachmentLocations) X(CmdSetRenderingInputAttachmentIndices) X(CmdSetColorWriteEnableEXT) X(CreatePipelineCache) X(DestroyPipelineCache) \
-	X(CmdSetViewport) X(CmdSetViewportWithCount) X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawMultiEXT) X(CmdDrawMultiIndexedEXT) X(CreateRenderPass) X(CmdBeginRenderPass2) X(CmdNextSubpass) X(CmdNextSubpass2)
+	X(CmdSetViewport) X(CmdSetViewportWithCount) X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawMultiEXT) X(CmdDrawMultiIndexedEXT) X(CreateRenderPass) X(CmdBeginRenderPass2) X(CmdNextSubpass) X(CmdNextSubpass2) \
+	X(CreateSampler) X(DestroySampler) X(CreateSamplerYcbcrConversion) X(DestroySamplerYcbcrConversion)
 
 typedef struct xp_device {
 	VkDevice dev;
@@ -73,6 +74,8 @@ typedef struct xp_device {
 	atomic_int mod_refs;	/* shader modules are referenced by kept create infos */
 	int roaa, gpl, vattr;	/* enabled: rasterization order access, pipeline libraries, vertex attribute robustness */
 	int compctl;	/* VK_EXT_image_compression_control is on */
+	int ilock;	/* VK_EXT_fragment_shader_interlock is on: storage images are made uncompressed */
+	int degamma;	/* VK_QCOM_ycbcr_degamma is on (yuv.c) */
 	struct xp_cmi *cmi;	/* cmi.c: indirect copies are on */
 	struct xp_dbuf *dbuf;	/* dbuf.c: descriptor buffers are on */
 	struct xp_pd *pds; atomic_int pushd;	/* pushd.c: push descriptor layouts exist */
@@ -155,6 +158,14 @@ void xp_lr_device_init(xp_device *d, const VkDeviceCreateInfo *ci);
 void xp_lr_device_destroy(xp_device *d);
 /* 1 if the SPIR-V module declares subpass-data images (input attachments) */
 int xp_spv_reads_subpass(const uint32_t *code, size_t nwords);
+
+/* yuv.c: VK_QCOM_ycbcr_degamma */
+PFN_vkVoidFunction xp_yuv_proc(const char *name);
+void xp_yuv_view(const VkImageViewCreateInfo *ci, VkImageView v);
+uint32_t xp_yuv_sampler(VkSampler s);	/* xp_yuv.mode if shaders have to do it, else 0 */
+/* yuv.c: the sRGB curve on luma or chroma after samples of these bindings */
+typedef struct { uint32_t set, binding, mode; } xp_yuv;
+int xpvk_yuv(const uint32_t *code, size_t nwords, const xp_yuv *t, int n, uint32_t **out, size_t *outn);
 
 /* dru.c: VK_EXT_depth_range_unrestricted */
 typedef struct xp_dru xp_dru;
@@ -268,7 +279,6 @@ int xpvk_vattr(const uint32_t *code, size_t nwords, uint64_t have, uint32_t **ou
 int xpvk_lower_8bit(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_int64(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
-int xpvk_writes_images(const uint32_t *code, size_t nwords);
 typedef struct {
 	uint32_t base[XP_MAX_SETS];	/* binding offset in the merged set for app set s (s >= XP_VSET) */
 	int nsets;

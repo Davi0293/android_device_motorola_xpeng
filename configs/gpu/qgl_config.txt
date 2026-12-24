@@ -155,3 +155,6 @@
 ;
 ; maxPushConstantsSize 256 (the A660 compiler takes 128: offsets >= 128 are served by xpvk)
 0xa2eb45d3=256
+
+; VK_QCOM_ycbcr_degamma (the driver ignores the flags, xpvk applies them: yuv.c)
+0x346c2b09=1

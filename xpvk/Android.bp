@@ -29,6 +29,7 @@ cc_library_shared {
         "spv_hints.c",
         "spv_remap.c",
         "spv_vattr.c",
+        "yuv.c",
     ],
     cflags: [
         "-Wall",

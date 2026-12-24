@@ -113,16 +113,67 @@ void xp_lr_device_destroy(xp_device *d)
 
 /* ---------------- image / view tracking (formats and sample counts for the render pass) ---------------- */
 
+/* An image without compression. The driver accepts VK_IMAGE_COMPRESSION_DISABLED_EXT and compresses all the same (the
+ * descriptor's flag bit). It does not compress images of mutable format whose list has formats that compress differently:
+ * those stay tiled. Mutable without a list is uncompressed too, but linear, which takes twice the time to draw to
+ * (measured 2026-12-24, probe fmtlist: what the driver makes of every pair). Returns the format to add to the list,
+ * 0: the driver never compresses this format, -1: no such format, linear is all there is. */
+static int plain_partner(VkFormat f)
+{
+	switch (f) {
+	case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R8G8_SRGB: return VK_FORMAT_R8G8_SNORM;
+	case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R8G8B8A8_SRGB: return VK_FORMAT_R8G8B8A8_SNORM;
+	case VK_FORMAT_A8B8G8R8_UNORM_PACK32: case VK_FORMAT_A8B8G8R8_UINT_PACK32: case VK_FORMAT_A8B8G8R8_SINT_PACK32: case VK_FORMAT_A8B8G8R8_SRGB_PACK32: return VK_FORMAT_R8G8B8A8_SNORM;
+	case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB: return VK_FORMAT_B8G8R8A8_UINT;
+	case VK_FORMAT_A2R10G10B10_UNORM_PACK32: return VK_FORMAT_A2R10G10B10_UINT_PACK32;
+	case VK_FORMAT_A2R10G10B10_UINT_PACK32: return VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+	case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return VK_FORMAT_A2B10G10R10_UINT_PACK32;
+	case VK_FORMAT_A2B10G10R10_UINT_PACK32: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+	case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16_SFLOAT: return VK_FORMAT_R16G16_SNORM;
+	case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_UINT: case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R16G16B16A16_SFLOAT: return VK_FORMAT_R16G16B16A16_SNORM;
+	case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT: return VK_FORMAT_R32_SFLOAT;
+	case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT: return VK_FORMAT_R32G32_SFLOAT;
+	case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT: return VK_FORMAT_R32G32B32A32_SFLOAT;
+	case VK_FORMAT_R8G8B8A8_SNORM: case VK_FORMAT_A8B8G8R8_SNORM_PACK32: case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16B16A16_SNORM:
+	case VK_FORMAT_R32_SFLOAT: case VK_FORMAT_R32G32_SFLOAT: case VK_FORMAT_R32G32B32A32_SFLOAT: return 0;
+	default: return f < VK_FORMAT_R8G8B8_UNORM || (f >= VK_FORMAT_R16_UNORM && f <= VK_FORMAT_R16_SFLOAT) ? 0 : -1;	/* 1 and 2 bytes */
+	}
+}
+
+#define VIEWS 16
+typedef struct { VkImageCreateInfo ci; VkImageFormatListCreateInfo l; VkImageCompressionControlEXT cc; VkImageStencilUsageCreateInfo su; VkFormat f[VIEWS + 1]; } plain_ci;
+/* ci of the same image without compression, or ci itself when it is made that way already or by somebody else */
+static const VkImageCreateInfo *plain_image(const xp_device *d, const VkImageCreateInfo *ci, plain_ci *o)
+{
+	int want = d->ilock && (ci->usage & VK_IMAGE_USAGE_STORAGE_BIT);
+	const VkImageFormatListCreateInfo *fl = NULL; const VkBaseInStructure *last = NULL;	/* the app's list, and the last struct up to it */
+	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) switch ((int)s->sType) {
+	case VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT: want |= d->compctl && ((const VkImageCompressionControlEXT *)s)->flags == VK_IMAGE_COMPRESSION_DISABLED_EXT; break;
+	case VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO: fl = (const void *)s; last = s; break;
+	case VK_STRUCTURE_TYPE_IMAGE_STENCIL_USAGE_CREATE_INFO: break;
+	default: return ci;	/* memory from elsewhere: its layout is not ours to choose */
+	}
+	int p = want && ci->tiling == VK_IMAGE_TILING_OPTIMAL ? plain_partner(ci->format) : 0, mut = !!(ci->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
+	if (!p || (mut && (!fl || !fl->viewFormatCount)) || (fl && fl->viewFormatCount > VIEWS)) return ci;
+	o->ci = *ci; o->ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+	if (p < 0) { if (fl) return ci; return &o->ci; }
+	/* our list takes the place of the app's: copy what comes before it */
+	uint32_t n = 0;
+	if (mut) { memcpy(o->f, fl->pViewFormats, fl->viewFormatCount * sizeof(*o->f)); n = fl->viewFormatCount; } else o->f[n++] = ci->format;
+	o->f[n++] = (VkFormat)p;
+	o->l = (VkImageFormatListCreateInfo){ VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, fl ? fl->pNext : ci->pNext, n, o->f };
+	o->ci.pNext = &o->l;
+	if (last) for (const VkBaseInStructure *s = ci->pNext; s != last; s = s->pNext) {
+		if (s->sType == VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT) { memcpy(&o->cc, s, sizeof(o->cc)); o->cc.pNext = o->ci.pNext; o->ci.pNext = &o->cc; }
+		else { memcpy(&o->su, s, sizeof(o->su)); o->su.pNext = o->ci.pNext; o->ci.pNext = &o->su; }
+	}
+	return &o->ci;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateImage(VkDevice dev, const VkImageCreateInfo *ci, const VkAllocationCallbacks *a, VkImage *out)
 {
-	xp_device *d = xp_dev_of(dev);
-	/* The driver accepts VK_IMAGE_COMPRESSION_DISABLED_EXT and compresses all the same (the descriptor's flag bit);
-	 * what it never compresses are images of mutable format without a list of formats. */
-	VkImageCreateInfo own;
-	if (d->compctl) for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext)
-		if (s->sType == VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT && ((const VkImageCompressionControlEXT *)s)->flags == VK_IMAGE_COMPRESSION_DISABLED_EXT) {
-			own = *ci; own.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT; ci = &own; break;
-		}
+	xp_device *d = xp_dev_of(dev); plain_ci own;
+	if (d->compctl || d->ilock) ci = plain_image(d, ci, &own);
 	VkResult r = d->CreateImage(dev, ci, a, out);
 	if (r == VK_SUCCESS && ci->samples != VK_SAMPLE_COUNT_1_BIT && (d->local_read || d->passes)) xp_map_put(&g_images, (uint64_t)*out, (void *)(uintptr_t)ci->samples);
 	return r;
@@ -139,6 +190,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateImageView(VkDevice dev, const VkI
 {
 	xp_device *d = xp_dev_of(dev);
 	VkResult r = d->CreateImageView(dev, ci, a, out);
+	if (r == VK_SUCCESS && d->degamma) xp_yuv_view(ci, *out);
 	/* only what can be an attachment */
 	if (r == VK_SUCCESS && (d->local_read || d->passes) && (ci->viewType == VK_IMAGE_VIEW_TYPE_2D || ci->viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY) && ci->format < VK_FORMAT_BC1_RGB_UNORM_BLOCK) {
 		xp_view *v = calloc(1, sizeof(*v)); if (!v) return r;

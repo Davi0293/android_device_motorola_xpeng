@@ -462,6 +462,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 #undef X
 	if (!d->CmdPushDescriptorSet) d->CmdPushDescriptorSet = (PFN_vkCmdPushDescriptorSet)gdpa(*out, "vkCmdPushDescriptorSetKHR");
 	if (!d->CmdPushDescriptorSetWithTemplate) d->CmdPushDescriptorSetWithTemplate = (PFN_vkCmdPushDescriptorSetWithTemplate)gdpa(*out, "vkCmdPushDescriptorSetWithTemplateKHR");
+	if (!d->CreateSamplerYcbcrConversion) d->CreateSamplerYcbcrConversion = (PFN_vkCreateSamplerYcbcrConversion)gdpa(*out, "vkCreateSamplerYcbcrConversionKHR");
+	if (!d->DestroySamplerYcbcrConversion) d->DestroySamplerYcbcrConversion = (PFN_vkDestroySamplerYcbcrConversion)gdpa(*out, "vkDestroySamplerYcbcrConversionKHR");
 	if (!d->CmdBeginRendering) d->CmdBeginRendering = (PFN_vkCmdBeginRendering)gdpa(*out, "vkCmdBeginRenderingKHR");
 	if (!d->CmdEndRendering) d->CmdEndRendering = (PFN_vkCmdEndRendering)gdpa(*out, "vkCmdEndRenderingKHR");
 	if (!d->CreateRenderPass2) d->CreateRenderPass2 = (PFN_vkCreateRenderPass2)gdpa(*out, "vkCreateRenderPass2KHR");
@@ -483,6 +485,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 		d->ext_cwe |= !strcmp(e, VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME);
 		d->ext_pgq |= !strcmp(e, VK_EXT_PRIMITIVES_GENERATED_QUERY_EXTENSION_NAME);
 		d->roaa |= !strcmp(e, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME);
+		d->ilock |= !strcmp(e, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME);
+		d->degamma |= !strcmp(e, VK_QCOM_YCBCR_DEGAMMA_EXTENSION_NAME);
 		d->mdraw |= !strcmp(e, VK_EXT_MULTI_DRAW_EXTENSION_NAME);
 		d->gpl |= !strcmp(e, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
 		cond |= !strcmp(e, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
@@ -527,10 +531,10 @@ static int hook_unneeded(const xp_device *d, const char *n)
 	if (!strncmp(n, "vkCmdSetViewport", 16)) return !d->unrestricted && !d->conservative;
 	if (!strcmp(n, "vkCmdSetColorWriteEnableEXT")) return !d->ext_cwe;
 	if (!strncmp(n, "vkCmdBeginRendering", 19) || !strncmp(n, "vkCmdEndRendering", 17) || !strncmp(n, "vkCmdSetRendering", 17) ||
-	    !strcmp(n, "vkDestroyImage") || !strcmp(n, "vkCreateImageView") || !strcmp(n, "vkDestroyImageView"))
+	    !strcmp(n, "vkDestroyImage") || (!strcmp(n, "vkCreateImageView") && !d->degamma) || !strcmp(n, "vkDestroyImageView"))
 		return !d->local_read && !d->passes;
 	if (!strncmp(n, "vkCmdDrawMulti", 14)) return !d->mdraw;
-	if (!strcmp(n, "vkCreateImage")) return !d->local_read && !d->passes && !d->compctl;
+	if (!strcmp(n, "vkCreateImage")) return !d->local_read && !d->passes && !d->compctl && !d->ilock;
 	if (!strcmp(n, "vkCreateQueryPool") || !strcmp(n, "vkDestroyQueryPool") || !strcmp(n, "vkCmdBeginQueryIndexedEXT") || !strcmp(n, "vkCmdEndQueryIndexedEXT"))
 		return !d->ext_pgq;
 	return 0;
@@ -548,6 +552,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice de
 	if (!w) w = xp_virt_proc(name);
 	if (!w) w = xp_sets_proc(name);
 	if (!w && d->dbuf) w = xp_dbuf_proc(name);
+	if (!w && d->degamma) w = xp_yuv_proc(name);
 	if (w && hook_unneeded(d, name)) w = NULL;
 	if (!w) w = real;
 	PFN_vkVoidFunction mw = d->cmi ? xp_cmi_proc(d, name, w) : NULL;

@@ -68,6 +68,7 @@ typedef struct xp_pl {
 	xp_remap remap;
 	int push_virt;
 	VkShaderStageFlags push_stages;
+	xp_yuv yuv[4]; int nyuv;	/* yuv.c: samplers whose curve the shader applies */
 	VkPipelineLayout handle;	/* driver layout (virtual layouts are rebound with it) */
 } xp_pl;
 
@@ -370,6 +371,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreatePipelineLayout(VkDevice dev, cons
 		pl->set[s] = ci->pSetLayouts[s];
 		pl->dsl[s] = xp_map_get(&g_dsls, H(ci->pSetLayouts[s]));
 		pl->ndyn[s] = pl->dsl[s] ? pl->dsl[s]->ndyn : 0; pl->pd[s] = pl->dsl[s] ? pl->dsl[s]->pd : NULL;
+		if (d->degamma && pl->dsl[s]) for (uint32_t i = 0; i < pl->dsl[s]->n && pl->nyuv < 4; i++) {
+			const VkDescriptorSetLayoutBinding *b = &pl->dsl[s]->b[i]; uint32_t m = b->pImmutableSamplers && b->descriptorCount ? xp_yuv_sampler(b->pImmutableSamplers[0]) : 0;
+			if (m) pl->yuv[pl->nyuv++] = (xp_yuv){ s, b->binding, m };
+		}
 		if (s >= XP_VSET && pl->dsl[s]) pl->dsl[s]->used = 1;	/* xp_bp.setd */
 		if (pl->dsl[s] && pl->dsl[s]->dbuf) {
 			if (nsets > XP_NATIVE_SETS || (nsets > XP_VSET && push_virt)) { ALOGE("descriptor buffers: %d sets, %u push bytes are too many", nsets, push_end); free(pl); return VK_ERROR_INITIALIZATION_FAILED; }
@@ -446,7 +451,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const 
 	if ((caps & XPC_DRAWPARAMS) && d->mdraw && xpvk_reads_draw_index(ci->pCode, ci->codeSize / 4)) atomic_store(&d->draw_index, 1);
 	caps &= ~(uint32_t)XPC_DRAWPARAMS;
 	if (!caps && xp_a6xx_ok) return d->CreateShaderModule(dev, ci, a, out);
-	int order = (caps & XPC_INTERLOCK) && !xpvk_writes_images(ci->pCode, ci->codeSize / 4);	/* see spv_hints.c */
+	int order = !!(caps & XPC_INTERLOCK);	/* see spv_hints.c */
 	uint32_t *lo = NULL, *hs = NULL, *b6 = NULL; size_t lon = 0, hsn = 0, b6n = 0;
 	VkShaderModuleCreateInfo c = *ci;
 	if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(c.pCode, c.codeSize / 4, &hs, &hsn) == 1) { c.pCode = hs; c.codeSize = hsn * 4; }
@@ -523,7 +528,7 @@ static void clone_free(xp_device *d, xp_dru *x)
 typedef struct {
 	VkPipelineShaderStageCreateInfo st[8];
 	VkShaderModule tmp[8]; int ntmp;
-	uint32_t *bufs[34]; int nbufs;
+	uint32_t *bufs[42]; int nbufs;
 	int order;	/* the fragment shader wants primitive order */
 	VkBaseOutStructure *unlinked_pred[9]; const void *unlinked_next[9]; int nunlinked;
 } stage_fix;
@@ -593,11 +598,11 @@ static int fix_stages(xp_device *d, const VkPipelineShaderStageCreateInfo *in, u
 			if (atomic_load_explicit(&d->order_mod, memory_order_relaxed)) { xp_module *m = xp_map_get(&g_modules, H(in[i].module)); if (m) f->order |= m->order; }
 			if (!module_code(in[i].module, &code, &nw)) continue;
 			fcode[i] = code; fnw[i] = nw;
-			if ((!pl || !pl->virt) && !vattr) continue;
+			if ((!pl || (!pl->virt && !pl->nyuv)) && !vattr) continue;
 		} else if (inl) {
 			code = inl->pCode; nw = inl->codeSize / 4;
 			uint32_t *lo; size_t lon; uint32_t caps = xpvk_caps(code, nw);
-			f->order |= (caps & XPC_INTERLOCK) && !xpvk_writes_images(code, nw);
+			f->order |= !!(caps & XPC_INTERLOCK);
 			if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_8BIT) && xpvk_lower_8bit(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_INT64) && xpvk_int64(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
@@ -605,6 +610,10 @@ static int fix_stages(xp_device *d, const VkPipelineShaderStageCreateInfo *in, u
 		if (vattr && in[i].stage == VK_SHADER_STAGE_VERTEX_BIT) {
 			uint32_t *va; size_t van;
 			if (xpvk_vattr(code, nw, *vattr, &va, &van) == 1) { f->bufs[f->nbufs++] = va; code = va; nw = van; ch = 1; }
+		}
+		if (pl && pl->nyuv) {
+			uint32_t *yv; size_t yvn;
+			if (xpvk_yuv(code, nw, pl->yuv, pl->nyuv, &yv, &yvn) == 1) { f->bufs[f->nbufs++] = yv; code = yv; nw = yvn; ch = 1; }
 		}
 		if (pl && pl->virt) {
 			uint32_t *rm; size_t rmn;
@@ -822,7 +831,7 @@ typedef struct { VkPipelineCreateFlags2CreateInfo *f; VkPipelineCreateFlags2 kee
 static int pipelines_plain(const xp_device *d, uint32_t n, const VkGraphicsPipelineCreateInfo *ci)
 {
 	if (!xp_a6xx_ok || atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->order_mod, memory_order_relaxed) || d->zero_one || d->bary ||
-	    d->unrestricted || d->conservative || d->ext_cwe || d->roaa || d->vattr || d->dbuf || (d->local_read && !atomic_load_explicit(&d->lr_reads, memory_order_relaxed))) return 0;
+	    d->unrestricted || d->conservative || d->ext_cwe || d->roaa || d->vattr || d->dbuf || d->degamma || (d->local_read && !atomic_load_explicit(&d->lr_reads, memory_order_relaxed))) return 0;
 	for (uint32_t i = 0; i < n; i++) for (uint32_t k = 0; k < ci[i].stageCount; k++) if (!ci[i].pStages[k].module) return 0;	/* code to look at */
 	return 1;
 }
@@ -947,7 +956,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateComputePipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
 	xp_device *d = xp_dev_of(dev);
-	int plain = xp_a6xx_ok && !atomic_load_explicit(&d->virt, memory_order_relaxed) && !d->dbuf;
+	int plain = xp_a6xx_ok && !atomic_load_explicit(&d->virt, memory_order_relaxed) && !d->dbuf && !d->degamma;
 	for (uint32_t i = 0; plain && i < n; i++) plain = ci[i].stage.module != VK_NULL_HANDLE;
 	if (plain) return d->CreateComputePipelines(dev, cache, n, ci, a, out);
 	VkComputePipelineCreateInfo *c = malloc(n * sizeof(*c));
