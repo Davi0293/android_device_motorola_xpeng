@@ -17,7 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { SET_CPU = 0x130, SET_GPU = 0x138, SET_BYTES = 0x140, SET_RECS = 0x148, SET_SHADOW = 0x160, SET_BUFS = 0x180, SET_OBJ = 0x1c0,
+enum { SET_CPU = 0x130, SET_GPU = 0x138, SET_BYTES = 0x140, SET_RECS = 0x148, SET_SHADOW = 0x160, SET_BUFS = 0x180, SET_OBJ = XP_SET_OBJ,
        LAYOUT_NBIND = 0x100, LAYOUT_SLOTS = 0x118, LAYOUT_BINDS = 0x178, BIND_SIZE = 0x40, BIND_OFFSET = 0x18 };
 #define AT(p, off, type) (*(type *)((char *)(p) + (off)))
 #define NTYPE 11	/* descriptor types up to INPUT_ATTACHMENT */
@@ -66,16 +66,9 @@ static const struct texel *texel_of(xp_device *d, uint32_t type, VkFormat format
 	return t ? &last : NULL;
 }
 
-static VKAPI_ATTR void VKAPI_CALL xp_GetDescriptorEXT(VkDevice dev, const VkDescriptorGetInfoEXT *i, size_t size, void *out)
+void xp_dbuf_write(xp_device *d, VkDescriptorType type, const VkDescriptorImageInfo *ii, const VkDescriptorAddressInfoEXT *a, void *out)
 {
-	xp_device *d = xp_dev_of(dev); struct xp_dbuf *x = d->dbuf;
-	if (!x || (uint32_t)i->type >= NTYPE || !x->tmpl[i->type]) return;
-	VkDescriptorImageInfo si = { 0 }; const VkDescriptorAddressInfoEXT *a = i->data.pUniformBuffer;
-	switch (i->type) {
-	case VK_DESCRIPTOR_TYPE_SAMPLER:
-		if (i->data.pSampler) si.sampler = *i->data.pSampler;
-		driver_desc(d, i->type, &si, NULL, NULL, out);
-		return;
+	switch (type) {
 	case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: {
 		uint64_t n = a && a->address ? (a->range + 15) >> 4 : 0, q[2] = { 0 };
 		if (n) { q[1] = a->address; q[0] = q[1] | (n < 0x1000 ? n : 0x1000) << 49; }
@@ -83,8 +76,8 @@ static VKAPI_ATTR void VKAPI_CALL xp_GetDescriptorEXT(VkDevice dev, const VkDesc
 		return;
 	}
 	case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: {
-		int ssbo = i->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, null = !a || !a->address;
-		const struct texel *t = null && !ssbo ? NULL : texel_of(d, ssbo ? 0 : i->type, ssbo ? VK_FORMAT_UNDEFINED : a->format);
+		int ssbo = type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, null = !a || !a->address;
+		const struct texel *t = null && !ssbo ? NULL : texel_of(d, ssbo ? 0 : type, ssbo ? VK_FORMAT_UNDEFINED : a->format);
 		uint32_t w[8] = { 0 };
 		if (t) {
 			memcpy(w, t->w, sizeof(t->w));
@@ -96,10 +89,24 @@ static VKAPI_ATTR void VKAPI_CALL xp_GetDescriptorEXT(VkDevice dev, const VkDesc
 		memcpy(out, w, sizeof(w));
 		return;
 	}
-	default:	/* the union's image pointers are one */
-		if (i->data.pSampledImage) si = *i->data.pSampledImage;
-		driver_desc(d, i->type, &si, NULL, NULL, out);
+	default: driver_desc(d, type, ii, NULL, NULL, out);
 	}
+}
+
+void xp_dbuf_set(xp_device *d, void *s, uint64_t addr, uint64_t bytes)
+{
+	memcpy(s, (void *)(uintptr_t)d->dbuf->tmpl[VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER], SET_OBJ); AT(s, SET_GPU, uint64_t) = addr; AT(s, SET_BYTES, uint64_t) = bytes;
+}
+
+static VKAPI_ATTR void VKAPI_CALL xp_GetDescriptorEXT(VkDevice dev, const VkDescriptorGetInfoEXT *i, size_t size, void *out)
+{
+	xp_device *d = xp_dev_of(dev); struct xp_dbuf *x = d->dbuf;
+	if (!x || (uint32_t)i->type >= NTYPE || !x->tmpl[i->type]) return;
+	VkDescriptorImageInfo si = { 0 };
+	if (i->type == VK_DESCRIPTOR_TYPE_SAMPLER) { if (i->data.pSampler) si.sampler = *i->data.pSampler; }
+	else if (i->type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && i->type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && i->type != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER && i->type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER &&
+		 i->data.pSampledImage) si = *i->data.pSampledImage;	/* the union's image pointers are one */
+	xp_dbuf_write(d, i->type, &si, i->data.pUniformBuffer, out);
 }
 
 int xp_dbuf_device_init(xp_device *d)

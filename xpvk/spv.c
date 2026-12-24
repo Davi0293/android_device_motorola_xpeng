@@ -10,7 +10,8 @@ static int is_type_or_global(uint32_t op)
 	return (op >= SpvOpTypeVoid && op <= SpvOpTypeForwardPointer) || (op >= 41 && op <= 52) /* consts, spec consts */ ||
 	       op == SpvOpVariable || op == 322 /* OpTypePipeStorage */ || op == 327 /* OpTypeNamedBarrier */ ||
 	       op == 4456 /* OpTypeAccelerationStructureKHR */ || op == 5341 || op == 4472 /* OpTypeRayQueryKHR */ ||
-	       op == 5281 /* OpTypeCooperativeMatrixNV */ || op == 4456 || op == 1 /* OpUndef in global section */;
+	       op == 4417 || op == 4418 || op == 5115 || op == 5129 /* untyped pointers, descriptor heaps (spv_heap.c) */ ||
+	       op == 5281 /* OpTypeCooperativeMatrixNV */ || op == 1 /* OpUndef in global section */;
 }
 
 int spv_parse(spv_mod *m, const uint32_t *code, size_t n)
@@ -54,7 +55,7 @@ static int result_pos(uint32_t op, int *has_type)
 	case SpvOpTypeVoid: case SpvOpTypeBool: case SpvOpTypeInt: case SpvOpTypeFloat: case SpvOpTypeVector: case SpvOpTypeMatrix:
 	case SpvOpTypeImage: case 26: case 27: case SpvOpTypeArray: case SpvOpTypeRuntimeArray: case SpvOpTypeStruct: case 31:
 	case SpvOpTypePointer: case SpvOpTypeFunction: case 34: case 35: case 36: case 37: case 38: case 322: case 327:
-	case 4456: case 4472: case 5341:
+	case 4456: case 4472: case 5341: case 4417: case 5115:
 		return 1;
 	/* no result */
 	case 0: case 2: case 3: case 4: case SpvOpName: case SpvOpMemberName: case 8: case SpvOpExtension: case 14:
@@ -62,7 +63,7 @@ static int result_pos(uint32_t op, int *has_type)
 	case SpvOpCopyMemory: case 64: case SpvOpDecorate: case SpvOpMemberDecorate: case 74: case 75: case 99:
 	case 218: case 219: case 220: case 221: case 224: case 225: case 228: case 246: case 247: case 249: case 250:
 	case 251: case 252: case 253: case 254: case 255: case 256: case 257: case 259: case 317: case 330: case 331:
-	case SpvOpDecorateId: case 4416: case 5294: case 5295: case 5299: case 5380: case 5381: case 5632: case 5633:
+	case SpvOpDecorateId: case 4416: case 5294: case 5295: case 5299: case 5380: case 5381: case 5632: case 5633: case 5127:
 		return 0;
 	default:
 		*has_type = 1; return 2;

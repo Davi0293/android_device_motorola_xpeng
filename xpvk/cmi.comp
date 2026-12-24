@@ -5,22 +5,30 @@
 layout(local_size_x = 64) in;
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer W { uint w[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer V { uvec4 v; };
-layout(push_constant) uniform P { uvec2 cmd, arg; uint stride, n, copying; };
+layout(push_constant) uniform P { uvec2 cmd, arg; uint stride, n, copying; };	// arg: the dispatch, the number of 4 KiB groups, then where each command's groups end
+shared uint sum[64];
 uvec2 at(uvec2 a, uint o) { uint c, l = uaddCarry(a.x, o, c); return uvec2(l, a.y + c); }
 void main()
 {
-	if (copying == 0) {	// one dispatch of 4 KiB groups per command
-		uint i = gl_GlobalInvocationID.x;
-		if (i >= n) return;
-		W a = W(at(arg, i * 12));
-		a.w[0] = (W(at(cmd, i * stride)).w[4] + 4095) / 4096; a.w[1] = 1; a.w[2] = 1;
+	W t = W(arg);
+	if (copying == 0) {	// one group: every invocation adds up the groups of n / 64 commands
+		uint each = (n + 63) / 64, me = gl_LocalInvocationID.x, a = me * each, e = min(a + each, n), s = 0;
+		for (uint i = a; i < e; i++) { s += (W(at(cmd, i * stride)).w[4] + 4095) / 4096; t.w[4 + i] = s; }
+		sum[me] = s; barrier(); s = 0;
+		for (uint k = 0; k < me; k++) s += sum[k];
+		for (uint i = a; i < e; i++) t.w[4 + i] += s;
+		if (me == 63) { s += sum[63]; t.w[0] = min(s, 65535); t.w[1] = (s + 65534) / 65535; t.w[2] = 1; t.w[3] = s; }
 		return;
 	}
-	W c = W(cmd);
-	uvec2 src = uvec2(c.w[0], c.w[1]), dst = uvec2(c.w[2], c.w[3]);
+	uint g = gl_WorkGroupID.y * 65535 + gl_WorkGroupID.x, lo = 0, hi = n;
+	if (g >= t.w[3]) return;
+	while (lo < hi) { uint m = (lo + hi) / 2; if (t.w[4 + m] > g) hi = m; else lo = m + 1; }	// the first command that ends after this group
+	g -= lo > 0 ? t.w[3 + lo] : 0;
+	W c = W(at(cmd, lo * stride));
+	uvec2 src = uvec2(c.w[0], c.w[1]), dst = uvec2(c.w[2], c.w[3]); uint size = c.w[4];
 	for (uint k = 0; k < 4; k++) {
-		uint o = gl_WorkGroupID.x * 4096 + gl_LocalInvocationID.x * 16 + k * 1024;
-		if (o + 16 <= c.w[4]) V(at(dst, o)).v = V(at(src, o)).v;
-		else for (uint b = o; b < c.w[4] && b < o + 16; b += 4) W(at(dst, b)).w[0] = W(at(src, b)).w[0];
+		uint o = g * 4096 + gl_LocalInvocationID.x * 16 + k * 1024;
+		if (o + 16 <= size) V(at(dst, o)).v = V(at(src, o)).v;
+		else for (uint b = o; b < size && b < o + 16; b += 4) W(at(dst, b)).w[0] = W(at(src, b)).w[0];
 	}
 }

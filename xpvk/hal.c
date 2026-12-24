@@ -4,6 +4,7 @@
 // driver's entry points unchanged.
 #define LOG_TAG "xpvk"
 #include "xpvk.h"
+#include "heap.h"
 #include <hardware/hwvulkan.h>
 #include <cutils/properties.h>
 #include <log/log.h>
@@ -219,6 +220,7 @@ static void fix_props(void *chain)
 		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_PROPERTIES_KHR)
 			((VkPhysicalDeviceFragmentShaderBarycentricPropertiesKHR *)s)->triStripVertexOrderIndependentOfProvokingVertex = VK_FALSE;
 		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_PROPERTIES_EXT) xp_dbuf_props((void *)s);
+		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT) xp_heap_props(s);
 		/* linking compiles (gpl.c): engines that look at these keep complete pipelines, which are as fast here */
 		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT) {
 			VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT *g = (void *)s;
@@ -319,7 +321,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_EnumerateDeviceExtensionProperties(VkPh
 	if (!all) return r ? r : VK_ERROR_OUT_OF_HOST_MEMORY;
 	r = in->EnumerateDeviceExtensionProperties(pd, NULL, &have, all);
 	for (uint32_t i = 0; r == VK_SUCCESS && i < have; i++) {
-		if (!strcmp(all[i].extensionName, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_KHR_COPY_MEMORY_INDIRECT_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME)) continue;
+		if (!strcmp(all[i].extensionName, VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_KHR_COPY_MEMORY_INDIRECT_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME)) continue;
 		if (p && k == *n) { r = VK_INCOMPLETE; break; }
 		if (p) p[k] = all[i];
 		k++;
@@ -339,7 +341,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 	 * push-constant buffer (std430 offsets). Both are supported natively; add them to the app's chain. */
 	VkDeviceCreateInfo c = *ci;
 	VkPhysicalDeviceVulkan12Features own12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
-	int have12 = 0, have16 = 0, scalar = 0, std_ubo = 0, zero_one = 0, vattr = 0, dbuf = 0;
+	int have12 = 0, have16 = 0, scalar = 0, std_ubo = 0, zero_one = 0, vattr = 0, dbuf = 0, heap = 0;
 	VkPhysicalDeviceDepthClipEnableFeaturesEXT *clip_f = NULL;
 	/* the app's structs are switched on for the driver call and restored afterwards */
 	VkBool32 *restore[16]; VkBool32 saved[16]; int nrestore = 0;
@@ -380,6 +382,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 			vattr = ((VkPhysicalDeviceVertexAttributeRobustnessFeaturesEXT *)s)->vertexAttributeRobustness;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT) {
 			dbuf = ((VkPhysicalDeviceDescriptorBufferFeaturesEXT *)s)->descriptorBuffer;
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT) {
+			heap = ((VkPhysicalDeviceDescriptorHeapFeaturesEXT *)s)->descriptorHeap;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT) {
 			clip_f = (VkPhysicalDeviceDepthClipEnableFeaturesEXT *)s;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 && nrestore < 9) {
@@ -485,7 +489,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 		d->ext_cwe |= !strcmp(e, VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME);
 		d->ext_pgq |= !strcmp(e, VK_EXT_PRIMITIVES_GENERATED_QUERY_EXTENSION_NAME);
 		d->roaa |= !strcmp(e, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME);
-		d->ilock |= !strcmp(e, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME);
+		d->ilock |= !strcmp(e, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME); d->floop |= !strcmp(e, VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
 		d->degamma |= !strcmp(e, VK_QCOM_YCBCR_DEGAMMA_EXTENSION_NAME);
 		d->mdraw |= !strcmp(e, VK_EXT_MULTI_DRAW_EXTENSION_NAME);
 		d->gpl |= !strcmp(e, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
@@ -497,8 +501,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 	d->vattr = vattr;
 	if (cond) xp_cond_device_init(d);
 	if (cmi && xp_cmi_device_init(d)) ALOGE("indirect copies are not available");
-	if (dbuf && xp_dbuf_device_init(d)) ALOGE("descriptor buffers are not available");
+	if ((dbuf || heap) && xp_dbuf_device_init(d)) ALOGE("descriptor buffers are not available");
 	xp_map_put(&g_devices, (uint64_t)(uintptr_t)*out, d);
+	if (heap && xp_heap_device_init(d)) ALOGE("descriptor heaps are not available");
 	pthread_mutex_lock(&g_dl_lock);
 	d->dnext = g_dlist; g_dlist = d; g_ndev++; dl_update();
 	pthread_mutex_unlock(&g_dl_lock);
@@ -507,8 +512,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyDevice(VkDevice dev, const VkAllocationCallbacks *a)
 {
-	xp_device *d = xp_map_del(&g_devices, (uint64_t)(uintptr_t)dev);
+	xp_device *d = xp_map_get(&g_devices, (uint64_t)(uintptr_t)dev);
 	if (!d) return;
+	xp_heap_device_destroy(d);	/* uses hooks, which look the device up */
+	xp_map_del(&g_devices, (uint64_t)(uintptr_t)dev);
 	pthread_mutex_lock(&g_dl_lock);
 	for (xp_device **p = &g_dlist; *p; p = &(*p)->dnext) if (*p == d) { *p = d->dnext; g_ndev--; break; }
 	dl_update();
@@ -534,7 +541,7 @@ static int hook_unneeded(const xp_device *d, const char *n)
 	    !strcmp(n, "vkDestroyImage") || (!strcmp(n, "vkCreateImageView") && !d->degamma) || !strcmp(n, "vkDestroyImageView"))
 		return !d->local_read && !d->passes;
 	if (!strncmp(n, "vkCmdDrawMulti", 14)) return !d->mdraw;
-	if (!strcmp(n, "vkCreateImage")) return !d->local_read && !d->passes && !d->compctl && !d->ilock;
+	if (!strcmp(n, "vkCreateImage")) return !d->local_read && !d->passes && !d->compctl && !d->ilock && !d->floop;
 	if (!strcmp(n, "vkCreateQueryPool") || !strcmp(n, "vkDestroyQueryPool") || !strcmp(n, "vkCmdBeginQueryIndexedEXT") || !strcmp(n, "vkCmdEndQueryIndexedEXT"))
 		return !d->ext_pgq;
 	return 0;
@@ -546,8 +553,9 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice de
 	if (!strcmp(name, "vkDestroyDevice")) return (PFN_vkVoidFunction)xp_DestroyDevice;
 	xp_device *d = xp_dev_of(dev);
 	PFN_vkVoidFunction real = d ? d->GetDeviceProcAddr(dev, name) : NULL;
-	if (!real) return NULL;	/* do not expose what the driver does not have */
-	PFN_vkVoidFunction w = xp_ext_device_proc(name);
+	PFN_vkVoidFunction w = d && d->heap ? xp_heap_proc(name) : NULL;
+	if (!real && !w) return NULL;	/* do not expose what the driver does not have */
+	if (!w) w = xp_ext_device_proc(name);
 	if (!w) w = xp_lr_proc(name);
 	if (!w) w = xp_virt_proc(name);
 	if (!w) w = xp_sets_proc(name);
@@ -555,6 +563,8 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice de
 	if (!w && d->degamma) w = xp_yuv_proc(name);
 	if (w && hook_unneeded(d, name)) w = NULL;
 	if (!w) w = real;
+	PFN_vkVoidFunction lw = xp_layers_proc(d, name, w);
+	if (lw) w = lw;
 	PFN_vkVoidFunction mw = d->cmi ? xp_cmi_proc(d, name, w) : NULL;
 	if (mw) return mw;
 	PFN_vkVoidFunction cw = d->cond ? xp_cond_proc(d, name, w) : NULL;
@@ -617,8 +627,10 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetInstanceProcAddr(VkInstanc
 	PFN_vkVoidFunction real = real_dev->GetInstanceProcAddr(inst, name);
 	for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++)
 		if (!strcmp(name, tab[i].n)) return real || !inst ? tab[i].f : NULL;
+	if (inst && !real && (!strcmp(name, "vkGetPhysicalDeviceDescriptorSizeEXT") || !strcmp(name, "vkWriteSamplerDescriptorsEXT"))) return xp_heap_proc(name);	/* the driver lacks these */
 	if (inst && real) {
-		PFN_vkVoidFunction w = xp_ext_instance_proc(name);
+		PFN_vkVoidFunction w = xp_heap_proc(name);
+		if (!w) w = xp_ext_instance_proc(name);
 		if (!w) w = xp_ext_device_proc(name);
 		if (!w) w = xp_lr_proc(name);
 		if (!w) w = xp_virt_proc(name);

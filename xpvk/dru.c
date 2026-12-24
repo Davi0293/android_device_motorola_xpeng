@@ -6,7 +6,9 @@
 //     depth clamp is on, once the driver no longer clamps that range to [0, 1] itself (blob patch vk863-zclamp,
 //     blob-patches/xpeng_blob_patches.py): gl_FragDepth = gl_FragCoord.z with clamp on stores 1.5;
 //   - depth clears (load op, vkCmdClearAttachments) store values outside [0, 1] as they are.
-// So a draw whose viewport depth range leaves [0, 1] uses a variant of its pipeline: depth clamp on, clipping as
+//   - (2026-12-24, probe drange / zraw) with a clamp range that starts below 0 every depth becomes that lower end, so the
+//     patch leaves the lower end at 0: negative depth is stored as 0, by the variants as by the app's own pipelines.
+// So a draw into float depth whose viewport depth range goes above 1 uses a variant of its pipeline: depth clamp on, clipping as
 // the app had it (VkPipelineRasterizationDepthClipStateCreateInfoEXT), and the fragment shader writing
 // gl_FragCoord.z to gl_FragDepth unless it writes depth itself. The variant runs late Z, so it is made (and bound)
 // only when such a viewport is in use; every other draw keeps the app's pipeline. Pipelines that might need a
@@ -124,7 +126,8 @@ const void *xp_chain_one(xp_dru *x, const VkBaseInStructure *s) { return chain_n
 
 #define DUPS(field, type) do { if (ci->field) { type *t = dup(x, ci->field, sizeof(type)); if (t) t->pNext = chain(x, ci->field->pNext, 0); x->ci.field = t; } } while (0)
 
-static int out01(float v) { return !(v >= 0.0f && v <= 1.0f); }
+/* below 0 the hardware clamps to 0 whatever it is told, with the variant and without (drange probe): only depth above 1 needs it */
+int xp_dru_out(const VkViewport *v) { return v->minDepth > 1.0f || v->maxDepth > 1.0f; }
 
 xp_dru *xp_dru_clone(const xp_device *d, const VkGraphicsPipelineCreateInfo *ci)
 {
@@ -145,8 +148,9 @@ xp_dru *xp_dru_clone(const xp_device *d, const VkGraphicsPipelineCreateInfo *ci)
 	if (ci->pRasterizationState->rasterizerDiscardEnable && !dyn_discard) return NULL;
 	/* depthClampZeroOne: a clamping pipeline clamps to [0, 1] anyway (ext.c) */
 	if (d->zero_one && ci->pRasterizationState->depthClampEnable) return NULL;
-	/* only float depth keeps values outside [0, 1]; render passes are not tracked, so those always qualify */
-	if (!ci->renderPass) {
+	/* only float depth keeps values outside [0, 1] */
+	if (ci->renderPass) { if (!xp_rp_float_depth(ci->renderPass, ci->subpass)) return NULL; }
+	else {
 		VkFormat df = VK_FORMAT_UNDEFINED;
 		for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext)
 			if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) df = ((const VkPipelineRenderingCreateInfo *)s)->depthAttachmentFormat;
@@ -157,7 +161,7 @@ xp_dru *xp_dru_clone(const xp_device *d, const VkGraphicsPipelineCreateInfo *ci)
 	if (!dyn_vp) {
 		const VkPipelineViewportStateCreateInfo *v = ci->pViewportState;
 		for (uint32_t i = 0; v && v->pViewports && i < v->viewportCount; i++)
-			static_out |= out01(v->pViewports[i].minDepth) || out01(v->pViewports[i].maxDepth);
+			static_out |= xp_dru_out(&v->pViewports[i]);
 		if (!static_out) return NULL;
 	}
 	(void)tess;

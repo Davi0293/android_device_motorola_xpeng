@@ -18,6 +18,7 @@
 
 enum { DRV_STREAM = 0x174940, DRV_RESERVE = 0x1746e0, DRV_BUFFER_ADDR = 0x1def90,	/* functions */
 	CB_INNER = 0x8, CB_STREAMS = 0xd58,	/* VkCommandBuffer -> its object -> packet streams */
+	CB_PASS = 0x590, PASS_FLAGS = 0x9c, PASS_DIRECT = 8,	/* -> the pass being recorded: drawn without tiles */
 	PIPE_SC_CNTL = 0x840, PIPE_RAST_BLOCK = 0x950, PIPE_RAST_DYN = 0xfd8, PIPE_STATIC = 0x2b8 };
 enum { STREAM_PASS = 0, STREAM_OUTSIDE = 1 };	/* inside / outside a render pass */
 
@@ -52,7 +53,7 @@ static uint32_t *emit(VkCommandBuffer c, int stream, uint32_t n)
 
 static uint32_t odd(uint32_t v) { return ~__builtin_popcount(v) & 1; }
 static uint32_t pkt7(uint32_t op, uint32_t n) { return 7u << 28 | odd(op) << 23 | op << 16 | odd(n) << 15 | n; }
-enum { CP_WAIT_MEM_WRITES = 0x12, CP_WAIT_FOR_ME = 0x13, CP_DRAW_PRED_ENABLE_GLOBAL = 0x19, CP_DRAW_PRED_SET = 0x4e, CP_MEM_TO_MEM = 0x73 };
+enum { CP_NOP = 0x10, CP_WAIT_MEM_WRITES = 0x12, CP_WAIT_FOR_ME = 0x13, CP_DRAW_PRED_ENABLE_GLOBAL = 0x19, CP_SKIP_IB2_ENABLE_LOCAL = 0x23, CP_DRAW_PRED_SET = 0x4e, CP_MEM_TO_MEM = 0x73 };
 
 /* ---------------- primitive order ---------------- */
 
@@ -74,10 +75,17 @@ int xp_order_of(const VkGraphicsPipelineCreateInfo *ci)
 }
 
 /* ---------------- conditional rendering ----------------
- * Hooked only for devices that enable the extension, together with every command that begins or ends a render pass. */
-#define SLOTS 512	/* 64-bit predicates: one per command buffer (they may run at the same time on two queues) */
+ * Hooked only for devices that enable the extension, together with every command that begins or ends a render pass.
+ * What a pass holds is run once per tile, and copying a condition stops the command processor each time: 1000 conditions
+ * took 8 ms. A condition cannot change inside a pass, so the copies go in front of it, each to a predicate of its own
+ * (chunks of them belong to a command buffer until it is recorded again), and the pass only selects them. Commands
+ * added during a pass run after it: room for as many copies as a pass has needed so far is left before it, and
+ * conditions that find none are copied in place. */
+#define SLOTS 512	/* 64-bit predicates copied in place: one per command buffer (they may run at the same time on two queues) */
+enum { CHUNK = 64, CHUNKS = 1024, CELL = 6, SLOT_BYTES = (SLOTS + CHUNK * CHUNKS) * 8 };	/* and the chunks */
 
-typedef struct { int active, inv, pass; uint64_t src, tmp; } cond;
+typedef struct { xp_device *d; int active, inv, pass; uint64_t src, tmp, last, own; uint32_t used; int nc, cc; uint16_t *c; uint32_t *room[CHUNKS / CHUNK], *wait; int rooms, copies; } cond;
+static pthread_mutex_t g_chunk_lock = PTHREAD_MUTEX_INITIALIZER;
 static xp_map g_cond;	/* VkCommandBuffer -> cond */
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static atomic_uint g_slot;
@@ -92,7 +100,7 @@ void xp_cond_device_init(xp_device *d)
 {
 	pthread_once(&g_once, init);
 	d->cond = 0;
-	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, SLOTS * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT };
+	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, SLOT_BYTES, VK_BUFFER_USAGE_TRANSFER_DST_BIT };
 	if (!xp_a6xx_ok || d->CreateBuffer(d->dev, &bi, NULL, &d->cond_buf)) return;
 	VkMemoryRequirements mr; d->GetBufferMemoryRequirements(d->dev, d->cond_buf, &mr);
 	uint32_t t, want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT; void *p;
@@ -100,7 +108,9 @@ void xp_cond_device_init(xp_device *d)
 	VkMemoryAllocateInfo ma = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, t };
 	if (t == d->memprops.memoryTypeCount || d->AllocateMemory(d->dev, &ma, NULL, &d->cond_mem) || d->BindBufferMemory(d->dev, d->cond_buf, d->cond_mem, 0) ||
 	    d->MapMemory(d->dev, d->cond_mem, 0, VK_WHOLE_SIZE, 0, &p)) return;
-	memset(p, 0, SLOTS * 8);
+	memset(p, 0, SLOT_BYTES); d->cond_map = calloc(CHUNKS / 64, 8);
+	VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_OCCLUSION, 1 };
+	if (d->CreateQueryPool(d->dev, &qi, NULL, &d->cond_q)) d->cond_q = VK_NULL_HANDLE;	/* never read */
 	d->cond = 1;
 }
 
@@ -108,6 +118,8 @@ void xp_cond_device_destroy(xp_device *d)
 {
 	if (d->cond_buf) d->DestroyBuffer(d->dev, d->cond_buf, NULL);
 	if (d->cond_mem) d->FreeMemory(d->dev, d->cond_mem, NULL);
+	if (d->cond_q) d->DestroyQueryPool(d->dev, d->cond_q, NULL);
+	free(d->cond_map);
 }
 
 static cond *of(VkCommandBuffer c)
@@ -115,18 +127,65 @@ static cond *of(VkCommandBuffer c)
 	cond *x = xp_map_get(&g_cond, (uint64_t)(uintptr_t)c);
 	if (x) return x;
 	xp_device *d = xp_dev_of_cmd(c);
-	x = calloc(1, sizeof(*x));
+	x = calloc(1, sizeof(*x)); x->d = d;
 	x->tmp = xp_buffer_address(d->cond_buf, atomic_fetch_add(&g_slot, 1) % SLOTS * 8);
 	xp_map_put(&g_cond, (uint64_t)(uintptr_t)c, x);
 	return x;
 }
 
-void xp_cond_forget(VkCommandBuffer c) { pthread_once(&g_once, init); free(xp_map_del(&g_cond, (uint64_t)(uintptr_t)c)); }
-void xp_cond_begin(VkCommandBuffer c, int in_pass) { cond *x = of(c); x->active = 0; x->pass = in_pass; }
-
-static void pred_on(VkCommandBuffer c, const cond *x)
+/* the next predicate of the command buffer, 0 when there are none left */
+static uint64_t own_slot(xp_device *d, cond *x)
 {
-	uint32_t *p = emit(c, x->pass ? STREAM_PASS : STREAM_OUTSIDE, 14);
+	if (x->used % CHUNK == 0) {
+		int i = -1;
+		if (x->nc == x->cc) { uint16_t *n = realloc(x->c, (x->cc + 16) * sizeof(*n)); if (!n) return 0; x->c = n; x->cc += 16; }
+		pthread_mutex_lock(&g_chunk_lock);
+		for (int w = 0; w < CHUNKS / 64 && d->cond_map; w++) if (~d->cond_map[w]) { int b = __builtin_ctzll(~d->cond_map[w]); d->cond_map[w] |= 1ull << b; i = w * 64 + b; break; }
+		pthread_mutex_unlock(&g_chunk_lock);
+		if (i < 0) return 0;
+		x->c[x->nc++] = (uint16_t)i;
+	}
+	return xp_buffer_address(d->cond_buf, (SLOTS + x->c[x->nc - 1] * CHUNK + x->used++ % CHUNK) * 8ull);
+}
+static void drop_slots(cond *x)
+{
+	xp_device *d = x->d;
+	pthread_mutex_lock(&g_chunk_lock);
+	for (int i = 0; i < x->nc && d->cond_map; i++) d->cond_map[x->c[i] / 64] &= ~(1ull << x->c[i] % 64);
+	pthread_mutex_unlock(&g_chunk_lock);
+	x->nc = 0; x->used = 0;
+}
+void xp_cond_forget(VkCommandBuffer c)
+{
+	pthread_once(&g_once, init);
+	cond *x = xp_map_del(&g_cond, (uint64_t)(uintptr_t)c); if (!x) return;
+	drop_slots(x); free(x->c); free(x);
+}
+void xp_cond_begin(VkCommandBuffer c, int in_pass) { cond *x = of(c); if (x->nc) drop_slots(x); x->active = x->rooms = x->copies = 0; x->last = 0; x->pass = in_pass; }
+
+/* When a tile has nothing visible left the driver lets draws return from their stream early: the command that ends the
+ * predication was skipped with the rest, and every later draw of the frame and of the frames after it stayed hidden.
+ * No early return while a predicate is on. */
+static void pred_on(VkCommandBuffer c, cond *x)
+{
+	uint32_t *p;
+	if (x->pass) { if (!(p = emit(c, STREAM_PASS, 2))) return; p[0] = pkt7(CP_SKIP_IB2_ENABLE_LOCAL, 1); p[1] = 0; }
+	if (x->pass) {
+		if (x->last != x->src) {	/* the same condition again keeps its predicate until the pass ends */
+			int n = x->copies++; uint64_t s = n < x->rooms * CHUNK ? own_slot(x->d, x) : 0; x->last = 0;
+			if (s) {
+				p = x->room[n / CHUNK] + n % CHUNK * CELL;
+				*p++ = pkt7(CP_MEM_TO_MEM, 5); *p++ = 0; *p++ = s; *p++ = s >> 32; *p++ = x->src; *p++ = x->src >> 32;
+				x->wait[0] = pkt7(CP_WAIT_MEM_WRITES, 0); x->wait[1] = pkt7(CP_WAIT_FOR_ME, 0); x->last = x->src; x->own = s;
+			}
+		}
+		if (x->last) {
+			if (!(p = emit(c, STREAM_PASS, 6))) return;
+			*p++ = pkt7(CP_DRAW_PRED_ENABLE_GLOBAL, 1); *p++ = 1; *p++ = pkt7(CP_DRAW_PRED_SET, 3); *p++ = 5 << 4 | x->inv << 8; *p++ = x->own; *p++ = x->own >> 32;
+			return;
+		}
+	}
+	p = emit(c, x->pass ? STREAM_PASS : STREAM_OUTSIDE, 14);
 	if (!p) return;
 	*p++ = pkt7(CP_DRAW_PRED_ENABLE_GLOBAL, 1); *p++ = 1;
 	*p++ = pkt7(CP_MEM_TO_MEM, 5); *p++ = 0; *p++ = x->tmp; *p++ = x->tmp >> 32; *p++ = x->src; *p++ = x->src >> 32;
@@ -135,8 +194,9 @@ static void pred_on(VkCommandBuffer c, const cond *x)
 }
 static void pred_off(VkCommandBuffer c, const cond *x)
 {
-	uint32_t *p = emit(c, x->pass ? STREAM_PASS : STREAM_OUTSIDE, 2);
-	if (p) { p[0] = pkt7(CP_DRAW_PRED_ENABLE_GLOBAL, 1); p[1] = 0; }
+	uint32_t *p = emit(c, x->pass ? STREAM_PASS : STREAM_OUTSIDE, x->pass ? 4 : 2); if (!p) return;
+	p[0] = pkt7(CP_DRAW_PRED_ENABLE_GLOBAL, 1); p[1] = 0;
+	if (x->pass) { p[2] = pkt7(CP_SKIP_IB2_ENABLE_LOCAL, 1); p[3] = 1; }
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_CmdBeginConditionalRenderingEXT(VkCommandBuffer c, const VkConditionalRenderingBeginInfoEXT *i)
@@ -165,8 +225,25 @@ void xp_cond_pause(VkCommandBuffer c, int pause)
  * beginning and end (loads, resolves) must not depend on it. */
 static void enter(VkCommandBuffer c, cond *x) { x->pass = 1; if (x->active) pred_on(c, x); }
 static void leave(VkCommandBuffer c, cond *x) { if (x->active) pred_off(c, x); }
-#define PASS_BEGIN(name, args, call) static VKAPI_ATTR void VKAPI_CALL xp_c_##name args { xp_device *d = xp_dev_of_cmd(c); cond *x = of(c); leave(c, x); d->c##name call; enter(c, x); }
-#define PASS_END(name, args, call) static VKAPI_ATTR void VKAPI_CALL xp_c_##name args { xp_device *d = xp_dev_of_cmd(c); cond *x = of(c); leave(c, x); d->c##name call; x->pass = 0; if (x->active) pred_on(c, x); }
+static void make_room(xp_device *d, VkCommandBuffer c, cond *x)
+{
+	int want = atomic_load_explicit(&d->cond_most, memory_order_relaxed); x->rooms = x->copies = 0; x->last = 0;
+	if (!want || !d->cond_q) return;
+	d->CmdResetQueryPool(c, d->cond_q, 0, 1);	/* the driver runs the outer stream after the pass when no command of its own is in it yet */
+	for (; x->rooms * CHUNK < want; x->rooms++) {
+		uint32_t *p = x->room[x->rooms] = emit(c, STREAM_OUTSIDE, CHUNK * CELL); if (!p) break;
+		for (int i = 0; i < CHUNK; i++) p[i * CELL] = pkt7(CP_NOP, CELL - 1);
+	}
+	if (x->rooms && !(x->wait = emit(c, STREAM_OUTSIDE, 2))) x->rooms = 0;
+	if (x->rooms) x->wait[0] = x->wait[1] = pkt7(CP_NOP, 0);
+}
+static void count(xp_device *d, cond *x)	/* the most conditions a pass had */
+{
+	int n = x->copies > CHUNKS ? CHUNKS : x->copies; x->rooms = 0;
+	if (n > atomic_load_explicit(&d->cond_most, memory_order_relaxed)) atomic_store_explicit(&d->cond_most, n, memory_order_relaxed);
+}
+#define PASS_BEGIN(name, args, call) static VKAPI_ATTR void VKAPI_CALL xp_c_##name args { xp_device *d = xp_dev_of_cmd(c); cond *x = of(c); leave(c, x); if (!x->pass) make_room(d, c, x); d->c##name call; enter(c, x); }
+#define PASS_END(name, args, call) static VKAPI_ATTR void VKAPI_CALL xp_c_##name args { xp_device *d = xp_dev_of_cmd(c); cond *x = of(c); leave(c, x); d->c##name call; x->pass = 0; count(d, x); if (x->active) pred_on(c, x); }
 PASS_BEGIN(CmdBeginRendering, (VkCommandBuffer c, const VkRenderingInfo *i), (c, i))
 PASS_BEGIN(CmdBeginRenderPass, (VkCommandBuffer c, const VkRenderPassBeginInfo *i, VkSubpassContents s), (c, i, s))
 PASS_BEGIN(CmdBeginRenderPass2, (VkCommandBuffer c, const VkRenderPassBeginInfo *i, const VkSubpassBeginInfo *s), (c, i, s))
@@ -181,6 +258,44 @@ static const struct { const char *n; size_t next; PFN_vkVoidFunction f; } g_pass
 	P(CmdBeginRendering) P(CmdBeginRenderPass) P(CmdBeginRenderPass2) P(CmdNextSubpass) P(CmdNextSubpass2) P(CmdEndRendering) P(CmdEndRenderPass) P(CmdEndRenderPass2)
 #undef P
 };
+
+/* ---------------- layered passes ----------------
+ * A layer chosen by a vertex shader (VK_EXT_shader_viewport_index_layer, Vulkan 1.2) in a pass the driver draws in tiles:
+ * every layer but the first came out with its blocks in the wrong places (extbench layers, probe layers with DRAWS=300 DEPTH=1).
+ * The write-back reads the layers from other places of the tile memory than the GPU puts them. With a geometry shader the
+ * driver never uses tiles (Turnip: never for a layered framebuffer), so layered passes get the flag such a draw leaves. */
+static xp_map g_layfb;	/* VkFramebuffer with more than one layer */
+static pthread_once_t g_lay_once = PTHREAD_ONCE_INIT;
+static void lay_init(void) { xp_map_init(&g_layfb); }
+static void direct(VkCommandBuffer c) { char *p = *(char **)(*(char **)((char *)c + CB_INNER) + CB_PASS); if (p) *(uint32_t *)(p + PASS_FLAGS) |= PASS_DIRECT; }
+static int layered(xp_device *d, VkFramebuffer f) { return atomic_load_explicit(&d->layfb, memory_order_relaxed) && xp_map_get(&g_layfb, (uint64_t)f); }
+static VKAPI_ATTR void VKAPI_CALL xp_l_CmdBeginRendering(VkCommandBuffer c, const VkRenderingInfo *i) { xp_dev_of_cmd(c)->lCmdBeginRendering(c, i); if (i->layerCount > 1 && !i->viewMask) direct(c); }
+static VKAPI_ATTR void VKAPI_CALL xp_l_CmdBeginRenderPass(VkCommandBuffer c, const VkRenderPassBeginInfo *i, VkSubpassContents s) { xp_device *d = xp_dev_of_cmd(c); d->lCmdBeginRenderPass(c, i, s); if (layered(d, i->framebuffer)) direct(c); }
+static VKAPI_ATTR void VKAPI_CALL xp_l_CmdBeginRenderPass2(VkCommandBuffer c, const VkRenderPassBeginInfo *i, const VkSubpassBeginInfo *s) { xp_device *d = xp_dev_of_cmd(c); d->lCmdBeginRenderPass2(c, i, s); if (layered(d, i->framebuffer)) direct(c); }
+static VKAPI_ATTR VkResult VKAPI_CALL xp_l_CreateFramebuffer(VkDevice dev, const VkFramebufferCreateInfo *ci, const VkAllocationCallbacks *a, VkFramebuffer *out)
+{
+	xp_device *d = xp_dev_of(dev); VkResult r = d->CreateFramebuffer(dev, ci, a, out);
+	if (r == VK_SUCCESS && ci->layers > 1) { pthread_once(&g_lay_once, lay_init); xp_map_put(&g_layfb, (uint64_t)*out, (void *)1); atomic_store(&d->layfb, 1); }
+	return r;
+}
+static VKAPI_ATTR void VKAPI_CALL xp_l_DestroyFramebuffer(VkDevice dev, VkFramebuffer f, const VkAllocationCallbacks *a) { xp_device *d = xp_dev_of(dev); if (f && atomic_load(&d->layfb)) xp_map_del(&g_layfb, (uint64_t)f); d->DestroyFramebuffer(dev, f, a); }
+
+PFN_vkVoidFunction xp_layers_proc(xp_device *d, const char *name, PFN_vkVoidFunction next)
+{
+	if (!xp_a6xx_ok) return NULL;
+#define L(name) { "vk" #name, offsetof(xp_device, l##name), (PFN_vkVoidFunction)xp_l_##name },
+	static const struct { const char *n; size_t next; PFN_vkVoidFunction f; } tab[] = { L(CmdBeginRendering) L(CmdBeginRenderPass) L(CmdBeginRenderPass2) };
+#undef L
+	for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
+		size_t l = strlen(tab[i].n);
+		if (strncmp(name, tab[i].n, l) || (name[l] && strcmp(name + l, "KHR"))) continue;
+		*(PFN_vkVoidFunction *)((char *)d + tab[i].next) = next;
+		return tab[i].f;
+	}
+	if (!strcmp(name, "vkCreateFramebuffer")) return (PFN_vkVoidFunction)xp_l_CreateFramebuffer;
+	if (!strcmp(name, "vkDestroyFramebuffer")) return (PFN_vkVoidFunction)xp_l_DestroyFramebuffer;
+	return NULL;
+}
 
 /* next: what the device would use for name without this file (the driver's or another hook's) */
 PFN_vkVoidFunction xp_cond_proc(xp_device *d, const char *name, PFN_vkVoidFunction next)

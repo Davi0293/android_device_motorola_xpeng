@@ -129,15 +129,17 @@ def qc2_v4l2_ts_underflow(b: bytearray) -> None:
 # When the driver packs the viewport (+0x292920..), it clamps each viewport's min/max depth to [0, 1]
 # (fminnm v31.2s, v26.2s, v6.2s; fmax v20.2s, v31.2s, v7.2s with v6 = 1.0, v7 = 0.0) before storing the
 # GRAS_CL_VIEWPORT_ZCLAMP range at [x14 + 0x80]. That range is what depth clamping clamps to on the A6xx (Turnip: zclamp
-# = min/max of the viewport depths, the clamp itself = depthClampEnable). The fix moves the values unclamped
-# (mov v31.8b, v26.8b; mov v20.8b, v31.8b), so a clamping pipeline clamps to the viewport range as the spec asks
-# (it is [0, 1] for every viewport inside [0, 1], so nothing changes for them). The wrapper (xpvk/dru.c) relies on it:
+# = min/max of the viewport depths, the clamp itself = depthClampEnable). The fix leaves out the first of the two
+# (mov v31.8b, v26.8b), so a clamping pipeline clamps to the viewport range up to its own upper end as the spec asks
+# (it is [0, 1] for every viewport inside [0, 1], so nothing changes for them). The lower end stays at 0: with one below
+# it the A660 stores that lower end for every depth (2026-12-24, xpvk-test probe zraw), so a range such as [-1, 2] lost
+# its whole picture when the second instruction was left out too. The wrapper (xpvk/dru.c) relies on it:
 # its depth-range variants write gl_FragCoord.z (not clamped by the hardware) as fragment depth with clamping on.
 # Measured on xpeng (2026-12-17, vkexttest depth_range_unrestricted, D32_SFLOAT, viewport [0, 2]): unpatched, depth
 # written by the fragment shader is clamped to 1.0 with depth clamp on; patched, 1.5 for NDC z 0.75, 0.5 for 0.25,
 # and z 1.2 still clipped; a [0, 1] viewport gives the same results as unpatched.
 VK863_SHA256 = '6198ae003ba124fcfef223a94b6b81fa593638c655e342e9d18fd1897f70aae9'
-VK863_SITES = ((0x292938, '5fc7a60e', '5f1fba0e'), (0x292944, 'f4f7270e', 'f41fbf0e'))
+VK863_SITES = ((0x292938, '5fc7a60e', '5f1fba0e'),)
 
 
 def vk863_zclamp(b: bytearray) -> None:

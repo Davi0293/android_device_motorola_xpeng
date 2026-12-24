@@ -33,8 +33,6 @@
 0x429d2cd2=1
 ; VK_EXT_multi_draw
 0xfaaf1781=1
-; VK_EXT_multisampled_render_to_single_sampled
-0x0b927297=1
 ; VK_EXT_shader_stencil_export
 0x23fd88e5=1
 ; VK_EXT_shader_viewport_index_layer
@@ -151,10 +149,13 @@
 0x65da44ed=1
 ; Not to be enabled: VK_KHR_cooperative_matrix (compiling one takes all memory: kernel panic), mesh shaders, ray tracing,
 ; 64-bit atomics, optical flow, tile shading, tensors (no hardware), VK_KHR_shader_untyped_pointers and
-; VK_KHR_shader_bfloat16 (compiler), VK_QCOM_filter_cubic_weights, VK_ANDROID_external_format_resolve (wrong results)
+; VK_KHR_shader_bfloat16 (compiler), VK_QCOM_filter_cubic_weights, VK_ANDROID_external_format_resolve (wrong results),
+; VK_EXT_multisampled_render_to_single_sampled (0x0b927297: a pass that continues a picture starts from black; apps have their own way)
 ;
 ; maxPushConstantsSize 256 (the A660 compiler takes 128: offsets >= 128 are served by xpvk)
 0xa2eb45d3=256
 
 ; VK_QCOM_ycbcr_degamma (the driver ignores the flags, xpvk applies them: yuv.c)
 0x346c2b09=1
+; VK_EXT_descriptor_heap (the driver has names only, xpvk does it: heap.c)
+0x77da102d=1

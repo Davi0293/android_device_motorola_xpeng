@@ -100,12 +100,12 @@ typedef struct xp_cb {
 	uint8_t push[XP_MAX_PUSH];
 	xp_chunk *chunk; uint32_t chunk_off, slot;	/* current push slot: chunk + slot offset */
 	uint32_t win;	/* offset of the 64 KiB window the slot is in */
-	int have_slot;
+	int have_slot, push_late;	/* push_late: push data without a slot yet */
 	xp_chunk *chunks;	/* owned, returned on reset */
 	xp_own *owned; int nowned, capowned;
 	int hash[XP_HASH];
 	VkPipeline cwe_pipe;	/* bound graphics pipeline with color write enable variants */
-	void *dbuf, *cmi, *pushd, *dyn;	/* dbuf.c, cmi.c, pushd.c, sets.c */
+	void *dbuf, *heap, *cmi, *pushd, *dyn;	/* dbuf.c, heap.c, cmi.c, pushd.c, sets.c */
 	xp_chunk *scr; uint32_t scr_off;	/* xp_cb_scratch */
 	uint32_t cwe_mask; int cwe_set;	/* vkCmdSetColorWriteEnableEXT state */
 	VkPipeline dru_pipe;	/* bound graphics pipeline with a depth-range variant (dru.c) */
@@ -119,12 +119,13 @@ typedef struct xp_pool { pthread_mutex_t lock; xp_cb *head; } xp_pool;
 /* a shader module's record. Normally there is none: the driver keeps the code (a6xx.c: xp_module_code) */
 typedef struct { uint32_t *code; size_t n; int refs, dead, order; } xp_module;
 /* cwe_n: attachments of a pipeline with dynamic color write enable; cwe_var[k] is the pipeline for enable mask
- * cwe_mask[k] (the app's pipeline is the all-enabled one) */
+ * cwe_mask[k] (the app's pipeline is the all-enabled one). cwe_src: deep copy to make the masks from that have none, when they are met (cwe_more) */
+typedef struct cwe_more { uint32_t mask; VkPipeline p; struct cwe_more *next; } cwe_more;
 /* dru: deep copy for the depth-range variant (dru.c), made on first use: dru_var 0 not yet, 1 failed, else the variant */
-typedef struct { int kind; xp_pl *pl; uint32_t cwe_n, cwe_nvar; uint32_t cwe_mask[4]; VkPipeline cwe_var[4];
+typedef struct { int kind; xp_pl *pl; uint32_t cwe_n, cwe_nvar; uint32_t cwe_mask[4]; VkPipeline cwe_var[4]; xp_dru *cwe_src; cwe_more *_Atomic cwe_more;
 	xp_dru *dru; int dru_static; _Atomic uint64_t dru_var;
 	xp_dru *cons; float cons_extra; int cons_last, cons_static, ncons; VkViewport cons_vp[8]; VkPipeline cons_var[8]; } xp_pipe;
-static pthread_mutex_t g_cons_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_cons_lock = PTHREAD_MUTEX_INITIALIZER, g_cwe_lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct { VkDescriptorUpdateTemplateType type; uint32_t n; VkDescriptorUpdateTemplateEntry *e; VkPipelineLayout layout; uint32_t set; VkPipelineBindPoint bp; } xp_tmpl;
 
 static xp_map g_dsls, g_pls, g_modules, g_pipes, g_cbs, g_tmpls, g_varcount, g_pools;
@@ -397,7 +398,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreatePipelineLayout(VkDevice dev, cons
 	sl[XP_VSET] = pl->v->dsl;
 	VkPipelineLayoutCreateInfo c = *ci;
 	c.setLayoutCount = XP_NATIVE_SETS; c.pSetLayouts = sl;
-	VkPushConstantRange idx_range = { push_stages, 0, 4 };	/* the slot index (spv_remap.c) */
+	VkPushConstantRange idx_range = { push_stages, 0, d->heap ? XP_NATIVE_PUSH : 4 };	/* the slot index (spv_remap.c); heap addresses and the start of the push data (spv_heap.c) */
 	if (push_virt) { c.pushConstantRangeCount = 1; c.pPushConstantRanges = &idx_range; }
 	VkResult r = d->CreatePipelineLayout(dev, &c, a, out);
 	if (r) { free(pl); return r; }
@@ -409,6 +410,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreatePipelineLayout(VkDevice dev, cons
 	if (!atomic_exchange(&d->virt, 1) && g_log) xp_log("virtual pipeline layouts in use (%d sets, %u push bytes)", nsets, push_end);
 	return VK_SUCCESS;
 }
+
+void xp_layout_own_push(VkPipelineLayout l) { xp_pl *pl = pl_of(l); if (pl) pl->remap.push_binding = -1; }
 
 void xp_layout_bytes(VkPipelineLayout l, uint32_t first, uint32_t n, uint32_t *bytes)
 {
@@ -466,6 +469,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const 
 	}
 	free(lo); free(hs); free(b6);
 	return r;
+}
+
+void xp_module_inherit(xp_device *d, VkShaderModule from, VkShaderModule to)
+{
+	xp_module *a = atomic_load_explicit(&d->order_mod, memory_order_relaxed) ? xp_map_get(&g_modules, H(from)) : NULL; if (!a || !a->order || xp_map_get(&g_modules, H(to))) return;
+	xp_module *m = calloc(1, sizeof(*m)); if (m) { m->order = 1; xp_map_put(&g_modules, H(to), m); }
 }
 
 static pthread_mutex_t g_mod_lock = PTHREAD_MUTEX_INITIALIZER;	/* refs and dead */
@@ -678,9 +687,9 @@ static xp_pipe *pipe_rec(xp_device *d, VkPipeline p)
 }
 
 /* dynamic color write enable: the variants for enable masks other than all-enabled. Every mask for up to 2
- * attachments; with more, only all-disabled (the pattern layered drivers such as Zink use): other masks of those
- * pipelines draw with every attachment enabled. */
-static xp_pipe *cwe_variants(xp_device *d, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo *ci, uint32_t n, const VkAllocationCallbacks *a, int order)
+ * attachments; with more, only all-disabled (the pattern layered drivers such as Zink use), and the others when a draw
+ * wants them, from a copy of app (what the app asked for; ci is what the driver got). */
+static xp_pipe *cwe_variants(xp_device *d, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo *app, const VkGraphicsPipelineCreateInfo *ci, uint32_t n, const VkAllocationCallbacks *a, int order)
 {
 	xp_pipe *x = calloc(1, sizeof(*x));
 	uint32_t full = (1u << n) - 1;
@@ -696,17 +705,46 @@ static xp_pipe *cwe_variants(xp_device *d, VkPipelineCache cache, const VkGraphi
 		x->cwe_mask[x->cwe_nvar] = m; x->cwe_var[x->cwe_nvar++] = v;
 	}
 	atomic_store(&d->cwe, 1);
+	if (n > 2) {	/* the static enables may be garbage: leave them out of the copy */
+		VkGraphicsPipelineCreateInfo c = *app; VkPipelineColorBlendStateCreateInfo cb = *app->pColorBlendState; const VkBaseInStructure *s = cb.pNext;
+		if (s && s->sType == VK_STRUCTURE_TYPE_PIPELINE_COLOR_WRITE_CREATE_INFO_EXT) cb.pNext = s->pNext;
+		c.pColorBlendState = &cb; x->cwe_src = xp_ci_clone(&c); if (x->cwe_src) clone_ref(d, x->cwe_src);
+	}
 	return x;
 }
 
-static VkPipeline cwe_pick(const xp_pipe *x, VkPipeline p, uint32_t mask)
+static __thread int t_dru_inner;	/* creating a variant: no copy, not recorded */
+static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out);
+
+static VkPipeline cwe_find(const cwe_more *m, uint32_t mask) { for (; m; m = m->next) if (m->mask == mask) return m->p; return VK_NULL_HANDLE; }
+static VkPipeline cwe_make(xp_device *d, xp_pipe *x, VkPipeline p, uint32_t mask)
 {
-	mask &= (1u << x->cwe_n) - 1;
-	for (uint32_t k = 0; k < x->cwe_nvar; k++) if (x->cwe_mask[k] == mask) return x->cwe_var[k];
-	return p;	/* all enabled, or a mask without a variant */
+	pthread_mutex_lock(&g_cwe_lock);
+	VkPipeline v = cwe_find(atomic_load(&x->cwe_more), mask);
+	if (!v) {
+		VkGraphicsPipelineCreateInfo c = *xp_clone_ci(x->cwe_src); VkPipelineColorBlendStateCreateInfo cb; VkPipelineColorBlendAttachmentState att[XP_CWE_MAX];
+		xp_cwe_blend(c.pColorBlendState, mask, &cb, att); c.pColorBlendState = &cb;
+		VkPipelineDynamicStateCreateInfo dy = *c.pDynamicState; VkDynamicState st[dy.dynamicStateCount]; uint32_t k = 0;
+		for (uint32_t i = 0; i < dy.dynamicStateCount; i++) if (dy.pDynamicStates[i] != VK_DYNAMIC_STATE_COLOR_WRITE_ENABLE_EXT) st[k++] = dy.pDynamicStates[i];
+		dy.dynamicStateCount = k; dy.pDynamicStates = st; c.pDynamicState = &dy;
+		t_dru_inner = 1; VkResult r = xp_CreateGraphicsPipelines(d->dev, xp_device_cache(d), 1, &c, NULL, &v); t_dru_inner = 0;
+		cwe_more *m = malloc(sizeof(*m));
+		if (r != VK_SUCCESS || !v) v = p;	/* every attachment stays enabled */
+		if (m) { *m = (cwe_more){ mask, v, atomic_load(&x->cwe_more) }; atomic_store(&x->cwe_more, m); }
+	}
+	pthread_mutex_unlock(&g_cwe_lock);
+	return v;
 }
 
-static __thread int t_dru_inner;	/* creating a depth-range variant: no copy, not recorded */
+static VkPipeline cwe_pick(xp_device *d, xp_pipe *x, VkPipeline p, uint32_t mask)
+{
+	uint32_t full = (1u << x->cwe_n) - 1;
+	mask &= full;
+	if (mask == full) return p;
+	for (uint32_t k = 0; k < x->cwe_nvar; k++) if (x->cwe_mask[k] == mask) return x->cwe_var[k];
+	VkPipeline v = cwe_find(atomic_load(&x->cwe_more), mask);
+	return v ? v : x->cwe_src ? cwe_make(d, x, p, mask) : p;
+}
 
 /* VK_EXT_conservative_rasterization: pipelines asking for overestimation keep a copy of their create info; a variant
  * with the geometry shader of bary.c is made per viewport they are drawn with (up to 8, then the pipeline as it is) */
@@ -810,6 +848,15 @@ VkPipelineCache xp_device_cache(xp_device *d)
 	VkPipelineCache c = d->cwe_cache;
 	pthread_mutex_unlock(&d->lock);
 	return c;
+}
+
+/* What the driver compiled for a pipeline made without a cache is lost: the same shaders with another state cost everything
+ * again (5.7 ms, 0.14 ms from a cache). Those get the device's cache, the first few thousand: it never forgets. */
+static VkPipelineCache cache_or(xp_device *d, VkPipelineCache c, uint32_t n)
+{
+	enum { MOST = 4096 };
+	if (c || !xp_a6xx_ok || atomic_load_explicit(&d->ncached, memory_order_relaxed) >= MOST) return c;
+	atomic_fetch_add_explicit(&d->ncached, (int)n, memory_order_relaxed); return xp_device_cache(d);
 }
 
 /* descriptor buffer pipelines are normal ones to the driver (dbuf.c). The 64-bit flags sit in the app's chain: they are
@@ -923,7 +970,7 @@ VkResult xp_create_pipelines(xp_device *d, VkPipelineCache cache, uint32_t n, co
 	}
 	if (r >= 0 && cwe)
 		for (uint32_t i = 0; i < n; i++)
-			cwe[i] = cwe[i] && out[i] ? cwe_variants(d, cache, &c[i], c[i].pColorBlendState->attachmentCount, a, order[i]) : NULL;
+			cwe[i] = cwe[i] && out[i] ? cwe_variants(d, cache, &ci[i], &c[i], c[i].pColorBlendState->attachmentCount, a, order[i]) : NULL;
 	if (r >= 0 && !t_dru_inner) {
 		record_pipes(d, out, n, pls, cwe);
 		if (d->conservative)
@@ -950,7 +997,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 {
 	xp_device *d = xp_dev_of(dev);
 	if (d->gpl && xp_gpl_wanted(n, ci)) return xp_gpl_create(d, cache, n, ci, a, out);
-	return xp_create_pipelines(d, cache, n, ci, a, out);
+	return xp_create_pipelines(d, cache_or(d, cache, n), n, ci, a, out);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateComputePipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
@@ -989,6 +1036,8 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyPipeline(VkDevice dev, VkPipeline p,
 	xp_pipe *x = xp_map_del(&g_pipes, H(p));
 	if (x) { atomic_fetch_sub(&d->recs, 1); atomic_fetch_add(&g_pipe_gen, 1); }
 	if (x) for (uint32_t k = 0; k < x->cwe_nvar; k++) d->DestroyPipeline(dev, x->cwe_var[k], a);
+	for (cwe_more *m = x ? atomic_load(&x->cwe_more) : NULL, *n; m; m = n) { n = m->next; if (m->p != p) d->DestroyPipeline(dev, m->p, NULL); free(m); }
+	if (x && x->cwe_src) clone_free(d, x->cwe_src);
 	if (x && x->cons) {
 		for (int k = 0; k < x->ncons; k++) if (x->cons_var[k]) d->DestroyPipeline(dev, x->cons_var[k], NULL);
 		clone_free(d, x->cons);
@@ -1052,6 +1101,7 @@ static xp_cb *cb_of(VkCommandBuffer c)
 void **xp_cb_cmi(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->cmi : NULL; }
 void **xp_cb_pushd(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->pushd : NULL; }
 void **xp_cb_dyn(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->dyn : NULL; }
+void **xp_cb_heap(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->heap : NULL; }
 void **xp_cb_dbuf(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->dbuf : NULL; }
 
 static void cb_recycle(xp_cb *cb)
@@ -1069,7 +1119,7 @@ static void cb_recycle(xp_cb *cb)
 	}
 	cb->chunks = NULL; cb->chunk = NULL; cb->have_slot = 0; cb->chunk_off = 0; cb->win = 0;
 	for (int i = 0; i < 2; i++) memset(&cb->bp[i], 0, offsetof(xp_bp, dyn));
-	memset(cb->push, 0, sizeof(cb->push));
+	memset(cb->push, 0, sizeof(cb->push)); cb->push_late = 0;
 	cb->cwe_pipe = VK_NULL_HANDLE; cb->cwe_set = 0;
 	cb->dru_pipe = VK_NULL_HANDLE; cb->vp_out = 0;
 	cb->cons_pipe = VK_NULL_HANDLE; cb->vp0_set = 0;
@@ -1101,7 +1151,7 @@ static void cb_forget(xp_device *d, VkCommandBuffer c)
 	xp_map_del(&g_cmd_dev, H(c));
 	atomic_fetch_add(&g_cb_gen, 1);
 	if (d->cond) xp_cond_forget(c);
-	if (cb) { cb_unlink(cb); cb_recycle(cb); free(cb->owned); free(cb->dbuf); xp_pd_cmd_free(cb->pushd); free(cb->dyn); free(cb); }
+	if (cb) { cb_unlink(cb); cb_recycle(cb); free(cb->owned); free(cb->dbuf); free(cb->heap); xp_pd_cmd_free(cb->pushd); free(cb->dyn); free(cb); }
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_AllocateCommandBuffers(VkDevice dev, const VkCommandBufferAllocateInfo *ai, VkCommandBuffer *out)
@@ -1431,7 +1481,7 @@ static __attribute__((noinline)) void bind_pipeline_slow(VkCommandBuffer c, VkPi
 		if (cb) {
 			cb->cwe_pipe = x && x->cwe_n ? p : VK_NULL_HANDLE;
 			cb->dru_pipe = x && x->dru ? p : VK_NULL_HANDLE;
-			if (x && x->cwe_n && cb->cwe_set) use = cwe_pick(x, p, cb->cwe_mask);
+			if (x && x->cwe_n && cb->cwe_set) use = cwe_pick(d, x, p, cb->cwe_mask);
 			if (x && x->dru && (x->dru_static || cb->vp_out)) { VkPipeline v = dru_get(d, x); if (v) use = v; }
 			cb->cons_pipe = x && x->cons ? p : VK_NULL_HANDLE;
 			if (x && x->cons && (x->cons_static || cb->vp0_set)) {
@@ -1445,6 +1495,7 @@ static __attribute__((noinline)) void bind_pipeline_slow(VkCommandBuffer c, VkPi
 	xp_cb *cb = cb_of(c); xp_pipe *x = pipe_of(p);
 	if (!cb) return;
 	xp_bp *b = &cb->bp[bpi];
+	if (cb->push_late && xp_heap_wide(d)) { cb->push_late = 0; push_slot(cb); cb->bp[0].merged_pl = cb->bp[1].merged_pl = NULL; }	/* the first pipeline that wants the slot came after the push */
 	if (!x || x->kind != K_VIRT) {	/* a native layout */
 		b->pipe_kind = K_NATIVE; b->pipe_pl = NULL;
 		if (b->phys != K_VIRT) return;
@@ -1473,16 +1524,16 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdSetColorWriteEnableEXT(VkCommandBuffer c
 	uint32_t was = cb->cwe_set ? cb->cwe_mask : ~0u;
 	cb->cwe_mask = m; cb->cwe_set = 1;
 	xp_pipe *x = cb->cwe_pipe ? pipe_of(cb->cwe_pipe) : NULL;
-	if (x && ((was ^ m) & ((1u << x->cwe_n) - 1))) d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, cwe_pick(x, cb->cwe_pipe, m));
+	if (x && ((was ^ m) & ((1u << x->cwe_n) - 1))) d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, cwe_pick(d, x, cb->cwe_pipe, m));
 }
 
-/* viewport depth ranges: crossing out of / back into [0, 1] switches the bound pipeline to / from its variant */
+/* viewport depth ranges: going above 1 / back below it switches the bound pipeline to / from its variant */
 static int vp_bits(const VkViewport *v, uint32_t first, uint32_t n, uint32_t old, int clear_rest)
 {
 	uint32_t m = old;
 	if (clear_rest) m = 0;
 	for (uint32_t i = 0; i < n && first + i < 32; i++) {
-		int o = !(v[i].minDepth >= 0.0f && v[i].minDepth <= 1.0f && v[i].maxDepth >= 0.0f && v[i].maxDepth <= 1.0f);
+		int o = xp_dru_out(&v[i]);
 		m = o ? m | 1u << (first + i) : m & ~(1u << (first + i));
 	}
 	return m;
@@ -1543,6 +1594,16 @@ static void push_common(xp_cb *cb, VkCommandBuffer c, xp_pl *pl, VkShaderStageFl
 		if (b->phys == K_VIRT && b->merged_v == auth->v && win_ok(cb, b)) push_index(cb, c, auth);
 		else materialize(cb, c, bpi, auth);
 	}
+}
+
+/* push data of the heaps (heap.c), l their layout. As long as every shader is content with the native part no slot is written. */
+void xp_push_data(VkCommandBuffer c, VkPipelineLayout l, uint32_t off, uint32_t size, const void *data, int wide)
+{
+	xp_cb *cb = cb_of(c); xp_pl *pl = pl_of(l); if (!cb || !pl || off >= XP_MAX_PUSH) return;
+	if (size > XP_MAX_PUSH - off) size = XP_MAX_PUSH - off;
+	if (off < XP_PUSH_NEAR) cb->d->CmdPushConstants(c, l, pl->push_stages, XP_PUSH_NEAR_AT + off, size < XP_PUSH_NEAR - off ? size : XP_PUSH_NEAR - off, data);
+	if (wide) { cb->push_late = 0; push_common(cb, c, pl, pl->push_stages, off, size, data); }
+	else { memcpy(cb->push + off, data, size); cb->push_late = 1; }
 }
 
 static __attribute__((noinline)) void push_constants_slow(VkCommandBuffer c, VkPipelineLayout layout, VkShaderStageFlags stages, uint32_t off, uint32_t size, const void *data)

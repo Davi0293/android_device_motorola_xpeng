@@ -28,10 +28,11 @@ typedef struct { VkFormat fmt; VkSampleCountFlagBits samples; atomic_int used; }
 
 static xp_map g_images;	/* VkImage -> samples */
 static xp_map g_views;	/* VkImageView -> xp_view */
+static xp_map g_fdrp;	/* VkRenderPass -> its subpasses with float depth, as bits (the last bit: every one from there on); only with unrestricted depth */
 static xp_map g_fbrp;	/* VkRenderPass -> its subpasses that read what they write (see "feedback" below), as bits */
 static xp_map g_fbcb;	/* VkCommandBuffer -> the bits of the subpasses to come */
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
-static void init(void) { xp_map_init(&g_images); xp_map_init(&g_views); xp_map_init(&g_fbrp); xp_map_init(&g_fbcb); }
+static void init(void) { xp_map_init(&g_images); xp_map_init(&g_views); xp_map_init(&g_fbrp); xp_map_init(&g_fdrp); xp_map_init(&g_fbcb); }
 
 /* command buffers with a converted rendering open: the handle, bit 0 set. Two places each; if both are taken the
  * rendering stays the driver's. A mark left by a reset is taken over by the same command buffer's next rendering. */
@@ -145,7 +146,7 @@ typedef struct { VkImageCreateInfo ci; VkImageFormatListCreateInfo l; VkImageCom
 /* ci of the same image without compression, or ci itself when it is made that way already or by somebody else */
 static const VkImageCreateInfo *plain_image(const xp_device *d, const VkImageCreateInfo *ci, plain_ci *o)
 {
-	int want = d->ilock && (ci->usage & VK_IMAGE_USAGE_STORAGE_BIT);
+	int want = (d->ilock && (ci->usage & VK_IMAGE_USAGE_STORAGE_BIT)) || (d->floop && (ci->usage & VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT) && (ci->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT));
 	const VkImageFormatListCreateInfo *fl = NULL; const VkBaseInStructure *last = NULL;	/* the app's list, and the last struct up to it */
 	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) switch ((int)s->sType) {
 	case VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT: want |= d->compctl && ((const VkImageCompressionControlEXT *)s)->flags == VK_IMAGE_COMPRESSION_DISABLED_EXT; break;
@@ -173,7 +174,7 @@ static const VkImageCreateInfo *plain_image(const xp_device *d, const VkImageCre
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateImage(VkDevice dev, const VkImageCreateInfo *ci, const VkAllocationCallbacks *a, VkImage *out)
 {
 	xp_device *d = xp_dev_of(dev); plain_ci own;
-	if (d->compctl || d->ilock) ci = plain_image(d, ci, &own);
+	if (d->compctl || d->ilock || d->floop) ci = plain_image(d, ci, &own);
 	VkResult r = d->CreateImage(dev, ci, a, out);
 	if (r == VK_SUCCESS && ci->samples != VK_SAMPLE_COUNT_1_BIT && (d->local_read || d->passes)) xp_map_put(&g_images, (uint64_t)*out, (void *)(uintptr_t)ci->samples);
 	return r;
@@ -445,11 +446,17 @@ static void feedback(xp_device *d, VkRenderPass rp, uint64_t bits)
 	} \
 } while (0)
 
+#define DEPTH_BITS(m, ci) do { for (uint32_t i = 0; i < (ci)->subpassCount; i++) { \
+	uint32_t z = (ci)->pSubpasses[i].pDepthStencilAttachment ? (ci)->pSubpasses[i].pDepthStencilAttachment->attachment : VK_ATTACHMENT_UNUSED; \
+	if (z < (ci)->attachmentCount && ((ci)->pAttachments[z].format == VK_FORMAT_D32_SFLOAT || (ci)->pAttachments[z].format == VK_FORMAT_D32_SFLOAT_S8_UINT)) m |= 1ull << (i < 63 ? i : 63); } } while (0)
+int xp_rp_float_depth(VkRenderPass rp, uint32_t sub) { return (uint64_t)(uintptr_t)xp_map_get(&g_fdrp, (uint64_t)rp) >> (sub < 63 ? sub : 63) & 1; }
+
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateRenderPass(VkDevice dev, const VkRenderPassCreateInfo *ci, const VkAllocationCallbacks *a, VkRenderPass *out)
 {
 	xp_device *d = xp_dev_of(dev); uint64_t m = 0;
 	VkResult r = d->CreateRenderPass(dev, ci, a, out);
 	if (r == VK_SUCCESS) { FEEDBACK_BITS(m, ci); feedback(d, *out, m); }
+	if (r == VK_SUCCESS && d->unrestricted) { m = 0; DEPTH_BITS(m, ci); if (m) xp_map_put(&g_fdrp, (uint64_t)*out, (void *)(uintptr_t)m); }
 	return r;
 }
 
@@ -458,6 +465,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateRenderPass2(VkDevice dev, const V
 	xp_device *d = xp_dev_of(dev); uint64_t m = 0;
 	VkResult r = d->CreateRenderPass2(dev, ci, a, out);
 	if (r == VK_SUCCESS) { FEEDBACK_BITS(m, ci); feedback(d, *out, m); }
+	if (r == VK_SUCCESS && d->unrestricted) { m = 0; DEPTH_BITS(m, ci); if (m) xp_map_put(&g_fdrp, (uint64_t)*out, (void *)(uintptr_t)m); }
 	return r;
 }
 
@@ -465,6 +473,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyRenderPass(VkDevice dev, VkRenderPas
 {
 	xp_device *d = xp_dev_of(dev);
 	if (rp && atomic_load_explicit(&d->feedback, memory_order_relaxed)) xp_map_del(&g_fbrp, (uint64_t)rp);
+	if (rp && d->unrestricted) xp_map_del(&g_fdrp, (uint64_t)rp);
 	d->DestroyRenderPass(dev, rp, a);
 }
 

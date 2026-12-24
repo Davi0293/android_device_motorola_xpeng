@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // xpvk: VK_KHR_copy_memory_indirect on the A660. The 863.1 driver's entry point records nothing there (measured
-// 2026-12-24), so copies are compute dispatches (cmi.comp): one writes a dispatch per command, then those run.
+// 2026-12-24), so copies are compute work (cmi.comp): one group adds up what the commands of a batch need, one indirect
+// dispatch then does them all, every group looking up its command. (A dispatch per command took 1.8 us each on the GPU.)
 // The app's compute pipeline and push constants are put back afterwards. Copies to images are reported unsupported.
 #include "xpvk.h"
 #include <stdlib.h>
@@ -9,7 +10,7 @@
 static const uint32_t g_spv[] = {
 #include "cmi_spv.inc"
 };
-enum { BATCH = 512, NPUSH = 8 };
+enum { BATCH = 4096, NPUSH = 8 };
 typedef struct { uint32_t cmd[2], arg[2], stride, n, copying; } params;
 struct xp_cmi { VkPipelineLayout layout; VkPipeline pipe; PFN_vkCmdBindPipeline bind; PFN_vkCmdPushConstants push; PFN_vkCmdPushConstants2 push2; };
 /* the compute state a copy disturbs, per command buffer; push: the calls that filled data, oldest first */
@@ -84,25 +85,22 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdCopyMemoryIndirectKHR(VkCommandBuffer c,
 	xp_device *d = xp_dev_of_cmd(c); struct xp_cmi *x = d->cmi;
 	if (!x || !i->copyCount) return;
 	VkMemoryBarrier b0 = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
-	VkMemoryBarrier b1 = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT };
+	VkMemoryBarrier b1 = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT };
 	VkMemoryBarrier b2 = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
 	xp_cond_pause(c, 1);	/* a condition does not apply to copies */
 	d->CmdPipelineBarrier(c, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b0, 0, NULL, 0, NULL);
 	d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, x->pipe);
 	for (uint32_t k = 0; k < i->copyCount; k += BATCH) {
 		uint32_t n = i->copyCount - k < BATCH ? i->copyCount - k : BATCH, off; VkBuffer buf;
-		if (xp_cb_scratch(c, n * 12, &buf, &off)) break;
+		if (xp_cb_scratch(c, (4 + n) * 4, &buf, &off)) break;
 		uint64_t cmd = i->copyAddressRange.address + k * i->copyAddressRange.stride, arg = xp_buffer_address(buf, off);
 		params p = { { (uint32_t)cmd, (uint32_t)(cmd >> 32) }, { (uint32_t)arg, (uint32_t)(arg >> 32) }, (uint32_t)i->copyAddressRange.stride, n, 0 };
 		d->CmdPushConstants(c, x->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
-		d->CmdDispatch(c, (n + 63) / 64, 1, 1);
-		d->CmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &b1, 0, NULL, 0, NULL);
+		d->CmdDispatch(c, 1, 1, 1);
+		d->CmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b1, 0, NULL, 0, NULL);
 		p.copying = 1;
-		for (uint32_t j = 0; j < n; j++, cmd += i->copyAddressRange.stride) {
-			p.cmd[0] = (uint32_t)cmd; p.cmd[1] = (uint32_t)(cmd >> 32);
-			d->CmdPushConstants(c, x->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
-			d->CmdDispatchIndirect(c, buf, off + j * 12);
-		}
+		d->CmdPushConstants(c, x->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
+		d->CmdDispatchIndirect(c, buf, off);
 	}
 	d->CmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b2, 0, NULL, 0, NULL);
 	state *s = of(c);
