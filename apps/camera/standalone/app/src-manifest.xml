@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Added to the camera's own manifest: the parts of org.xpeng.parts the camera uses, inside this app -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- torch strength of a camera session -->
+        <provider
+            android:name="org.xpeng.parts.TorchProvider"
+            android:authorities="org.xpeng.camera.torch"
+            android:exported="false" />
+
+        <!-- models on the NPU, in a process of their own. Exported for the shell's "selftest" only: the provider checks its
+             callers. The models are ROM side, /system_ext/etc/xpeng/nn. -->
+        <provider
+            android:name="org.xpeng.parts.nn.NnProvider"
+            android:authorities="org.xpeng.camera.nn"
+            android:exported="true"
+            android:process=":nn" />
+    </application>
+</manifest>

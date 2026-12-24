@@ -1301,3 +1301,17 @@
 (allow zygote_202604 zygote_202604 (capability2 (block_suspend)))
 (allow zygote_202604 zygote_202604 (process (execmem)))
 ; <<< generated
+
+; --- XpengCamera (apps/camera/standalone), a privileged app. What xpeng_parts_app has for it in AOSPA ---
+; Torch strength of a camera session
+(allow priv_app_202604 property_socket_202604 (sock_file (write)))
+(allow priv_app_202604 init_202604 (unix_stream_socket (connectto)))
+(allow priv_app_202604 vendor_xpeng_torch_prop (property_service (set)))
+(allow priv_app_202604 vendor_xpeng_torch_prop (file (getattr map open read)))
+; Models on the NPU: FastRPC to the cDSP, whose loader takes the unsigned PD shell and C++ runtime from /vendor/dsp/cdsp
+(allow priv_app_202604 vendor_qdsp_device (chr_file (getattr open)))
+(allow priv_app_202604 adsprpcd_file (dir (getattr open read search)))
+(allow priv_app_202604 adsprpcd_file (file (getattr map open read)))
+(allow priv_app_202604 adsprpcd_file (lnk_file (getattr read)))
+; FastRPC only looks for a debug file there
+(dontaudit priv_app_202604 adsprpcd_file (dir (watch)))
