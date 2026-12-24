@@ -121,8 +121,13 @@ on boot
     # Publish SM8350 cooling_device indices for RedMagic thermal & zte-services
     start vendor.xpeng_rm_thermal_init
 
+    # WALT load window for a 120 Hz screen: 2 ticks (8 ms) instead of 5 (20 ms). The perf HAL sets it when the framework
+    # reports the refresh rate (hint 0x1094), which RedMagic's framework does not do here.
+    write /proc/sys/walt/sched_ravg_window_nr_ticks 2
+
 # Re-run permissions once vendor_dlkm modules (zte_misc, xpeng_redmagic, qti_battery_charger) finish loading
 on property:sys.boot_completed=1
+    write /proc/sys/walt/sched_ravg_window_nr_ticks 2
     start vendor.xpeng_rm_thermal_init
 
 # --- RedMagic Thermal Switching -> xpeng thermal-engine profiles ---

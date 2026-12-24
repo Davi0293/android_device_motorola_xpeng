@@ -336,6 +336,8 @@ debug.hwui.use_hint_manager=true
 debug.sf.enable_adpf_cpu_hint=true
 
 # RedMagic OS 12 (NX819J) vendor feature flags tuned for Moto g200 (xpeng)
+# RedMagic's system image sets 1, which hides every hardware codec except AVC and ranks AVC last.
+debug.stagefright.ccodec=4
 # RedMagic UI needs window blur (Liquid Glass, panels); the AOSPA branches keep it off
 ro.surface_flinger.supports_background_blur=1
 ro.vendor.feature.zte_platform=true
@@ -695,7 +697,7 @@ ro.vendor.feature.zte_feature_launcher_resource=redmagic_zte_nx819j_non_eea_c
 ro.vendor.zte.audio.recordtype=normal
 ro.vendor.zte.audio.hifitype=none
 ro.vendor.feature.sysui_hide_wallet_in_keyguard=true
-ro.vendor.feature.non_linearity_brightness=false
+ro.vendor.feature.non_linearity_brightness=true
 ro.vendor.feature.color_mode_customization=0
 ro.vendor.feature.zte_feature_custom_autoinstall_layout=true
 ro.vendor.feature.disable_apps_by_setup_locale=true
