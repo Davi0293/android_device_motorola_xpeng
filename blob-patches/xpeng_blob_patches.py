@@ -151,12 +151,37 @@ def vk863_zclamp(b: bytearray) -> None:
         b[off:off + 4] = bytes.fromhex(new)
 
 
+# ---- c2-store-size: heap overflow in the 64-bit codec service (vendor.qti.media.c2@1.0-service)
+# main() allocates utils::ComponentStore itself, with the size it had when the blob was built (0x108). The class lives in
+# our source-built libcodec2_hidl@1.0.so and has grown since (mMultiAccessUnitReflector): its constructor puts RefBase at
+# +0x110, so the object needs 0x120 bytes and RefBase::mRefs lies in the next heap block. When that block is reused,
+# mRefs reads as 0 and the service dies in RefBase::decStrong (from _hidl_createInterface / _hidl_listComponents),
+# usually while a client builds its codec list after boot.
+# The fix: mov w0, #0x108 -> mov w0, #0x120 right before operator new. Too big is harmless if the class shrinks; check
+# the size again if it grows. Seen on xpeng (2026-12-24, RedMagic port with the same two files): crash on 3 of 3 boots
+# before, 0 of 3 after. Text vaddr == file offset here.
+C2_SERVICE_SHA256 = 'a9c3d887e5a9da1aa992ebd38f902ab958656aa51ac39ce087acbee3523b2b3a'
+C2_SERVICE_SITE = 0x2314
+C2_SERVICE_OLD = bytes.fromhex('00218052')
+C2_SERVICE_NEW = bytes.fromhex('00248052')
+
+
+def c2_store_size(b: bytearray) -> None:
+    h = sha256(b).hexdigest()
+    if h != C2_SERVICE_SHA256:
+        raise ValueError(f'c2-store-size: input sha256 {h} is not the known vendor.qti.media.c2@1.0-service')
+    if bytes(b[C2_SERVICE_SITE:C2_SERVICE_SITE + 4]) != C2_SERVICE_OLD:
+        raise ValueError(f'c2-store-size: original bytes differ at {C2_SERVICE_SITE:#x}')
+    b[C2_SERVICE_SITE:C2_SERVICE_SITE + 4] = C2_SERVICE_NEW
+
+
 FIXES = {
     'gles863-fsr': lambda b, f: gles863_fsr(b),
     'vk863-zclamp': lambda b, f: vk863_zclamp(b),
     'adreno-utils-align128': lambda b, f: adreno_utils_align128(b),
     'camera-cl-nv12-512': lambda b, f: camera_cl_nv12_512(b, f.split('/')[-1]),
     'qc2-v4l2-ts-underflow': lambda b, f: qc2_v4l2_ts_underflow(b),
+    'c2-store-size': lambda b, f: c2_store_size(b),
 }
 
 
