@@ -13,10 +13,18 @@
 
 #include <aidl/vendor/qti/hardware/vpp/BnVpp.h>
 #include <aidl/vendor/qti/hardware/vpp/BnVppService.h>
+#include <android/binder_ibinder_platform.h>
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
 #include <android/log.h>
+#include <dirent.h>
+#include <drm/drm.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
+#include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
 #include <time.h>
@@ -24,6 +32,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -62,6 +71,155 @@ double nowMs() {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
+
+// For tests: debug.framegen.off = 1 does not fit the pictures to the screen, 2 leaves the threads at normal priority, 3 both
+int testOff() {
+    char value[PROP_VALUE_MAX] = "";
+    __system_property_get("debug.framegen.off", value);
+    return atoi(value);
+}
+
+// The threads that carry a game's pictures work in short bursts and have a few milliseconds for it. At normal priority a game
+// that fills all cores keeps them waiting for up to 7. SurfaceFlinger's threads have the same class for the same reason.
+void urgent(pid_t thread) {
+    const sched_param p = {.sched_priority = 1};
+    if (sched_setscheduler(thread, SCHED_FIFO | SCHED_RESET_ON_FORK, &p)) LOGE("priority of %d: %s", thread, strerror(errno));
+}
+// Those of gppservice: one per game takes its pictures and passes them to us, one passes ours to SurfaceFlinger
+void urgentClient(pid_t client) {
+    const std::string tasks = "/proc/" + std::to_string(client) + "/task/";
+    DIR* dir = opendir(tasks.c_str());
+    if (!dir) {
+        LOGE("%s: %s", tasks.c_str(), strerror(errno));
+        return;
+    }
+    while (dirent* e = readdir(dir)) {
+        char name[32] = "";
+        const int fd = open((tasks + e->d_name + "/comm").c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        if (read(fd, name, sizeof(name) - 1) > 0 && (!strncmp(name, "GPPWorker", 9) || !strncmp(name, "VPPOBDWorker", 12)))
+            urgent(atoi(e->d_name));
+        close(fd);
+    }
+    closedir(dir);
+}
+
+// When the screen takes its pictures. The kernel tells it, for a tenth of a second at a time; in between it is calculated.
+class Screen : public std::enable_shared_from_this<Screen> {
+  public:
+    void start() {
+        std::thread([self = shared_from_this()] { self->run(); }).detach();
+    }
+    void stop() { running_ = false; }
+    struct Beat { double at = 0, period = 0; };         // ms; period 0: unknown
+    Beat beat() {
+        std::lock_guard l(lock_);
+        return beat_;
+    }
+
+  private:
+    // Waits for `count` more refreshes; false: this one is not on
+    static bool wait(int fd, int pipe, int count, unsigned* number, double* at) {
+        drm_wait_vblank v;
+        int e;
+        do {
+            v = {};
+            v.request.type = drm_vblank_seq_type(_DRM_VBLANK_RELATIVE | (pipe << _DRM_VBLANK_HIGH_CRTC_SHIFT));
+            v.request.sequence = count;
+            e = ioctl(fd, DRM_IOCTL_WAIT_VBLANK, &v);
+        } while (e && errno == EINTR);
+        *number = v.reply.sequence;
+        *at = v.reply.tval_sec * 1e3 + v.reply.tval_usec / 1e3;
+        return !e;
+    }
+    void run() {
+        pthread_setname_np(pthread_self(), "screen");
+        ndk::ScopedFileDescriptor fd(open("/dev/dri/card0", O_RDWR | O_CLOEXEC));
+        if (fd.get() < 0) {
+            LOGE("/dev/dri/card0: %s", strerror(errno));
+            return;
+        }
+        ioctl(fd.get(), DRM_IOCTL_DROP_MASTER, 0);      // only the composer may own the display, even if we were the first here
+        int pipe = 0, failed = 0;
+        while (running_) {
+            unsigned n0, n1;
+            double t0, t1;
+            if (wait(fd.get(), pipe, 1, &n0, &t0) && wait(fd.get(), pipe, 12, &n1, &t1) && n1 > n0) {
+                const double period = (t1 - t0) / (n1 - n0);
+                std::lock_guard l(lock_);
+                const bool same = std::abs(period - beat_.period) < beat_.period * 0.01;
+                beat_ = {t1, same ? beat_.period + (period - beat_.period) / 4 : period};
+                failed = 0;
+            } else {
+                pipe = (pipe + 1) % 6;
+                if (++failed == 6) LOGE("no screen timing: %s", strerror(errno));
+                if (failed >= 6) std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+    }
+
+    std::mutex lock_;
+    Beat beat_;
+    std::atomic<bool> running_ = true;
+};
+
+// How many pictures go out for one of the game's. A game never runs at exactly half the screen's rate: at 59.7 fps on 119.8 Hz
+// the pictures come later against the screen each time, and every 2.3 s one is missing. Then one more is generated for that
+// gap (steps of a third instead of a half), before anything is missing. Too many waiting ones only cost time: one less.
+class Fit {
+  public:
+    // base: what the level asks for; now: work starts; interval: between two of the game's pictures
+    int count(int base, double now, double interval, const Screen::Beat& beat) {
+        if (beat.period <= 0 || base < 2) return base;
+        beat_ = beat;
+        advance(now);
+        // Later than expected? Then keep more time in hand, for some seconds
+        const double sent = now + cost_;
+        if (expected_ > 0 && sent - expected_ < 50) margin_ = std::max(margin_, std::min(sent - expected_, beat.period * 0.8) + 1);
+        margin_ += (kMargin - margin_) / 512;
+        expected_ = sent + interval;
+        int waiting = waiting_;
+        double next = next_;
+        for (; next <= sent; next += beat.period) waiting -= waiting > 0;
+        const double spare = next + (waiting + base) * beat.period - expected_;   // from the next ones' arrival until they are needed
+        // Only small gaps: filling them for a game far below the level's rate made it slower still (43.7 -> 38.4 fps)
+        const double lacking = interval / beat.period - base;   // pictures per one of the game's
+        fill_ = lacking < (fill_ ? 0.45 : 0.35);
+        if (spare < margin_ && fill_) return more_++, base + 1;
+        if (spare > margin_ + beat.period * 2.25) return less_++, base - 1;
+        return base;
+    }
+    void sent(int count, double now, double took) {
+        if (beat_.period <= 0) return;
+        advance(now);
+        waiting_ += count;
+        cost_ += (took - cost_) / 16;
+    }
+    void forget() { expected_ = 0; }                    // a pause
+    std::string report() {
+        char s[160];
+        snprintf(s, sizeof(s), "%d more, %d less, %d missed, margin %.1f ms, screen %.3f ms at %.2f", more_, less_, missed_, margin_, beat_.period, beat_.at);
+        more_ = less_ = missed_ = 0;
+        return s;
+    }
+
+  private:
+    static constexpr double kMargin = 1.5;
+    // SurfaceFlinger takes a picture 1 ms after a refresh; ours need half of one to get there
+    static constexpr double kTakes = 0.5;
+    void advance(double now) {
+        if (std::abs(next_ - now) > 1000) next_ = now, waiting_ = 0;
+        // the refresh nearest to the one we were at, by the newest timing
+        next_ = beat_.at + kTakes + std::round((next_ - beat_.at - kTakes) / beat_.period) * beat_.period;
+        for (; next_ <= now; next_ += beat_.period) waiting_ > 0 ? waiting_-- : missed_++;
+    }
+
+    Screen::Beat beat_;
+    double next_ = 0, cost_ = 5, expected_ = 0, margin_ = kMargin;
+    int waiting_ = 0, more_ = 0, less_ = 0, missed_ = 0;
+    bool fill_ = true;
+};
 
 struct Buffer {
     vpp::VppBuffer info;                // without the handle
@@ -134,11 +292,12 @@ class Pace {
 // Everything a session owns. The worker thread keeps it alive, so a hanging client cannot take it away under the GPU.
 class Core : public std::enable_shared_from_this<Core> {
   public:
-    explicit Core(std::shared_ptr<vpp::IVppCallbacks> callbacks) : callbacks_(std::move(callbacks)) {}
+    Core(std::shared_ptr<vpp::IVppCallbacks> callbacks, pid_t client) : callbacks_(std::move(callbacks)), client_(client) {}
 
     void start() {
         std::thread([self = shared_from_this()] {
             pthread_setname_np(pthread_self(), "framegen");
+            if (!(testOff() & 2)) urgent(0);
             self->run();
         }).detach();
     }
@@ -218,6 +377,7 @@ class Core : public std::enable_shared_from_this<Core> {
         if (ready_) engine_.limitRange(true);
         engine_.coloursAtFirstPixel(true);      // that is how the session library converts them
         LOGI("engine %s in %.0f ms", ready_ ? "ready" : "FAILED", nowMs() - t);
+        screen_->start();
         while (running_) {
             std::deque<std::function<void()>> tasks;
             {
@@ -239,6 +399,7 @@ class Core : public std::enable_shared_from_this<Core> {
             if (running_ && canProcess()) process();
         }
         pace_.stop();
+        screen_->stop();
         dropPictures();
         LOGI("session closed");
         std::lock_guard l(lock_);
@@ -262,6 +423,7 @@ class Core : public std::enable_shared_from_this<Core> {
         const int level = atoi(value);
         if (level > 0) level_ = std::min(level, kMaxGenerated);
         levelRead_ = now;
+        test_ = testOff();
     }
 
     // How many generated pictures per real one still reach the screen: a game that runs at 120 by itself needs none
@@ -347,13 +509,16 @@ class Core : public std::enable_shared_from_this<Core> {
 
     void process() {
         const double t = nowMs();
-        const int n = std::min<int>(toGenerate(), int(outputs_.size()) - 1);
+        int n = std::min<int>(toGenerate(), int(outputs_.size()) - 1);
         Buffer in = std::move(inputs_.front());
         inputs_.pop_front();
         if (++in_ % 64 == 0) dropOldPictures();
         measure(in.arrived);
         if (in.arrived - levelRead_ > 500) readLevel(in.arrived);
         pace_.picture(in.arrived, generate_ > 1);
+        if (in_ == 8 && !(test_ & 2)) urgentClient(client_);
+        if (n > 0 && !(test_ & 1)) n = std::min({fit_.count(n + 1, t, interval_, screen_->beat()) - 1, kMaxGenerated, int(outputs_.size()) - 1});
+        else fit_.forget();
         Picture* b = picture(in, false);
         Picture* a = n > 0 ? picture(previous_, false) : nullptr;
         // All pictures go to the GPU together, but each is sent as soon as it is ready
@@ -375,6 +540,8 @@ class Core : public std::enable_shared_from_this<Core> {
             made_ += good && i < made;
         }
 
+        fit_.sent(made + 1, nowMs(), nowMs() - t);
+
         if (havePrevious_) done(kInput, previous_);
         havePrevious_ = false;
         if (generate_ && b) {
@@ -389,8 +556,8 @@ class Core : public std::enable_shared_from_this<Core> {
         longest_ = std::max(longest_, took);
         if (t - reported_ > 10000) {
             if (reported_ > 0)
-                LOGI("%.1f fps from the game, %.1f generated, %.1f ms per picture (longest %.1f)",
-                     shown_ * 1e3 / (t - reported_), made_ * 1e3 / (t - reported_), spent_ / shown_, longest_);
+                LOGI("%.1f fps from the game, %.1f generated, %.1f ms per picture (longest %.1f); %s",
+                     shown_ * 1e3 / (t - reported_), made_ * 1e3 / (t - reported_), spent_ / shown_, longest_, fit_.report().c_str());
             reported_ = t;
             shown_ = made_ = 0;
             spent_ = longest_ = 0;
@@ -398,6 +565,10 @@ class Core : public std::enable_shared_from_this<Core> {
     }
 
     const std::shared_ptr<vpp::IVppCallbacks> callbacks_;
+    const pid_t client_;
+    const std::shared_ptr<Screen> screen_ = std::make_shared<Screen>();
+    Fit fit_;
+    int test_ = 0;
     std::mutex lock_;                                   // guards the six below; the rest belongs to the worker
     std::condition_variable wake_;
     std::deque<std::function<void()>> tasks_;
@@ -430,7 +601,7 @@ class Session : public vpp::BnVpp {
         std::lock_guard l(lock_);
         *r = kError;
         if (!callbacks || core_) return ScopedAStatus::ok();
-        core_ = std::make_shared<Core>(callbacks);
+        core_ = std::make_shared<Core>(callbacks, AIBinder_getCallingPid());
         core_->start();
         *r = kOk;
         return ScopedAStatus::ok();
@@ -546,6 +717,7 @@ class Session : public vpp::BnVpp {
 struct Service : public vpp::BnVppService {
     ScopedAStatus getNewVppSession(int, std::shared_ptr<vpp::IVpp>* out) override {
         *out = ndk::SharedRefBase::make<Session>();
+        if (!(testOff() & 2)) AIBinder_setInheritRt((*out)->asBinder().get(), true);
         return ScopedAStatus::ok();
     }
 };

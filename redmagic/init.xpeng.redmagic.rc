@@ -27,8 +27,9 @@ service vendor.xpeng.gpuprofile /vendor/bin/hw/vendor.xpeng.gpuprofile-service
 service vendor.xpeng.framegen /vendor/bin/hw/vendor.xpeng.framegen-service
     class hal
     user system
-    group system graphics
+    group system graphics readproc
     priority -8
+    capabilities SYS_NICE
 
 # How fast the game may run meanwhile (class Pace there). The same call RedMagic makes for its own limit, for this game only:
 # fpsControl(package, 4000 = limit, fps), then (package, 10000, 0). RedMagic takes the limit away when the session ends.

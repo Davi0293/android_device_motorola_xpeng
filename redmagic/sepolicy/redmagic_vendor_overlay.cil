@@ -101,6 +101,17 @@
 (allow vendor_vppservice property_socket_202604 (sock_file (write)))
 (allow vendor_vppservice init_202604 (unix_stream_socket (connectto)))
 (allow vendor_vppservice vendor_default_prop_202604 (property_service (set)))
+; It gives itself and gppservice's picture threads the priority of SurfaceFlinger's
+(allow vendor_vppservice self (capability (sys_nice)))
+(allow vendor_vppservice self (process (setsched)))
+(allow vendor_vppservice vendor_gppservice_202604 (process (setsched)))
+(allow vendor_vppservice vendor_gppservice_202604 (dir (getattr open read search)))
+(allow vendor_vppservice vendor_gppservice_202604 (file (getattr open read)))
+; It asks the kernel when the screen takes its pictures
+(allow vendor_vppservice graphics_device_202604 (dir (getattr open read search)))
+(allow vendor_vppservice graphics_device_202604 (chr_file (getattr open read write ioctl)))
+; debug.framegen.off, for tests
+(allow vendor_vppservice debug_prop_202604 (file (getattr map open read)))
 ; vendor.gpp.*_max_res in vendor.prop
 (allow vendor_init_202604 vendor_sys_gpp_prop (property_service (set)))
 ; The game list is mounted over /system/etc/gpp_app_list
