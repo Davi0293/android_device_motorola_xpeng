@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 130 px high in FrameworksResDevice. The status bar is as high as this area, and RedMagic's SystemUI pads its
+         icons by (height - 82 px) instead of centering them. 106 px puts them level with the camera hole, whose
+         centre is at 65 px and lower edge at 101.5 px. -->
+    <string name="config_mainBuiltInDisplayCutoutRectApproximation" translatable="false">M -36.5 0 L -36.5 106 L 36.5 106 L 36.5 0 Z</string>
+</resources>

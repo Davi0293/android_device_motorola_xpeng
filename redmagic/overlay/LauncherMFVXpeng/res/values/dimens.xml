@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 60dp in the launcher. On 1080x2460 at 400 dpi that makes recents cards 720x1640, exactly 1/1.5 of the
+         screen. The swipe up animation starts at scale 1.5, so it divided 0 by 0 and crashed with scaleX = NaN. -->
+    <dimen name="overview_minimum_next_prev_size">64dp</dimen>
+</resources>
