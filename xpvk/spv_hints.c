@@ -3,10 +3,13 @@
 // OpExpectKHR (measured 2026-12-16). Both are pure optimisation hints, so they are removed: OpAssumeTrueKHR is
 // dropped, OpExpectKHR becomes OpCopyObject of its value, and the capability and extension go.
 // VK_EXT_fragment_shader_interlock: the same compiler fails any shader with an interlock execution mode
-// (VK_ERROR_UNKNOWN for pixel/sample, ordered/unordered). The A660 already keeps overlapping fragments of one pixel in
-// primitive order for image read-modify-write: 4096 overlapping draws doing load/add/store without interlock lost no
-// update on 64x64, 1024x1024 and 2048x2048 targets (vkexttest fragment_shader_interlock, 2026-12-16). So the interlock
-// capability, extension, execution modes and Begin/End instructions are removed.
+// (VK_ERROR_UNKNOWN for pixel/sample, ordered/unordered). So the interlock capability, extension, execution
+// modes and Begin/End instructions are removed. What remains of the order is the hardware's: nearly always the
+// primitives' (bench3d blend, 2026-12-24: 160 overlapping quads that blend in the shader, 5 to 11 of 11485 checked
+// pixels off by up to 16/255; 6 quads: none; 2 of 40 cold runs of vkexttest's interlock test lost updates). virt.c sets
+// the primitive order mode (a6xx.c) for shaders that only write buffers. For images it stays off: they are compressed,
+// and with it neighbouring fragments in separate batches lose writes to a common block (52 to 63 pixels off by up to
+// 171/255); uncompressed images are exact with it, but the same scene takes 56 instead of 22 ms.
 #include "spv.h"
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +29,15 @@ static int is_ext(const uint32_t *w, uint32_t wc, const char *name)
 {
 	size_t n = strlen(name);
 	return (wc - 1) * 4 > n && !memcmp(w + 1, name, n + 1);
+}
+
+int xpvk_writes_images(const uint32_t *code, size_t nw)
+{
+	for (size_t i = 5; i < nw && code[i] >> 16; i += code[i] >> 16) {
+		uint32_t op = code[i] & 0xffff;
+		if (op == 99 /* OpImageWrite */ || op == 60 /* OpImageTexelPointer */) return 1;
+	}
+	return 0;
 }
 
 int xpvk_strip_hints(const uint32_t *code, size_t nw, uint32_t **out, size_t *outn)

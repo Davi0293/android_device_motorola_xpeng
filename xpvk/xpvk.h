@@ -10,6 +10,8 @@
 // Emulated extensions with draw-time pipeline variants: VK_EXT_depth_range_unrestricted (dru.c, with the vk863-zclamp
 // blob patch), VK_KHR_fragment_shader_barycentric and VK_EXT_conservative_rasterization (bary.c: generated geometry
 // shaders). Each costs nothing for pipelines that do not use it.
+// Driver faults repaired for every app: length() of storage buffers (hal.c), loaded attachments read in the same subpass
+// (lr.c), 64-bit bitcasts (spv_int64.c). Push descriptors are bound faster than by the driver (pushd.c).
 #pragma once
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -40,18 +42,18 @@ void *xp_map_del(xp_map *m, uint64_t k);
 	X(DestroyDevice) X(CreateShaderModule) X(DestroyShaderModule) X(CreateGraphicsPipelines) X(CreateComputePipelines) \
 	X(DestroyPipeline) X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) X(CreatePipelineLayout) \
 	X(DestroyPipelineLayout) X(CreateDescriptorPool) X(DestroyDescriptorPool) X(AllocateDescriptorSets) \
-	X(FreeDescriptorSets) X(UpdateDescriptorSets) X(CreateDescriptorUpdateTemplate) X(DestroyDescriptorUpdateTemplate) \
+	X(FreeDescriptorSets) X(UpdateDescriptorSets) X(UpdateDescriptorSetWithTemplate) X(CreateDescriptorUpdateTemplate) X(DestroyDescriptorUpdateTemplate) \
 	X(AllocateCommandBuffers) X(FreeCommandBuffers) X(BeginCommandBuffer) X(ResetCommandBuffer) X(ResetCommandPool) \
 	X(DestroyCommandPool) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdExecuteCommands) \
 	X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory) \
-	X(BindBufferMemory) X(MapMemory) X(GetDeviceProcAddr) X(CreateQueryPool) X(DestroyQueryPool) X(CmdBeginQuery) X(CmdEndQuery)
+	X(BindBufferMemory) X(CmdPipelineBarrier) X(CmdDispatch) X(CmdDispatchIndirect) X(CreateBufferView) X(DestroyBufferView) X(MapMemory) X(GetDeviceProcAddr) X(CreateQueryPool) X(DestroyQueryPool) X(CmdBeginQuery) X(CmdEndQuery)
 #define XP_DEVICE_FUNCS_OPT(X) \
 	X(CmdPushDescriptorSet) X(CmdPushDescriptorSetWithTemplate) X(GetDeviceBufferMemoryRequirements) \
 	X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT) X(GetDescriptorSetLayoutSupport) \
 	X(CmdBeginRendering) X(CmdEndRendering) X(CmdBeginRenderPass) X(CmdEndRenderPass) X(CreateRenderPass2) X(DestroyRenderPass) \
 	X(CreateFramebuffer) X(DestroyFramebuffer) X(CreateImage) X(DestroyImage) X(CreateImageView) X(DestroyImageView) \
 	X(CmdSetRenderingAttachmentLocations) X(CmdSetRenderingInputAttachmentIndices) X(CmdSetColorWriteEnableEXT) X(CreatePipelineCache) X(DestroyPipelineCache) \
-	X(CmdSetViewport) X(CmdSetViewportWithCount)
+	X(CmdSetViewport) X(CmdSetViewportWithCount) X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawMultiEXT) X(CmdDrawMultiIndexedEXT) X(CreateRenderPass) X(CmdBeginRenderPass2) X(CmdNextSubpass) X(CmdNextSubpass2)
 
 typedef struct xp_device {
 	VkDevice dev;
@@ -65,7 +67,24 @@ typedef struct xp_device {
 	int std_ubo_layout;	/* uniformBufferStandardLayout enabled (needed by the push-constant buffer) */
 	int scalar_layout;	/* scalarBlockLayout enabled by the app */
 	atomic_int virt;	/* a virtual pipeline layout exists: command-buffer tracking is on */
+	atomic_int recs;	/* pipelines with a record in virt.c */
+	atomic_int varcount;	/* a set layout with a variable descriptor count exists */
+	atomic_int order_mod;	/* a shader module with fragment shader interlock exists */
+	atomic_int mod_refs;	/* shader modules are referenced by kept create infos */
+	int roaa, gpl, vattr;	/* enabled: rasterization order access, pipeline libraries, vertex attribute robustness */
+	int compctl;	/* VK_EXT_image_compression_control is on */
+	struct xp_cmi *cmi;	/* cmi.c: indirect copies are on */
+	struct xp_dbuf *dbuf;	/* dbuf.c: descriptor buffers are on */
+	struct xp_pd *pds; atomic_int pushd;	/* pushd.c: push descriptor layouts exist */
+	int cond;	/* a6xx.c: conditional rendering is on */
+	VkBuffer cond_buf; VkDeviceMemory cond_mem;
+	PFN_vkCmdBeginRendering cCmdBeginRendering; PFN_vkCmdBeginRenderPass cCmdBeginRenderPass; PFN_vkCmdBeginRenderPass2 cCmdBeginRenderPass2;
+	PFN_vkCmdNextSubpass cCmdNextSubpass; PFN_vkCmdNextSubpass2 cCmdNextSubpass2; PFN_vkCmdEndRendering cCmdEndRendering;
+	PFN_vkCmdEndRenderPass cCmdEndRenderPass; PFN_vkCmdEndRenderPass2 cCmdEndRenderPass2;
 	int local_read;	/* the app enabled dynamicRenderingLocalRead (lr.c) */
+	int mdraw;	/* the app enabled VK_EXT_multi_draw */
+	atomic_int draw_index;	/* with it: a shader reads DrawIndex, or one whose code was not seen may (ext.c) */
+	atomic_int feedback;	/* lr.c: 1: a render pass with a subpass that reads what it writes exists, 2: past the first subpass */
 	atomic_int lr_reads;	/* a dynamic-rendering pipeline reads input attachments (lr.c converts from then on) */
 	int zero_one;	/* the app enabled depthClampZeroOne (ext.c: xp_zero_one_rs) */
 	int unrestricted;	/* the app enabled VK_EXT_depth_range_unrestricted (dru.c) */
@@ -77,7 +96,7 @@ typedef struct xp_device {
 	struct xp_device *dnext;	/* hal.c: list of live devices */
 	pthread_mutex_t lock;
 	struct xp_vdsl *vdsls;	/* merged set layouts (cached by content) */
-	struct xp_chunk *free_chunks;	/* push-constant buffer chunks ready for reuse */
+	struct xp_chunk *free_chunks[2];	/* push-constant buffers ready for reuse: small, large */
 } xp_device;
 
 typedef struct xp_instance {
@@ -92,6 +111,7 @@ typedef struct xp_instance {
 	PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties;
 	PFN_vkEnumerateDeviceExtensionProperties EnumerateDeviceExtensionProperties;
 	PFN_vkGetPhysicalDeviceMemoryProperties2 GetPhysicalDeviceMemoryProperties2;
+	PFN_vkGetPhysicalDeviceFormatProperties2 GetPhysicalDeviceFormatProperties2;
 	uint32_t api;
 } xp_instance;
 
@@ -143,6 +163,10 @@ typedef struct {
 xp_dru *xp_dru_clone(const xp_device *d, const VkGraphicsPipelineCreateInfo *ci);
 void xp_dru_free(xp_dru *x);
 xp_dru *xp_ci_clone(const VkGraphicsPipelineCreateInfo *ci);	/* generic deep copy (needs a fragment stage) */
+/* the state of some VkGraphicsPipelineLibraryFlagBitsEXT parts only; no fragment stage needed */
+xp_dru *xp_ci_clone_parts(const VkGraphicsPipelineCreateInfo *ci, uint32_t parts);
+xp_dru *xp_arena(void);	/* empty: an owner for xp_chain_one's copies */
+const void *xp_chain_one(xp_dru *x, const VkBaseInStructure *s);	/* a copy of one structure of a chain, pNext NULL */
 const VkGraphicsPipelineCreateInfo *xp_clone_ci(const xp_dru *x);
 const void *xp_clone_fs_next(const xp_dru *x);	/* the fragment stage's pNext without inline module code */
 int xp_dru_static(const xp_dru *x);	/* its static viewports are outside [0, 1]: always the variant */
@@ -163,14 +187,77 @@ int xpvk_bary(const uint32_t *vs, size_t vsn, const char *vs_entry, const uint32
 int xpvk_conservative(const uint32_t *vs, size_t vsn, const char *vs_entry, const uint32_t *fs, size_t fsn, const char *fs_entry,
 		      const float *viewport, float extra, int prov_last, uint32_t **gs_out, size_t *gs_outn);
 
+/* a6xx.c: conditional rendering and primitive order, through the driver's own objects */
+extern int xp_a6xx_ok;	/* the driver is the build whose offsets are known */
+void xp_a6xx_init(void *driver_base);
+int xp_module_code(VkShaderModule m, const uint32_t **code, size_t *nw);	/* the driver's copy of a module's code */
+enum { XP_ORDER_NONE = 0, XP_ORDER_FLUSH = 1 };	/* GRAS_SC_CNTL.SINGLE_PRIM_MODE: flush per overlap and overwrite */
+void xp_order_pipeline(VkPipeline p, int mode);
+int xp_order_of(const VkGraphicsPipelineCreateInfo *ci);
+void xp_cond_device_init(xp_device *d);
+void xp_cond_device_destroy(xp_device *d);
+void xp_cond_begin(VkCommandBuffer c, int in_pass);	/* vkBeginCommandBuffer */
+void xp_cond_forget(VkCommandBuffer c);
+PFN_vkVoidFunction xp_cond_proc(xp_device *d, const char *name, PFN_vkVoidFunction next);
+PFN_vkVoidFunction xp_cond_instance_proc(const char *name);
+
+uint64_t xp_buffer_address(VkBuffer b, uint64_t off);
+
+void xp_cond_pause(VkCommandBuffer c, int pause);
+
+/* cmi.c: VK_KHR_copy_memory_indirect */
+int xp_cmi_device_init(xp_device *d);
+void xp_cmi_device_destroy(xp_device *d);
+PFN_vkVoidFunction xp_cmi_instance_proc(const char *name);
+PFN_vkVoidFunction xp_cmi_proc(xp_device *d, const char *name, PFN_vkVoidFunction next);
+
+/* dbuf.c: VK_EXT_descriptor_buffer */
+int xp_dbuf_device_init(xp_device *d);
+void xp_dbuf_device_destroy(xp_device *d);
+uint32_t xp_dbuf_layout_bytes(VkDescriptorSetLayout l);
+VkDescriptorSet xp_dbuf_embedded(xp_device *d, VkDescriptorSetLayout l, const VkDescriptorSetLayoutCreateInfo *ci);
+void xp_dbuf_props(VkPhysicalDeviceDescriptorBufferPropertiesEXT *p);
+PFN_vkVoidFunction xp_dbuf_proc(const char *name);
+
+/* pushd.c: push descriptors */
+struct xp_pd;
+struct xp_pd *xp_pd_layout(xp_device *d, const VkDescriptorSetLayoutCreateInfo *ci);
+VkDescriptorSetLayout xp_pd_handle(const struct xp_pd *l);
+void xp_pd_device_destroy(xp_device *d);
+void xp_pd_cmd_free(void *p);
+void xp_pd_push(xp_device *d, VkCommandBuffer c, int bpi, VkPipelineLayout layout, struct xp_pd *l, uint32_t set, uint32_t nw, const VkWriteDescriptorSet *w);
+void xp_pd_push_template(xp_device *d, VkCommandBuffer c, int bpi, VkPipelineLayout layout, struct xp_pd *l, uint32_t set, VkDescriptorUpdateTemplate tm, const void *data);
+uint64_t xp_pd_address(xp_device *d, VkBuffer buf);
+
+/* gpl.c: VK_EXT_graphics_pipeline_library */
+int xp_gpl_wanted(uint32_t n, const VkGraphicsPipelineCreateInfo *ci);
+VkResult xp_gpl_create(xp_device *d, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out);
+int xp_gpl_destroy(xp_device *d, VkPipeline p);
+
 /* virt.c */
+VkResult xp_create_pipelines(xp_device *d, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out);
+VkPipelineCache xp_device_cache(xp_device *d);
+void **xp_cb_cmi(VkCommandBuffer c);	/* cmi.c's state of a recording (freed at the next one) */
+int xp_cb_scratch(VkCommandBuffer c, uint32_t bytes, VkBuffer *buf, uint32_t *off);	/* storage and indirect memory until the next recording */
+void **xp_cb_pushd(VkCommandBuffer c);	/* pushd.c's (freed with it) */
+int xp_cb_descriptors(VkCommandBuffer c, uint32_t bytes, uint8_t **map, uint64_t *addr);	/* GPU memory for descriptors until the next recording */
+void **xp_cb_dbuf(VkCommandBuffer c);	/* dbuf.c's state of a command buffer (freed with it) */
+void xp_layout_bytes(VkPipelineLayout l, uint32_t first, uint32_t n, uint32_t *bytes);	/* sizes of its sets */
+VkDescriptorSet xp_layout_embedded(VkPipelineLayout l, uint32_t set);
+/* a module kept create infos use outlives the app's vkDestroyShaderModule */
+void xp_module_ref(xp_device *d, VkShaderModule m);
+void xp_module_unref(xp_device *d, VkShaderModule m);
 PFN_vkVoidFunction xp_virt_proc(const char *name);
 void xp_virt_device_init(xp_device *d);
 void xp_virt_device_destroy(xp_device *d);
 
 /* spv passes */
+#include "spv_caps.h"
+int xpvk_vattr(const uint32_t *code, size_t nwords, uint64_t have, uint32_t **out, size_t *outn);
 int xpvk_lower_8bit(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_int64(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_writes_images(const uint32_t *code, size_t nwords);
 typedef struct {
 	uint32_t base[XP_MAX_SETS];	/* binding offset in the merged set for app set s (s >= XP_VSET) */
 	int nsets;

@@ -3,6 +3,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include "spv_caps.h"
 
 enum {
 	SpvOpName = 5, SpvOpMemberName = 6, SpvOpExtension = 10, SpvOpCapability = 17, SpvOpEntryPoint = 15,
@@ -30,6 +31,7 @@ typedef struct {
 
 typedef struct {
 	uint32_t hdr[5];
+	uint32_t *buf;	/* the code; ins point into it */
 	spv_inst *ins; int nins, cap;
 	int *def;	/* id -> instruction index (-1) */
 	uint32_t def_cap;
@@ -74,3 +76,7 @@ uint32_t spv_const_u32(spv_mod *m, spv_edit *e, uint32_t v);
 /* Passes. Each returns 1 if it changed the module (out/outn set, malloc'd), 0 if nothing to do, <0 on error. */
 int xpvk_lower_8bit(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_int64(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_writes_images(const uint32_t *code, size_t nwords);	/* storage image writes or atomics */
+/* have: a bit per vertex attribute location that is given; other vertex inputs become the constant (0, 0, 0, 1) */
+int xpvk_vattr(const uint32_t *code, size_t nwords, uint64_t have, uint32_t **out, size_t *outn);

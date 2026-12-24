@@ -19,11 +19,14 @@ int spv_parse(spv_mod *m, const uint32_t *code, size_t n)
 	if (n < 5 || code[0] != 0x07230203) return -1;
 	memcpy(m->hdr, code, sizeof(m->hdr));
 	m->first_fn = -1; m->first_type = -1;
+	m->buf = malloc(n * 4);	/* instructions may be edited in place */
+	if (!m->buf) return -1;
+	memcpy(m->buf, code, n * 4);
 	for (size_t p = 5; p < n;) {
 		uint32_t wc = code[p] >> 16;
 		if (!wc || p + wc > n) { spv_free(m); return -1; }
-		if (m->nins == m->cap) { m->cap = m->cap ? m->cap * 2 : 256; m->ins = realloc(m->ins, m->cap * sizeof(*m->ins)); }
-		uint32_t *w = malloc(wc * 4); memcpy(w, code + p, wc * 4);
+		if (m->nins == m->cap) { m->cap = m->cap ? m->cap * 2 : 1024; m->ins = realloc(m->ins, m->cap * sizeof(*m->ins)); }
+		uint32_t *w = m->buf + p;
 		m->ins[m->nins].w = w;
 		uint32_t op = w[0] & 0xffff;
 		if (op == SpvOpFunction && m->first_fn < 0) m->first_fn = m->nins;
@@ -38,8 +41,7 @@ int spv_parse(spv_mod *m, const uint32_t *code, size_t n)
 
 void spv_free(spv_mod *m)
 {
-	for (int i = 0; i < m->nins; i++) free(m->ins[i].w);
-	free(m->ins); free(m->def); memset(m, 0, sizeof(*m));
+	free(m->buf); free(m->ins); free(m->def); memset(m, 0, sizeof(*m));
 }
 
 /* Whether an instruction has a result type (word 1) and result id (word 2), or only a result id (word 1). */
@@ -215,4 +217,33 @@ uint32_t spv_const_u32(spv_mod *m, spv_edit *e, uint32_t v)
 	uint32_t id = spv_new_id(m);
 	spv_emitv(&e->globals, SpvOpConstant, 3, u, id, v);
 	return id;
+}
+
+uint32_t xpvk_caps(const uint32_t *code, size_t n)
+{
+	uint32_t r = 0;
+	if (n < 5 || code[0] != 0x07230203) return 0;
+	for (size_t i = 5; i + 1 < n && (code[i] & 0xffff) == SpvOpCapability; i += code[i] >> 16) {
+		switch (code[i + 1]) {
+		case 39: case 4448: case 4449: case 4450: r |= XPC_8BIT; break;	/* Int8, StorageBuffer8BitAccess and its siblings */
+		case 11: r |= XPC_INT64; break;	/* Int64 */
+		case 4427: r |= XPC_DRAWPARAMS; break;	/* DrawParameters: nothing to repair, see xpvk_reads_draw_index */
+		case 5629: r |= XPC_EXPECT; break;	/* ExpectAssumeKHR */
+		case 5363: case 5372: case 5378: r |= XPC_INTERLOCK; break;	/* FragmentShader{Sample,ShadingRate,Pixel}InterlockEXT */
+		}
+		if (!(code[i] >> 16)) break;
+	}
+	return r;
+}
+
+/* a variable or struct member is BuiltIn DrawIndex (the annotations come before the first type) */
+int xpvk_reads_draw_index(const uint32_t *code, size_t n)
+{
+	for (size_t i = 5; i < n && code[i] >> 16; i += code[i] >> 16) {
+		uint32_t op = code[i] & 0xffff, wc = code[i] >> 16;
+		if (op == SpvOpDecorate && wc >= 4 && code[i + 2] == 11 /* BuiltIn */ && code[i + 3] == 4426) return 1;
+		if (op == SpvOpMemberDecorate && wc >= 5 && code[i + 3] == 11 && code[i + 4] == 4426) return 1;
+		if (op >= SpvOpTypeVoid && op <= SpvOpTypeFunction) return 0;
+	}
+	return 0;
 }

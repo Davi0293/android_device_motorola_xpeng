@@ -178,6 +178,17 @@ static void fix_features(void *chain)
 			f->primitivesGeneratedQueryWithNonZeroStreams = VK_FALSE;
 			break;
 		}
+		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT: {	/* dbuf.c */
+			VkPhysicalDeviceDescriptorBufferFeaturesEXT *f = (void *)s;
+			f->descriptorBufferCaptureReplay = VK_FALSE; f->descriptorBufferImageLayoutIgnored = VK_FALSE; f->descriptorBufferPushDescriptors = f->descriptorBuffer;
+			break;
+		}
+		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COPY_MEMORY_INDIRECT_FEATURES_KHR:	/* cmi.c */
+			((VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR *)s)->indirectMemoryToImageCopy = VK_FALSE;
+			break;
+		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT:
+			((VkPhysicalDeviceConditionalRenderingFeaturesEXT *)s)->inheritedConditionalRendering = VK_FALSE;	/* a6xx.c */
+			break;
 		default: break;
 		}
 	}
@@ -207,6 +218,12 @@ static void fix_props(void *chain)
 		/* barycentrics come from a geometry shader (bary.c), whose strip vertex order follows the provoking vertex */
 		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_PROPERTIES_KHR)
 			((VkPhysicalDeviceFragmentShaderBarycentricPropertiesKHR *)s)->triStripVertexOrderIndependentOfProvokingVertex = VK_FALSE;
+		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_PROPERTIES_EXT) xp_dbuf_props((void *)s);
+		/* linking compiles (gpl.c): engines that look at these keep complete pipelines, which are as fast here */
+		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT) {
+			VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT *g = (void *)s;
+			g->graphicsPipelineLibraryFastLinking = VK_FALSE; g->graphicsPipelineLibraryIndependentInterpolationDecoration = VK_FALSE;
+		}
 		/* what the geometry shader of bary.c does: triangles only, overestimation, any extra size */
 		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONSERVATIVE_RASTERIZATION_PROPERTIES_EXT) {
 			VkPhysicalDeviceConservativeRasterizationPropertiesEXT *c = (void *)s;
@@ -268,6 +285,50 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_EnumeratePhysicalDeviceGroups(VkInstanc
 	return r;
 }
 
+/* The driver lists the DRM format modifier QCOM 3 but reports images made with it as QCOM 4 (measured 2026-12-24), which
+ * an importer cannot use: it is taken out of the lists. */
+#define BAD_MODIFIER 0x0500000000000003ull
+static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice pd, VkFormat f, VkFormatProperties2 *p)
+{
+	xp_instance *in = inst_of_pd(pd);
+	in->GetPhysicalDeviceFormatProperties2(pd, f, p);
+#define CUT(T, S) case S: { \
+		T *l = (void *)s; T one = { S }; __typeof__(*l->pDrmFormatModifierProperties) e[32]; VkFormatProperties2 q = { VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, &one }; \
+		uint32_t cap = l->pDrmFormatModifierProperties ? l->drmFormatModifierCount : 0, k = 0; \
+		if (!l->drmFormatModifierCount) break; \
+		one.drmFormatModifierCount = 32; one.pDrmFormatModifierProperties = e; \
+		in->GetPhysicalDeviceFormatProperties2(pd, f, &q); \
+		for (uint32_t i = 0; i < one.drmFormatModifierCount; i++) if (e[i].drmFormatModifier != BAD_MODIFIER) { if (k < cap) l->pDrmFormatModifierProperties[k] = e[i]; k++; } \
+		l->drmFormatModifierCount = cap && k > cap ? cap : k; \
+		break; }
+	for (VkBaseOutStructure *s = p->pNext; s; s = s->pNext) switch ((int)s->sType) {
+	CUT(VkDrmFormatModifierPropertiesListEXT, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT)
+	CUT(VkDrmFormatModifierPropertiesList2EXT, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT)
+	}
+#undef CUT
+}
+
+/* what a6xx.c supplies is hidden on a driver build it does not know */
+static VKAPI_ATTR VkResult VKAPI_CALL xp_EnumerateDeviceExtensionProperties(VkPhysicalDevice pd, const char *layer, uint32_t *n, VkExtensionProperties *p)
+{
+	xp_instance *in = inst_of_pd(pd);
+	if (xp_a6xx_ok || layer) return in->EnumerateDeviceExtensionProperties(pd, layer, n, p);
+	uint32_t have = 0, k = 0;
+	VkResult r = in->EnumerateDeviceExtensionProperties(pd, NULL, &have, NULL);
+	VkExtensionProperties *all = r == VK_SUCCESS ? malloc((have + 1) * sizeof(*all)) : NULL;
+	if (!all) return r ? r : VK_ERROR_OUT_OF_HOST_MEMORY;
+	r = in->EnumerateDeviceExtensionProperties(pd, NULL, &have, all);
+	for (uint32_t i = 0; r == VK_SUCCESS && i < have; i++) {
+		if (!strcmp(all[i].extensionName, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_KHR_COPY_MEMORY_INDIRECT_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME)) continue;
+		if (p && k == *n) { r = VK_INCOMPLETE; break; }
+		if (p) p[k] = all[i];
+		k++;
+	}
+	free(all);
+	if (r >= 0) *n = k;
+	return r;
+}
+
 /* ---- device ---- */
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice dev, const char *name);
 
@@ -278,7 +339,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 	 * push-constant buffer (std430 offsets). Both are supported natively; add them to the app's chain. */
 	VkDeviceCreateInfo c = *ci;
 	VkPhysicalDeviceVulkan12Features own12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
-	int have12 = 0, scalar = 0, std_ubo = 0, zero_one = 0;
+	int have12 = 0, have16 = 0, scalar = 0, std_ubo = 0, zero_one = 0, vattr = 0, dbuf = 0;
 	VkPhysicalDeviceDepthClipEnableFeaturesEXT *clip_f = NULL;
 	/* the app's structs are switched on for the driver call and restored afterwards */
 	VkBool32 *restore[16]; VkBool32 saved[16]; int nrestore = 0;
@@ -302,10 +363,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 			SET_ON(((VkPhysicalDeviceShaderFloat16Int8Features *)s)->shaderInt8);
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES && nrestore < 4) {
 			SET_ON(((VkPhysicalDeviceUniformBufferStandardLayoutFeatures *)s)->uniformBufferStandardLayout); std_ubo = 1;
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES && !have16) {
+			SET_ON(((VkPhysicalDeviceVulkan11Features *)s)->storageBuffer16BitAccess); have16 = 1;
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES && !have16) {
+			SET_ON(((VkPhysicalDevice16BitStorageFeatures *)s)->storageBuffer16BitAccess); have16 = 1;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES) {
 			scalar = ((VkPhysicalDeviceScalarBlockLayoutFeatures *)s)->scalarBlockLayout;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLAMP_ZERO_ONE_FEATURES_KHR) {
 			zero_one = ((VkPhysicalDeviceDepthClampZeroOneFeaturesKHR *)s)->depthClampZeroOne;
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_ROBUSTNESS_FEATURES_EXT) {
+			vattr = ((VkPhysicalDeviceVertexAttributeRobustnessFeaturesEXT *)s)->vertexAttributeRobustness;
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT) {
+			dbuf = ((VkPhysicalDeviceDescriptorBufferFeaturesEXT *)s)->descriptorBuffer;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT) {
 			clip_f = (VkPhysicalDeviceDepthClipEnableFeaturesEXT *)s;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 && nrestore < 9) {
@@ -350,6 +419,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 		if (!has_i8) { own_i8.shaderInt8 = VK_TRUE; own_i8.pNext = (void *)c.pNext; c.pNext = &own_i8; }
 		if (!has_ubo) { own_ubo.uniformBufferStandardLayout = VK_TRUE; own_ubo.pNext = (void *)c.pNext; c.pNext = &own_ubo; std_ubo = 1; }
 	}
+	/* The driver compiles length() of a storage buffer's array for descriptors that count 2-byte elements, but writes
+	 * such descriptors only for devices with storageBuffer16BitAccess: half the length for all other apps (probe len,
+	 * 2026-12-24, with any configuration). So it is always on. */
+	VkPhysicalDevice16BitStorageFeatures own16 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, NULL, VK_TRUE };
+	if (!have16) { own16.pNext = (void *)c.pNext; c.pNext = &own16; }
 	/* depthClampZeroOne is served with depth clipping control (ext.c: xp_zero_one_rs): add VK_EXT_depth_clip_enable */
 	const char **exts = NULL;
 	VkPhysicalDeviceDepthClipEnableFeaturesEXT own_clip = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT, NULL, VK_TRUE };
@@ -385,6 +459,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 	if (!d->CmdPushDescriptorSetWithTemplate) d->CmdPushDescriptorSetWithTemplate = (PFN_vkCmdPushDescriptorSetWithTemplate)gdpa(*out, "vkCmdPushDescriptorSetWithTemplateKHR");
 	if (!d->CmdBeginRendering) d->CmdBeginRendering = (PFN_vkCmdBeginRendering)gdpa(*out, "vkCmdBeginRenderingKHR");
 	if (!d->CmdEndRendering) d->CmdEndRendering = (PFN_vkCmdEndRendering)gdpa(*out, "vkCmdEndRenderingKHR");
+	if (!d->CreateRenderPass2) d->CreateRenderPass2 = (PFN_vkCreateRenderPass2)gdpa(*out, "vkCreateRenderPass2KHR");
+	if (!d->CmdBeginRenderPass2) d->CmdBeginRenderPass2 = (PFN_vkCmdBeginRenderPass2)gdpa(*out, "vkCmdBeginRenderPass2KHR");
+	if (!d->CmdNextSubpass2) d->CmdNextSubpass2 = (PFN_vkCmdNextSubpass2)gdpa(*out, "vkCmdNextSubpass2KHR");
 	if (!d->CmdSetRenderingAttachmentLocations) d->CmdSetRenderingAttachmentLocations = (PFN_vkCmdSetRenderingAttachmentLocations)gdpa(*out, "vkCmdSetRenderingAttachmentLocationsKHR");
 	if (!d->CmdSetRenderingInputAttachmentIndices) d->CmdSetRenderingInputAttachmentIndices = (PFN_vkCmdSetRenderingInputAttachmentIndices)gdpa(*out, "vkCmdSetRenderingInputAttachmentIndicesKHR");
 	in->GetPhysicalDeviceMemoryProperties(pd, &d->memprops);
@@ -395,10 +472,23 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 	pthread_mutex_init(&d->lock, NULL);
 	xp_virt_device_init(d);
 	xp_lr_device_init(d, ci);
+	int cond = 0, cmi = 0;
 	for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) {
-		d->ext_cwe |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME);
-		d->ext_pgq |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_PRIMITIVES_GENERATED_QUERY_EXTENSION_NAME);
+		const char *e = ci->ppEnabledExtensionNames[i];
+		d->ext_cwe |= !strcmp(e, VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME);
+		d->ext_pgq |= !strcmp(e, VK_EXT_PRIMITIVES_GENERATED_QUERY_EXTENSION_NAME);
+		d->roaa |= !strcmp(e, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME);
+		d->mdraw |= !strcmp(e, VK_EXT_MULTI_DRAW_EXTENSION_NAME);
+		d->gpl |= !strcmp(e, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+		cond |= !strcmp(e, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
+		cmi |= !strcmp(e, VK_KHR_COPY_MEMORY_INDIRECT_EXTENSION_NAME);
+		d->compctl |= !strcmp(e, VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME);
 	}
+	for (uint32_t i = 0; d->mdraw && i < ci->enabledExtensionCount; i++) if (!strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_SHADER_OBJECT_EXTENSION_NAME)) d->mdraw = 0;	/* their code is not looked at */
+	d->vattr = vattr;
+	if (cond) xp_cond_device_init(d);
+	if (cmi && xp_cmi_device_init(d)) ALOGE("indirect copies are not available");
+	if (dbuf && xp_dbuf_device_init(d)) ALOGE("descriptor buffers are not available");
 	xp_map_put(&g_devices, (uint64_t)(uintptr_t)*out, d);
 	pthread_mutex_lock(&g_dl_lock);
 	d->dnext = g_dlist; g_dlist = d; g_ndev++; dl_update();
@@ -415,6 +505,9 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyDevice(VkDevice dev, const VkAllocat
 	dl_update();
 	pthread_mutex_unlock(&g_dl_lock);
 	kc_drop(d);
+	xp_cond_device_destroy(d);
+	xp_dbuf_device_destroy(d); xp_pd_device_destroy(d);
+	xp_cmi_device_destroy(d);
 	xp_virt_device_destroy(d);
 	xp_lr_device_destroy(d);
 	d->DestroyDevice(dev, a);
@@ -429,8 +522,10 @@ static int hook_unneeded(const xp_device *d, const char *n)
 	if (!strncmp(n, "vkCmdSetViewport", 16)) return !d->unrestricted && !d->conservative;
 	if (!strcmp(n, "vkCmdSetColorWriteEnableEXT")) return !d->ext_cwe;
 	if (!strncmp(n, "vkCmdBeginRendering", 19) || !strncmp(n, "vkCmdEndRendering", 17) || !strncmp(n, "vkCmdSetRendering", 17) ||
-	    !strcmp(n, "vkCreateImage") || !strcmp(n, "vkDestroyImage") || !strcmp(n, "vkCreateImageView") || !strcmp(n, "vkDestroyImageView"))
+	    !strcmp(n, "vkDestroyImage") || !strcmp(n, "vkCreateImageView") || !strcmp(n, "vkDestroyImageView"))
 		return !d->local_read;
+	if (!strncmp(n, "vkCmdDrawMulti", 14)) return !d->mdraw;
+	if (!strcmp(n, "vkCreateImage")) return !d->local_read && !d->compctl;
 	if (!strcmp(n, "vkCreateQueryPool") || !strcmp(n, "vkDestroyQueryPool") || !strcmp(n, "vkCmdBeginQueryIndexedEXT") || !strcmp(n, "vkCmdEndQueryIndexedEXT"))
 		return !d->ext_pgq;
 	return 0;
@@ -446,8 +541,13 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice de
 	PFN_vkVoidFunction w = xp_ext_device_proc(name);
 	if (!w) w = xp_lr_proc(name);
 	if (!w) w = xp_virt_proc(name);
+	if (!w && d->dbuf) w = xp_dbuf_proc(name);
 	if (w && hook_unneeded(d, name)) w = NULL;
-	return w ? w : real;
+	if (!w) w = real;
+	PFN_vkVoidFunction mw = d->cmi ? xp_cmi_proc(d, name, w) : NULL;
+	if (mw) return mw;
+	PFN_vkVoidFunction cw = d->cond ? xp_cond_proc(d, name, w) : NULL;
+	return cw ? cw : w;
 }
 
 /* ---- instance ---- */
@@ -463,9 +563,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateInstance(const VkInstanceCreateIn
 #define G(n) in->n = (PFN_vk##n)in->gipa(*out, "vk" #n);
 	G(DestroyInstance) G(CreateDevice) G(GetPhysicalDeviceProperties) G(GetPhysicalDeviceProperties2) G(GetPhysicalDeviceFeatures)
 	G(GetPhysicalDeviceFeatures2) G(GetPhysicalDeviceMemoryProperties) G(EnumerateDeviceExtensionProperties)
-	G(GetPhysicalDeviceMemoryProperties2)
+	G(GetPhysicalDeviceMemoryProperties2) G(GetPhysicalDeviceFormatProperties2)
 #undef G
 	if (!in->GetPhysicalDeviceProperties2) in->GetPhysicalDeviceProperties2 = (PFN_vkGetPhysicalDeviceProperties2)in->gipa(*out, "vkGetPhysicalDeviceProperties2KHR");
+	if (!in->GetPhysicalDeviceFormatProperties2) in->GetPhysicalDeviceFormatProperties2 = (PFN_vkGetPhysicalDeviceFormatProperties2)in->gipa(*out, "vkGetPhysicalDeviceFormatProperties2KHR");
 	if (!in->GetPhysicalDeviceMemoryProperties2) in->GetPhysicalDeviceMemoryProperties2 = (PFN_vkGetPhysicalDeviceMemoryProperties2)in->gipa(*out, "vkGetPhysicalDeviceMemoryProperties2KHR");
 	if (!in->GetPhysicalDeviceFeatures2) in->GetPhysicalDeviceFeatures2 = (PFN_vkGetPhysicalDeviceFeatures2)in->gipa(*out, "vkGetPhysicalDeviceFeatures2KHR");
 	xp_map_put(&g_instances, (uint64_t)(uintptr_t)*out, in);
@@ -495,6 +596,9 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetInstanceProcAddr(VkInstanc
 		{ "vkGetPhysicalDeviceFeatures", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFeatures },
 		{ "vkGetPhysicalDeviceFeatures2", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFeatures2 },
 		{ "vkGetPhysicalDeviceFeatures2KHR", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFeatures2 },
+		{ "vkGetPhysicalDeviceFormatProperties2", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFormatProperties2 },
+		{ "vkGetPhysicalDeviceFormatProperties2KHR", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFormatProperties2 },
+		{ "vkEnumerateDeviceExtensionProperties", (PFN_vkVoidFunction)xp_EnumerateDeviceExtensionProperties },
 		{ "vkCreateDevice", (PFN_vkVoidFunction)xp_CreateDevice },
 		{ "vkGetDeviceProcAddr", (PFN_vkVoidFunction)xp_GetDeviceProcAddr },
 		{ "vkDestroyDevice", (PFN_vkVoidFunction)xp_DestroyDevice },
@@ -507,6 +611,9 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetInstanceProcAddr(VkInstanc
 		if (!w) w = xp_ext_device_proc(name);
 		if (!w) w = xp_lr_proc(name);
 		if (!w) w = xp_virt_proc(name);
+		if (!w) w = xp_cond_instance_proc(name);
+		if (!w) w = xp_dbuf_proc(name);
+		if (!w) w = xp_cmi_instance_proc(name);
 		if (w) return w;
 	}
 	return real;
@@ -532,6 +639,8 @@ static int load_real(void)
 	m->common.dso = real_so;
 	int r = m->common.methods->open(&m->common, HWVULKAN_DEVICE_0, (hw_device_t **)&real_dev);
 	if (r) { real_dev = NULL; return r; }
+	Dl_info di;
+	if (dladdr(m, &di)) xp_a6xx_init(di.dli_fbase);
 	return 0;
 }
 

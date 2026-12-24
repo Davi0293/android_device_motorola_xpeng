@@ -33,6 +33,10 @@ typedef struct xp_dsl {
 	uint32_t max_binding, ndyn;
 	int var_binding;	/* index into b of the variable-count binding, -1 */
 	int is_push, uab;
+	int late;	/* descriptors may be written after the set was bound: merged copies are never reused */
+	int used;	/* a virtual layout refers to it: kept until the device goes */
+	int dbuf; uint32_t bytes; VkDescriptorSet embedded;	/* dbuf.c */
+	struct xp_pd *pd;	/* pushd.c */
 } xp_dsl;
 
 typedef struct xp_vdsl {
@@ -45,7 +49,7 @@ typedef struct xp_vdsl {
 	uint32_t base[XP_MAX_SETS - XP_VSET];
 	VkDescriptorPoolSize sizes[24]; int nsizes;
 	uint32_t inline_bindings;
-	int uab;
+	int uab, reuse;	/* reuse: a merged set may serve every bind of the same app sets in a command buffer */
 	pthread_mutex_t lock;
 	VkDescriptorSet *free; int nfree, capfree;
 	VkDescriptorPool pool; uint32_t pool_left;
@@ -57,6 +61,8 @@ typedef struct xp_pl {
 	VkDescriptorSetLayout set[XP_MAX_SETS];
 	xp_dsl *dsl[XP_MAX_SETS];
 	uint32_t ndyn[XP_MAX_SETS];
+	uint32_t bytes[XP_NATIVE_SETS]; VkDescriptorSet embedded[XP_NATIVE_SETS];	/* dbuf.c */
+	struct xp_pd *pd[XP_MAX_SETS];	/* pushd.c: push descriptor sets */
 	int virt;
 	xp_vdsl *v;
 	xp_remap remap;
@@ -65,28 +71,41 @@ typedef struct xp_pl {
 	VkPipelineLayout handle;	/* driver layout (virtual layouts are rebound with it) */
 } xp_pl;
 
-typedef struct xp_chunk { struct xp_chunk *next; VkBuffer buf; VkDeviceMemory mem; uint8_t *map; } xp_chunk;
+/* Push-constant slots: the shader sees a 64 KiB window (XP_PUSH_SLOTS slots), a dynamic offset moves it through the buffer */
+typedef struct xp_chunk { struct xp_chunk *next; VkBuffer buf; VkDeviceMemory mem; uint8_t *map; uint32_t size; uint64_t addr; } xp_chunk;
 
 enum { K_NONE, K_NATIVE, K_VIRT };
 typedef struct {
 	VkDescriptorSet set[XP_MAX_SETS];	/* app sets >= XP_VSET */
-	uint32_t dyn[XP_MAX_SETS][XP_MAX_DYN], ndyn[XP_MAX_SETS];
+	const xp_dsl *setd[XP_MAX_SETS];	/* what they were bound as */
+	uint32_t ndyn[XP_MAX_SETS];
 	VkPipelineLayout native_layout;	/* last layout used to bind set 3 natively */
 	int pipe_kind; xp_pl *pipe_pl;
 	int phys;	/* what set 3 holds now */
-	VkDescriptorSet merged; xp_vdsl *merged_v; xp_chunk *merged_chunk; xp_pl *merged_pl;
+	VkDescriptorSet merged; xp_vdsl *merged_v; xp_chunk *merged_chunk; uint32_t merged_win; xp_pl *merged_pl;
+	uint32_t dyn[XP_MAX_SETS][XP_MAX_DYN];	/* last: not cleared on reset, ndyn says what is valid */
 } xp_bp;
+
+/* a merged set of a command buffer, with what it was made from; hash chains by index + 1 */
+typedef struct { xp_vdsl *v; VkDescriptorSet s, src[XP_MAX_SETS - XP_VSET]; xp_chunk *chunk; int next; } xp_own;
+#define XP_HASH 64
 
 typedef struct xp_cb {
 	xp_device *d;
-	VkCommandPool pool;
+	struct xp_pool *pool; struct xp_cb *pnext, **pprev;	/* the pool's list */
+	VkCommandBuffer handle;
+	int dirty;	/* used since the last reset */
 	xp_bp bp[2];
 	uint8_t push[XP_MAX_PUSH];
 	xp_chunk *chunk; uint32_t chunk_off, slot;	/* current push slot: chunk + slot offset */
+	uint32_t win;	/* offset of the 64 KiB window the slot is in */
 	int have_slot;
 	xp_chunk *chunks;	/* owned, returned on reset */
-	struct { xp_vdsl *v; VkDescriptorSet s; } *owned; int nowned, capowned;
+	xp_own *owned; int nowned, capowned;
+	int hash[XP_HASH];
 	VkPipeline cwe_pipe;	/* bound graphics pipeline with color write enable variants */
+	void *dbuf, *cmi, *pushd;	/* dbuf.c, cmi.c, pushd.c */
+	xp_chunk *scr; uint32_t scr_off;	/* xp_cb_scratch */
 	uint32_t cwe_mask; int cwe_set;	/* vkCmdSetColorWriteEnableEXT state */
 	VkPipeline dru_pipe;	/* bound graphics pipeline with a depth-range variant (dru.c) */
 	uint32_t vp_out;	/* viewports whose depth range leaves [0, 1] (bit per viewport) */
@@ -94,7 +113,10 @@ typedef struct xp_cb {
 	VkViewport vp0; int vp0_set;	/* viewport 0 as last set */
 } xp_cb;
 
-typedef struct { VkShaderModule m; uint32_t *code; size_t n; } xp_module;
+typedef struct xp_pool { pthread_mutex_t lock; xp_cb *head; } xp_pool;
+
+/* a shader module's record. Normally there is none: the driver keeps the code (a6xx.c: xp_module_code) */
+typedef struct { uint32_t *code; size_t n; int refs, dead, order; } xp_module;
 /* cwe_n: attachments of a pipeline with dynamic color write enable; cwe_var[k] is the pipeline for enable mask
  * cwe_mask[k] (the app's pipeline is the all-enabled one) */
 /* dru: deep copy for the depth-range variant (dru.c), made on first use: dru_var 0 not yet, 1 failed, else the variant */
@@ -104,27 +126,41 @@ typedef struct { int kind; xp_pl *pl; uint32_t cwe_n, cwe_nvar; uint32_t cwe_mas
 static pthread_mutex_t g_cons_lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct { VkDescriptorUpdateTemplateType type; uint32_t n; VkDescriptorUpdateTemplateEntry *e; VkPipelineLayout layout; uint32_t set; VkPipelineBindPoint bp; } xp_tmpl;
 
-static xp_map g_dsls, g_pls, g_modules, g_pipes, g_cbs, g_tmpls, g_varcount;
+static xp_map g_dsls, g_pls, g_modules, g_pipes, g_cbs, g_tmpls, g_varcount, g_pools;
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static void init_maps(void)
 {
 	xp_map_init(&g_dsls); xp_map_init(&g_pls); xp_map_init(&g_modules); xp_map_init(&g_pipes); xp_map_init(&g_cbs);
-	xp_map_init(&g_tmpls); xp_map_init(&g_varcount);
+	xp_map_init(&g_tmpls); xp_map_init(&g_varcount); xp_map_init(&g_pools);
 }
 
 #define H(x) ((uint64_t)(uintptr_t)(x))
 
 /* Thread-local one-entry caches in front of the layout and command-buffer maps (every wrapped command looks one up;
  * the maps lock). A generation counter, bumped whenever an entry is freed, invalidates them. */
-static atomic_uint g_pl_gen, g_cb_gen;
-static __thread struct { uint64_t k; unsigned gen; void *v; } tl_pl, tl_cb;
+static atomic_uint g_pl_gen, g_cb_gen, g_pipe_gen, g_tmpl_gen;
+typedef struct { uint64_t k; unsigned gen; void *v; } tl_ent;
+static __thread tl_ent tl_pl[4], tl_cb, tl_pipe[32];
+static inline unsigned slot_of(uint64_t k) { return (unsigned)((k * 0x9e3779b97f4a7c15ull) >> 40); }
 static xp_pl *pl_of(VkPipelineLayout l)
 {
 	unsigned g = atomic_load_explicit(&g_pl_gen, memory_order_acquire);
-	if (tl_pl.k == H(l) && tl_pl.gen == g && tl_pl.v) return tl_pl.v;
+	tl_ent *t = &tl_pl[slot_of(H(l)) & 3];
+	if (t->k == H(l) && t->gen == g && t->v) return t->v;
 	xp_pl *pl = xp_map_get(&g_pls, H(l));
-	if (pl) { tl_pl.k = H(l); tl_pl.gen = g; tl_pl.v = pl; }
+	if (pl) { t->k = H(l); t->gen = g; t->v = pl; }
 	return pl;
+}
+/* A pipeline's record, NULL for the ones without (native layout, no variants). That answer is cached too, so the
+ * generation also moves when a record is added. */
+static xp_pipe *pipe_of(VkPipeline p)
+{
+	unsigned g = atomic_load_explicit(&g_pipe_gen, memory_order_acquire) + 1;	/* 0: empty entry */
+	tl_ent *t = &tl_pipe[slot_of(H(p)) & 31];
+	if (t->k == H(p) && t->gen == g) return t->v;
+	xp_pipe *x = xp_map_get(&g_pipes, H(p));
+	t->k = H(p); t->gen = g; t->v = x;
+	return x;
 }
 
 static int is_dynamic(VkDescriptorType t) { return t == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC || t == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC; }
@@ -138,13 +174,24 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDescriptorSetLayout(VkDevice dev,
 	xp_device *d = xp_dev_of(dev);
 	VkDescriptorSetLayoutCreateInfo mci; VkDescriptorSetLayoutBinding *mtmp = NULL;
 	if (xp_mut_layout(ci, &mci, &mtmp)) ci = &mci;
+	int dbuf = d->dbuf && (ci->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT), emb = dbuf && (ci->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_EMBEDDED_IMMUTABLE_SAMPLERS_BIT_EXT);
+	if (dbuf) {	/* a normal layout to the driver */
+		mci = *ci; ci = &mci;
+		mci.flags &= ~(VkDescriptorSetLayoutCreateFlags)(VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT | VK_DESCRIPTOR_SET_LAYOUT_CREATE_EMBEDDED_IMMUTABLE_SAMPLERS_BIT_EXT);
+	}
+	int push = !!(ci->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT); struct xp_pd *pd = NULL;
+	if (push) {
+		VkDescriptorSetLayoutCreateInfo nci = *ci; nci.flags &= ~(VkDescriptorSetLayoutCreateFlags)VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
+		if ((pd = xp_pd_layout(d, &nci))) { mci = nci; ci = &mci; }
+	}
 	VkResult r = d->CreateDescriptorSetLayout(dev, ci, a, out);
 	if (r) { free(mtmp); return r; }
-	xp_dsl *l = calloc(1, sizeof(*l));
+	uint32_t bn = ci->bindingCount;	/* one block: the record, its bindings, their flags */
+	xp_dsl *l = calloc(1, sizeof(*l) + bn * (sizeof(*l->b) + sizeof(*l->bf)));
+	l->b = (void *)(l + 1); l->bf = (void *)(l->b + bn);
 	l->flags = ci->flags; l->n = ci->bindingCount; l->var_binding = -1;
-	l->is_push = !!(ci->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT);
+	l->is_push = push; l->pd = pd;
 	l->uab = !!(ci->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT);
-	l->b = calloc(l->n ? l->n : 1, sizeof(*l->b)); l->bf = calloc(l->n ? l->n : 1, sizeof(*l->bf));
 	const VkDescriptorSetLayoutBindingFlagsCreateInfo *fl = NULL;
 	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext)
 		if (s->sType == VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO) fl = (const void *)s;
@@ -162,17 +209,28 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDescriptorSetLayout(VkDevice dev,
 		if (b.binding > l->max_binding) l->max_binding = b.binding;
 		if (is_dynamic(b.descriptorType)) l->ndyn += b.descriptorCount;
 	}
-	for (uint32_t i = 0; i < l->n; i++) if (l->bf[i] & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT) l->var_binding = i;
+	for (uint32_t i = 0; i < l->n; i++) {
+		if (l->bf[i] & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT) { l->var_binding = i; atomic_store(&d->varcount, 1); }
+		l->late |= !!(l->bf[i] & (VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT));
+	}
+	if (dbuf) { l->dbuf = 1; l->bytes = xp_dbuf_layout_bytes(*out); if (emb) l->embedded = xp_dbuf_embedded(d, *out, ci); }
 	free(mtmp);
 	xp_map_put(&g_dsls, H(*out), l);
 	return VK_SUCCESS;
 }
 
+static void dsl_free(xp_dsl *l)
+{
+	for (uint32_t i = 0; i < l->n; i++) free((void *)l->b[i].pImmutableSamplers);
+	free(l);
+}
+
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyDescriptorSetLayout(VkDevice dev, VkDescriptorSetLayout l, const VkAllocationCallbacks *a)
 {
 	xp_device *d = xp_dev_of(dev);
-	/* the app's layout stays referenced by merged layouts and pipeline layouts: keep our description; only the driver
-	 * object goes (a merged layout is its own driver object) */
+	/* a merged layout refers to our description, not to the driver's object */
+	xp_dsl *x = l ? xp_map_del(&g_dsls, H(l)) : NULL;
+	if (x && !x->used) dsl_free(x);
 	d->DestroyDescriptorSetLayout(dev, l, a);
 }
 
@@ -180,7 +238,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_AllocateDescriptorSets(VkDevice dev, co
 {
 	xp_device *d = xp_dev_of(dev);
 	VkResult r = d->AllocateDescriptorSets(dev, ai, out);
-	if (r) return r;
+	if (r || !atomic_load_explicit(&d->varcount, memory_order_relaxed)) return r;
 	const VkDescriptorSetVariableDescriptorCountAllocateInfo *vc = NULL;
 	for (const VkBaseInStructure *s = ai->pNext; s; s = s->pNext)
 		if (s->sType == VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO) vc = (const void *)s;
@@ -216,11 +274,17 @@ static xp_vdsl *get_vdsl(xp_device *d, int nsrc, const VkDescriptorSetLayout *sr
 	v->nsrc = nsrc; v->push = push; memcpy(v->src, src, nsrc * sizeof(*src)); memcpy(v->srcd, srcd, nsrc * sizeof(*srcd));
 	pthread_mutex_init(&v->lock, NULL);
 	uint32_t nb = push ? 1 : 0, next = push ? 1 : 0;
-	for (int s = 0; s < nsrc; s++) { v->base[s] = next; next += srcd[s]->max_binding + 1; nb += srcd[s]->n; if (srcd[s]->uab) v->uab = 1; }
+	v->reuse = 1;
+	for (int s = 0; s < nsrc; s++) {
+		v->base[s] = next; next += srcd[s]->max_binding + 1; nb += srcd[s]->n;
+		v->uab |= srcd[s]->uab; v->reuse &= !srcd[s]->late && !srcd[s]->is_push;
+		srcd[s]->used = 1;
+	}
 	VkDescriptorSetLayoutBinding *b = calloc(nb ? nb : 1, sizeof(*b));
 	VkDescriptorBindingFlags *bf = calloc(nb ? nb : 1, sizeof(*bf));
 	uint32_t k = 0;
-	if (push) { b[k] = (VkDescriptorSetLayoutBinding){ 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_ALL }; add_size(v, b[k].descriptorType, 1); k++; }
+	/* a set with update-after-bind bindings may not have dynamic buffers: such a merged set is made per window */
+	if (push) { b[k] = (VkDescriptorSetLayoutBinding){ 0, v->uab ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_ALL }; add_size(v, b[k].descriptorType, 1); k++; }
 	for (int s = 0; s < nsrc; s++) {
 		const xp_dsl *l = srcd[s];
 		for (uint32_t i = 0; i < l->n; i++) {
@@ -304,7 +368,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreatePipelineLayout(VkDevice dev, cons
 	for (int s = 0; s < nsets; s++) {
 		pl->set[s] = ci->pSetLayouts[s];
 		pl->dsl[s] = xp_map_get(&g_dsls, H(ci->pSetLayouts[s]));
-		pl->ndyn[s] = pl->dsl[s] ? pl->dsl[s]->ndyn : 0;
+		pl->ndyn[s] = pl->dsl[s] ? pl->dsl[s]->ndyn : 0; pl->pd[s] = pl->dsl[s] ? pl->dsl[s]->pd : NULL;
+		if (s >= XP_VSET && pl->dsl[s]) pl->dsl[s]->used = 1;	/* xp_bp.setd */
+		if (pl->dsl[s] && pl->dsl[s]->dbuf) {
+			if (nsets > XP_NATIVE_SETS || (nsets > XP_VSET && push_virt)) { ALOGE("descriptor buffers: %d sets, %u push bytes are too many", nsets, push_end); free(pl); return VK_ERROR_INITIALIZATION_FAILED; }
+			pl->bytes[s] = pl->dsl[s]->bytes; pl->embedded[s] = pl->dsl[s]->embedded;
+		}
 	}
 	if (nsets <= XP_NATIVE_SETS && !push_virt) {
 		VkResult r = d->CreatePipelineLayout(dev, ci, a, out);
@@ -335,6 +404,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreatePipelineLayout(VkDevice dev, cons
 	return VK_SUCCESS;
 }
 
+void xp_layout_bytes(VkPipelineLayout l, uint32_t first, uint32_t n, uint32_t *bytes)
+{
+	const xp_pl *pl = pl_of(l);
+	for (uint32_t i = 0; i < n; i++) bytes[i] = pl && first + i < XP_NATIVE_SETS ? pl->bytes[first + i] : 0;
+}
+VkDescriptorSet xp_layout_embedded(VkPipelineLayout l, uint32_t set)
+{
+	const xp_pl *pl = pl_of(l);
+	return pl && set < XP_NATIVE_SETS ? pl->embedded[set] : VK_NULL_HANDLE;
+}
+
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyPipelineLayout(VkDevice dev, VkPipelineLayout l, const VkAllocationCallbacks *a)
 {
 	xp_device *d = xp_dev_of(dev);
@@ -346,30 +426,93 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyPipelineLayout(VkDevice dev, VkPipel
 
 /* ================= shader modules and pipelines ================= */
 
+static int module_code(VkShaderModule m, const uint32_t **code, size_t *nw)
+{
+	if (!m) return 0;
+	if (xp_a6xx_ok) return xp_module_code(m, code, nw);
+	xp_module *x = xp_map_get(&g_modules, H(m));
+	if (!x || !x->code) return 0;
+	*code = x->code; *nw = x->n;
+	return 1;
+}
+
+/* Every shader of every app comes through here: the passes run only for modules that declare what they repair, and
+ * nothing is kept unless it is needed later (measured on a 15 KB shader: 60 us before, 1.3 us now, driver 1.2 us). */
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out)
 {
 	xp_device *d = xp_dev_of(dev);
-	uint32_t *lo = NULL, *hs = NULL; size_t lon = 0, hsn = 0;
+	uint32_t caps = xpvk_caps(ci->pCode, ci->codeSize / 4);
+	if ((caps & XPC_DRAWPARAMS) && d->mdraw && xpvk_reads_draw_index(ci->pCode, ci->codeSize / 4)) atomic_store(&d->draw_index, 1);
+	caps &= ~(uint32_t)XPC_DRAWPARAMS;
+	if (!caps && xp_a6xx_ok) return d->CreateShaderModule(dev, ci, a, out);
+	int order = (caps & XPC_INTERLOCK) && !xpvk_writes_images(ci->pCode, ci->codeSize / 4);	/* see spv_hints.c */
+	uint32_t *lo = NULL, *hs = NULL, *b6 = NULL; size_t lon = 0, hsn = 0, b6n = 0;
 	VkShaderModuleCreateInfo c = *ci;
-	if (xpvk_strip_hints(c.pCode, c.codeSize / 4, &hs, &hsn) == 1) { c.pCode = hs; c.codeSize = hsn * 4; }
-	if (xpvk_lower_8bit(c.pCode, c.codeSize / 4, &lo, &lon) == 1) { c.pCode = lo; c.codeSize = lon * 4; }
+	if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(c.pCode, c.codeSize / 4, &hs, &hsn) == 1) { c.pCode = hs; c.codeSize = hsn * 4; }
+	if ((caps & XPC_8BIT) && xpvk_lower_8bit(c.pCode, c.codeSize / 4, &lo, &lon) == 1) { c.pCode = lo; c.codeSize = lon * 4; }
+	if ((caps & XPC_INT64) && xpvk_int64(c.pCode, c.codeSize / 4, &b6, &b6n) == 1) { c.pCode = b6; c.codeSize = b6n * 4; }
 	VkResult r = d->CreateShaderModule(dev, &c, a, out);
-	if (r == VK_SUCCESS) {
-		xp_module *m = malloc(sizeof(*m));
-		m->m = *out; m->n = c.codeSize / 4;
-		m->code = malloc(c.codeSize); memcpy(m->code, c.pCode, c.codeSize);
+	if (r == VK_SUCCESS && (!xp_a6xx_ok || order)) {
+		xp_module *m = calloc(1, sizeof(*m));
+		if (!xp_a6xx_ok) { m->n = c.codeSize / 4; m->code = malloc(c.codeSize); memcpy(m->code, c.pCode, c.codeSize); }
+		if (order) { m->order = 1; atomic_store(&d->order_mod, 1); }
 		xp_map_put(&g_modules, H(*out), m);
 	}
-	free(lo); free(hs);
+	free(lo); free(hs); free(b6);
 	return r;
+}
+
+static pthread_mutex_t g_mod_lock = PTHREAD_MUTEX_INITIALIZER;	/* refs and dead */
+void xp_module_ref(xp_device *d, VkShaderModule m)
+{
+	pthread_mutex_lock(&g_mod_lock);
+	atomic_store(&d->mod_refs, 1);
+	xp_module *x = xp_map_get(&g_modules, H(m));
+	if (!x) { x = calloc(1, sizeof(*x)); xp_map_put(&g_modules, H(m), x); }
+	x->refs++;
+	pthread_mutex_unlock(&g_mod_lock);
+}
+
+static void module_free(xp_device *d, VkShaderModule m, xp_module *x, const VkAllocationCallbacks *a)
+{
+	if (x) { free(x->code); free(x); }
+	d->DestroyShaderModule(d->dev, m, a);
+}
+
+void xp_module_unref(xp_device *d, VkShaderModule m)
+{
+	pthread_mutex_lock(&g_mod_lock);
+	xp_module *x = xp_map_get(&g_modules, H(m));
+	int gone = x && !--x->refs && x->dead;
+	if (gone) xp_map_del(&g_modules, H(m));
+	pthread_mutex_unlock(&g_mod_lock);
+	if (gone) module_free(d, m, x, NULL);
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyShaderModule(VkDevice dev, VkShaderModule m, const VkAllocationCallbacks *a)
 {
 	xp_device *d = xp_dev_of(dev);
-	xp_module *x = xp_map_del(&g_modules, H(m));
-	if (x) { free(x->code); free(x); }
-	d->DestroyShaderModule(dev, m, a);
+	if (!m || (xp_a6xx_ok && !atomic_load_explicit(&d->order_mod, memory_order_relaxed) && !atomic_load_explicit(&d->mod_refs, memory_order_relaxed))) { d->DestroyShaderModule(dev, m, a); return; }
+	pthread_mutex_lock(&g_mod_lock);
+	xp_module *x = xp_map_get(&g_modules, H(m));
+	int keep = x && x->refs;
+	if (keep) x->dead = 1; else xp_map_del(&g_modules, H(m));
+	pthread_mutex_unlock(&g_mod_lock);
+	if (!keep) module_free(d, m, x, a);
+}
+
+/* kept create infos (dru.c copies) hold on to their modules */
+static void clone_ref(xp_device *d, const xp_dru *x)
+{
+	const VkGraphicsPipelineCreateInfo *ci = xp_clone_ci(x);
+	for (uint32_t i = 0; i < ci->stageCount; i++) if (ci->pStages[i].module) xp_module_ref(d, ci->pStages[i].module);
+}
+static void clone_free(xp_device *d, xp_dru *x)
+{
+	if (!x) return;
+	const VkGraphicsPipelineCreateInfo *ci = xp_clone_ci(x);
+	for (uint32_t i = 0; i < ci->stageCount; i++) if (ci->pStages[i].module) xp_module_unref(d, ci->pStages[i].module);
+	xp_dru_free(x);
 }
 
 /* Prepare the shader stages of one pipeline: inline module code (VkShaderModuleCreateInfo in the stage's pNext) gets
@@ -379,7 +522,8 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyShaderModule(VkDevice dev, VkShaderM
 typedef struct {
 	VkPipelineShaderStageCreateInfo st[8];
 	VkShaderModule tmp[8]; int ntmp;
-	uint32_t *bufs[26]; int nbufs;
+	uint32_t *bufs[34]; int nbufs;
+	int order;	/* the fragment shader wants primitive order */
 	VkBaseOutStructure *unlinked_pred[9]; const void *unlinked_next[9]; int nunlinked;
 } stage_fix;
 
@@ -431,7 +575,8 @@ static int fix_bary(xp_device *d, stage_fix *f, uint32_t *n, const uint32_t *con
 	return 1;
 }
 
-static int fix_stages(xp_device *d, const VkPipelineShaderStageCreateInfo *in, uint32_t *pn, xp_pl *pl, stage_fix *f, VkPrimitiveTopology topo)
+/* vattr: the vertex attribute locations given, for shaders whose others must read (0, 0, 0, 1); NULL: as the driver does */
+static int fix_stages(xp_device *d, const VkPipelineShaderStageCreateInfo *in, uint32_t *pn, xp_pl *pl, stage_fix *f, VkPrimitiveTopology topo, const uint64_t *vattr)
 {
 	uint32_t n = *pn;
 	if (n > 8) return 0;
@@ -444,17 +589,22 @@ static int fix_stages(xp_device *d, const VkPipelineShaderStageCreateInfo *in, u
 		for (const VkBaseInStructure *s = in[i].pNext; s; s = s->pNext)
 			if (s->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) inl = (const void *)s;
 		if (in[i].module) {
-			xp_module *m = xp_map_get(&g_modules, H(in[i].module));
-			if (!m) continue;
-			fcode[i] = m->code; fnw[i] = m->n;
-			if (!pl || !pl->virt) continue;
-			code = m->code; nw = m->n;
+			if (atomic_load_explicit(&d->order_mod, memory_order_relaxed)) { xp_module *m = xp_map_get(&g_modules, H(in[i].module)); if (m) f->order |= m->order; }
+			if (!module_code(in[i].module, &code, &nw)) continue;
+			fcode[i] = code; fnw[i] = nw;
+			if ((!pl || !pl->virt) && !vattr) continue;
 		} else if (inl) {
 			code = inl->pCode; nw = inl->codeSize / 4;
-			uint32_t *lo; size_t lon;
-			if (xpvk_strip_hints(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
-			if (xpvk_lower_8bit(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
+			uint32_t *lo; size_t lon; uint32_t caps = xpvk_caps(code, nw);
+			f->order |= (caps & XPC_INTERLOCK) && !xpvk_writes_images(code, nw);
+			if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
+			if ((caps & XPC_8BIT) && xpvk_lower_8bit(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
+			if ((caps & XPC_INT64) && xpvk_int64(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 		} else continue;
+		if (vattr && in[i].stage == VK_SHADER_STAGE_VERTEX_BIT) {
+			uint32_t *va; size_t van;
+			if (xpvk_vattr(code, nw, *vattr, &va, &van) == 1) { f->bufs[f->nbufs++] = va; code = va; nw = van; ch = 1; }
+		}
 		if (pl && pl->virt) {
 			uint32_t *rm; size_t rmn;
 			if (xpvk_remap(code, nw, &pl->remap, &rm, &rmn) == 1) { f->bufs[f->nbufs++] = rm; code = rm; nw = rmn; ch = 1; }
@@ -490,20 +640,37 @@ static void free_fix(xp_device *d, stage_fix *f)
 	for (int i = 0; i < f->nbufs; i++) free(f->bufs[i]);
 }
 
-static void record_pipes(VkPipeline *p, uint32_t n, xp_pl *const *pls, xp_pipe *const *cwe)
+static void pipe_put(xp_device *d, VkPipeline p, xp_pipe *x)
+{
+	atomic_fetch_add(&d->recs, 1);
+	xp_map_put(&g_pipes, H(p), x);
+	atomic_fetch_add(&g_pipe_gen, 1);
+}
+
+/* only pipelines with something to remember: a virtual layout or variants */
+static void record_pipes(xp_device *d, VkPipeline *p, uint32_t n, xp_pl *const *pls, xp_pipe *const *cwe)
 {
 	for (uint32_t i = 0; i < n; i++) {
-		if (!p[i]) continue;
+		int virt = pls[i] && pls[i]->virt;
+		if (!p[i] || (!virt && !(cwe && cwe[i]))) continue;
 		xp_pipe *x = cwe && cwe[i] ? cwe[i] : calloc(1, sizeof(*x));
-		x->pl = pls[i] && pls[i]->virt ? pls[i] : NULL; x->kind = x->pl ? K_VIRT : K_NATIVE;
-		xp_map_put(&g_pipes, H(p[i]), x);
+		x->pl = virt ? pls[i] : NULL; x->kind = virt ? K_VIRT : K_NATIVE;
+		pipe_put(d, p[i], x);
 	}
+}
+
+/* p's record, made if it has none */
+static xp_pipe *pipe_rec(xp_device *d, VkPipeline p)
+{
+	xp_pipe *x = xp_map_get(&g_pipes, H(p));
+	if (!x) { x = calloc(1, sizeof(*x)); x->kind = K_NATIVE; pipe_put(d, p, x); }
+	return x;
 }
 
 /* dynamic color write enable: the variants for enable masks other than all-enabled. Every mask for up to 2
  * attachments; with more, only all-disabled (the pattern layered drivers such as Zink use): other masks of those
  * pipelines draw with every attachment enabled. */
-static xp_pipe *cwe_variants(xp_device *d, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo *ci, uint32_t n, const VkAllocationCallbacks *a)
+static xp_pipe *cwe_variants(xp_device *d, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo *ci, uint32_t n, const VkAllocationCallbacks *a, int order)
 {
 	xp_pipe *x = calloc(1, sizeof(*x));
 	uint32_t full = (1u << n) - 1;
@@ -515,6 +682,7 @@ static xp_pipe *cwe_variants(xp_device *d, VkPipelineCache cache, const VkGraphi
 		c.flags &= ~(VkPipelineCreateFlags)VK_PIPELINE_CREATE_DERIVATIVE_BIT;
 		VkPipeline v = VK_NULL_HANDLE;
 		if (d->CreateGraphicsPipelines(d->dev, cache, 1, &c, a, &v) != VK_SUCCESS) continue;
+		if (order) xp_order_pipeline(v, order);
 		x->cwe_mask[x->cwe_nvar] = m; x->cwe_var[x->cwe_nvar++] = v;
 	}
 	atomic_store(&d->cwe, 1);
@@ -550,19 +718,19 @@ static void cons_record(xp_device *d, const VkGraphicsPipelineCreateInfo *ci, Vk
 		for (uint32_t i = 0; i < ci->pDynamicState->dynamicStateCount; i++)
 			dyn_vp |= ci->pDynamicState->pDynamicStates[i] == VK_DYNAMIC_STATE_VIEWPORT || ci->pDynamicState->pDynamicStates[i] == VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT;
 	xp_pipe *x = xp_map_get(&g_pipes, H(p));
-	if (!x || x->cwe_n) return;
+	if (x && x->cwe_n) return;
 	xp_dru *c = xp_ci_clone(ci);
 	if (!c) return;
+	clone_ref(d, c);
+	x = pipe_rec(d, p);
 	x->cons = c; x->cons_extra = cs->extraPrimitiveOverestimationSize; x->cons_last = last;
 	const VkPipelineViewportStateCreateInfo *v = xp_clone_ci(c)->pViewportState;
 	if (!dyn_vp && v && v->pViewports && v->viewportCount) { x->cons_static = 1; x->cons_vp[0] = v->pViewports[0]; }
-	(void)d;
 }
 
 static int stage_code(const VkPipelineShaderStageCreateInfo *st, const uint32_t **code, size_t *nw)
 {
-	xp_module *xm = st->module ? xp_map_get(&g_modules, H(st->module)) : NULL;
-	if (xm) { *code = xm->code; *nw = xm->n; return 1; }
+	if (module_code(st->module, code, nw)) return 1;
 	for (const VkBaseInStructure *s = st->pNext; s; s = s->pNext)
 		if (s->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) {
 			*code = ((const VkShaderModuleCreateInfo *)s)->pCode; *nw = ((const VkShaderModuleCreateInfo *)s)->codeSize / 4;
@@ -572,7 +740,6 @@ static int stage_code(const VkPipelineShaderStageCreateInfo *st, const uint32_t 
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out);
-static VkPipelineCache device_cache(xp_device *d);
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out);
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyShaderModule(VkDevice dev, VkShaderModule m, const VkAllocationCallbacks *a);
 
@@ -607,7 +774,7 @@ static VkPipeline cons_get(xp_device *d, xp_pipe *x, const VkViewport *vp)
 		st[2] = (VkPipelineShaderStageCreateInfo){ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_GEOMETRY_BIT, gm, "main", NULL };
 		c.stageCount = 3; c.pStages = st;
 		t_dru_inner = 1;
-		e = xp_CreateGraphicsPipelines(d->dev, device_cache(d), 1, &c, NULL, &p);
+		e = xp_CreateGraphicsPipelines(d->dev, xp_device_cache(d), 1, &c, NULL, &p);
 		t_dru_inner = 0;
 	}
 	if (gm) xp_DestroyShaderModule(d->dev, gm, NULL);
@@ -623,7 +790,7 @@ out:
 	return r;
 }
 
-static VkPipelineCache device_cache(xp_device *d)
+VkPipelineCache xp_device_cache(xp_device *d)
 {
 	pthread_mutex_lock(&d->lock);
 	if (!d->cwe_cache && d->CreatePipelineCache) {
@@ -635,9 +802,60 @@ static VkPipelineCache device_cache(xp_device *d)
 	return c;
 }
 
-static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
+/* descriptor buffer pipelines are normal ones to the driver (dbuf.c). The 64-bit flags sit in the app's chain: they are
+ * changed for the call; *keep gets them (0: nothing to restore) */
+static VkPipelineCreateFlags2CreateInfo *dbuf_flags(const void *chain, VkPipelineCreateFlags *flags, VkPipelineCreateFlags2 *keep)
 {
-	xp_device *d = xp_dev_of(dev);
+	*flags &= ~(VkPipelineCreateFlags)VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
+	for (const VkBaseInStructure *s = chain; s; s = s->pNext) {
+		VkPipelineCreateFlags2CreateInfo *f = (void *)s;
+		if (s->sType != VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO || !(f->flags & VK_PIPELINE_CREATE_2_DESCRIPTOR_BUFFER_BIT_EXT)) continue;
+		*keep = f->flags; f->flags &= ~(VkPipelineCreateFlags2)VK_PIPELINE_CREATE_2_DESCRIPTOR_BUFFER_BIT_EXT;
+		return f;
+	}
+	return NULL;
+}
+typedef struct { VkPipelineCreateFlags2CreateInfo *f; VkPipelineCreateFlags2 keep; } flags_fix;
+
+/* whether anything here changes, checks or remembers one of these pipelines */
+static int pipelines_plain(const xp_device *d, uint32_t n, const VkGraphicsPipelineCreateInfo *ci)
+{
+	if (!xp_a6xx_ok || atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->order_mod, memory_order_relaxed) || d->zero_one || d->bary ||
+	    d->unrestricted || d->conservative || d->ext_cwe || d->roaa || d->vattr || d->dbuf || (d->local_read && !atomic_load_explicit(&d->lr_reads, memory_order_relaxed))) return 0;
+	for (uint32_t i = 0; i < n; i++) for (uint32_t k = 0; k < ci[i].stageCount; k++) if (!ci[i].pStages[k].module) return 0;	/* code to look at */
+	return 1;
+}
+
+/* the vertex attribute locations of ci; 0: not known here (dynamic vertex input) */
+static int attr_locations(const VkGraphicsPipelineCreateInfo *ci, uint64_t *have)
+{
+	*have = 0;
+	for (uint32_t i = 0; ci->pDynamicState && i < ci->pDynamicState->dynamicStateCount; i++) if (ci->pDynamicState->pDynamicStates[i] == VK_DYNAMIC_STATE_VERTEX_INPUT_EXT) return 0;
+	if (!ci->pVertexInputState) return 0;
+	for (uint32_t i = 0; i < ci->pVertexInputState->vertexAttributeDescriptionCount; i++) {
+		uint32_t l = ci->pVertexInputState->pVertexAttributeDescriptions[i].location; VkFormat f = ci->pVertexInputState->pVertexAttributeDescriptions[i].format;
+		if (l < 64) *have |= 1ull << l;
+		if (l < 63 && (f == VK_FORMAT_R64G64B64_SFLOAT || f == VK_FORMAT_R64G64B64A64_SFLOAT)) *have |= 2ull << l;
+	}
+	return 1;
+}
+
+/* shaders that did not come through vkCreateShaderModule may read DrawIndex too: inline code, or code not given at all */
+static void note_draw_index(xp_device *d, uint32_t n, const VkGraphicsPipelineCreateInfo *ci)
+{
+	for (uint32_t i = 0; i < n; i++) for (uint32_t k = 0; k < ci[i].stageCount; k++) {
+		if (ci[i].pStages[k].module) continue;
+		const VkShaderModuleCreateInfo *inl = NULL;
+		for (const VkBaseInStructure *s = ci[i].pStages[k].pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) inl = (const void *)s;
+		if (!inl || xpvk_reads_draw_index(inl->pCode, inl->codeSize / 4)) atomic_store(&d->draw_index, 1);
+	}
+}
+
+VkResult xp_create_pipelines(xp_device *d, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
+{
+	VkDevice dev = d->dev;
+	if (d->mdraw && !atomic_load_explicit(&d->draw_index, memory_order_relaxed)) note_draw_index(d, n, ci);
+	if (pipelines_plain(d, n, ci)) return d->CreateGraphicsPipelines(dev, cache, n, ci, a, out);
 	VkGraphicsPipelineCreateInfo *c = malloc(n * sizeof(*c));
 	stage_fix *f = calloc(n, sizeof(*f));
 	xp_pl **pls = calloc(n, sizeof(*pls));
@@ -645,20 +863,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 	VkPipelineRasterizationDepthClipStateCreateInfoEXT *dc = d->zero_one ? malloc(n * sizeof(*dc)) : NULL;
 	VkPipelineColorBlendStateCreateInfo *cbs = NULL; VkPipelineColorBlendAttachmentState *cba = NULL;
 	xp_pipe **cwe = NULL;
+	flags_fix *ff = d->dbuf ? calloc(n, sizeof(*ff)) : NULL;
 	VkResult r = VK_SUCCESS;
 	for (uint32_t i = 0; i < n; i++) {
 		c[i] = ci[i];
+		if (ff) ff[i].f = dbuf_flags(ci[i].pNext, &c[i].flags, &ff[i].keep);
 		if (rs && xp_zero_one_rs(d, &ci[i], &rs[i], &dc[i])) c[i].pRasterizationState = &rs[i];
 		if (d->local_read && !ci[i].renderPass && !atomic_load_explicit(&d->lr_reads, memory_order_relaxed))
 			for (uint32_t k = 0; k < ci[i].stageCount; k++) {
 				const VkPipelineShaderStageCreateInfo *st = &ci[i].pStages[k];
 				if (st->stage != VK_SHADER_STAGE_FRAGMENT_BIT) continue;
 				const uint32_t *code = NULL; size_t nw = 0;
-				xp_module *xm = st->module ? xp_map_get(&g_modules, H(st->module)) : NULL;
-				if (xm) { code = xm->code; nw = xm->n; }
-				for (const VkBaseInStructure *p = st->pNext; p && !code; p = p->pNext)
-					if (p->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) { code = ((const VkShaderModuleCreateInfo *)p)->pCode; nw = ((const VkShaderModuleCreateInfo *)p)->codeSize / 4; }
-				if (code && xp_spv_reads_subpass(code, nw)) atomic_store(&d->lr_reads, 1);
+				if (stage_code(st, &code, &nw) && xp_spv_reads_subpass(code, nw)) atomic_store(&d->lr_reads, 1);
 			}
 		int cdyn; uint32_t cmask, natt = xp_cwe_info(&ci[i], &cdyn, &cmask);
 		if (natt && cdyn && !cwe) cwe = calloc(n, sizeof(*cwe));
@@ -669,20 +885,26 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 		}
 		pls[i] = ci[i].layout ? xp_map_get(&g_pls, H(ci[i].layout)) : NULL;
 		VkPrimitiveTopology topo = ci[i].pInputAssemblyState ? ci[i].pInputAssemblyState->topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-		int k = fix_stages(d, ci[i].pStages, &c[i].stageCount, pls[i], &f[i], topo);
+		uint64_t have; int va = d->vattr && attr_locations(&ci[i], &have);
+		int k = fix_stages(d, ci[i].pStages, &c[i].stageCount, pls[i], &f[i], topo, va ? &have : NULL);
 		if (k < 0) { r = VK_ERROR_OUT_OF_HOST_MEMORY; break; }
 		if (k) c[i].pStages = f[i].st;
 	}
 	/* the variants differ in blend state only: through a pipeline cache the driver reuses the compiled shaders
 	 * (measured: pipeline + variant 5.7 ms, the same as the pipeline alone, instead of 11.8 ms). Without the app's
 	 * cache, the device's own (made once: a cache per call costs 1.5 ms) is used. */
-	if (cwe && !cache) cache = device_cache(d);
+	if (cwe && !cache) cache = xp_device_cache(d);
 	if (r == VK_SUCCESS) r = d->CreateGraphicsPipelines(dev, cache, n, c, a, out);
+	int order[n ? n : 1];
+	for (uint32_t i = 0; i < n; i++) {
+		order[i] = f[i].order ? XP_ORDER_FLUSH : d->roaa ? xp_order_of(&ci[i]) : XP_ORDER_NONE;
+		if (r >= 0 && order[i] && out[i]) xp_order_pipeline(out[i], order[i]);
+	}
 	if (r >= 0 && cwe)
 		for (uint32_t i = 0; i < n; i++)
-			cwe[i] = cwe[i] && out[i] ? cwe_variants(d, cache, &c[i], c[i].pColorBlendState->attachmentCount, a) : NULL;
+			cwe[i] = cwe[i] && out[i] ? cwe_variants(d, cache, &c[i], c[i].pColorBlendState->attachmentCount, a, order[i]) : NULL;
 	if (r >= 0 && !t_dru_inner) {
-		record_pipes(out, n, pls, cwe);
+		record_pipes(d, out, n, pls, cwe);
 		if (d->conservative)
 			for (uint32_t i = 0; i < n; i++) if (out[i]) cons_record(d, &ci[i], out[i]);
 		if (d->unrestricted)
@@ -691,50 +913,69 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 				xp_pipe *xq = xp_map_get(&g_pipes, H(out[i]));
 				if (xq && xq->cons) continue;
 				xp_dru *x = xp_dru_clone(d, &ci[i]);
-				xp_pipe *xp = x ? xp_map_get(&g_pipes, H(out[i])) : NULL;
-				if (xp) { xp->dru = x; xp->dru_static = xp_dru_static(x); } else xp_dru_free(x);
+				if (!x) continue;
+				clone_ref(d, x);
+				xp_pipe *xp = pipe_rec(d, out[i]); xp->dru_static = xp_dru_static(x); xp->dru = x;
 			}
 	}
 	for (uint32_t i = 0; i < n; i++) free_fix(d, &f[i]);
+	for (uint32_t i = 0; ff && i < n; i++) if (ff[i].f) ff[i].f->flags = ff[i].keep;
+	free(ff);
 	free(c); free(f); free(pls); free(rs); free(dc); free(cbs); free(cba); free(cwe);
 	return r;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
+{
+	xp_device *d = xp_dev_of(dev);
+	if (d->gpl && xp_gpl_wanted(n, ci)) return xp_gpl_create(d, cache, n, ci, a, out);
+	return xp_create_pipelines(d, cache, n, ci, a, out);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateComputePipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
 	xp_device *d = xp_dev_of(dev);
+	int plain = xp_a6xx_ok && !atomic_load_explicit(&d->virt, memory_order_relaxed) && !d->dbuf;
+	for (uint32_t i = 0; plain && i < n; i++) plain = ci[i].stage.module != VK_NULL_HANDLE;
+	if (plain) return d->CreateComputePipelines(dev, cache, n, ci, a, out);
 	VkComputePipelineCreateInfo *c = malloc(n * sizeof(*c));
 	stage_fix *f = calloc(n, sizeof(*f));
 	xp_pl **pls = calloc(n, sizeof(*pls));
+	flags_fix *ff = d->dbuf ? calloc(n, sizeof(*ff)) : NULL;
 	VkResult r = VK_SUCCESS;
 	for (uint32_t i = 0; i < n; i++) {
 		c[i] = ci[i];
+		if (ff) ff[i].f = dbuf_flags(ci[i].pNext, &c[i].flags, &ff[i].keep);
 		pls[i] = ci[i].layout ? xp_map_get(&g_pls, H(ci[i].layout)) : NULL;
 		uint32_t one = 1;
-		int k = fix_stages(d, &ci[i].stage, &one, pls[i], &f[i], VK_PRIMITIVE_TOPOLOGY_POINT_LIST);
+		int k = fix_stages(d, &ci[i].stage, &one, pls[i], &f[i], VK_PRIMITIVE_TOPOLOGY_POINT_LIST, NULL);
 		if (k < 0) { r = VK_ERROR_OUT_OF_HOST_MEMORY; break; }
 		if (k) c[i].stage = f[i].st[0];
 	}
 	if (r == VK_SUCCESS) r = d->CreateComputePipelines(dev, cache, n, c, a, out);
-	if (r >= 0) record_pipes(out, n, pls, NULL);
+	if (r >= 0) record_pipes(d, out, n, pls, NULL);
 	for (uint32_t i = 0; i < n; i++) free_fix(d, &f[i]);
-	free(c); free(f); free(pls);
+	for (uint32_t i = 0; ff && i < n; i++) if (ff[i].f) ff[i].f->flags = ff[i].keep;
+	free(c); free(f); free(pls); free(ff);
 	return r;
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyPipeline(VkDevice dev, VkPipeline p, const VkAllocationCallbacks *a)
 {
 	xp_device *d = xp_dev_of(dev);
+	if (d->gpl && p && xp_gpl_destroy(d, p)) return;
+	if (!p || !atomic_load_explicit(&d->recs, memory_order_relaxed)) { d->DestroyPipeline(dev, p, a); return; }
 	xp_pipe *x = xp_map_del(&g_pipes, H(p));
+	if (x) { atomic_fetch_sub(&d->recs, 1); atomic_fetch_add(&g_pipe_gen, 1); }
 	if (x) for (uint32_t k = 0; k < x->cwe_nvar; k++) d->DestroyPipeline(dev, x->cwe_var[k], a);
 	if (x && x->cons) {
 		for (int k = 0; k < x->ncons; k++) if (x->cons_var[k]) d->DestroyPipeline(dev, x->cons_var[k], NULL);
-		xp_dru_free(x->cons);
+		clone_free(d, x->cons);
 	}
 	if (x && x->dru) {
 		uint64_t v = atomic_load(&x->dru_var);
 		if (v > 1) d->DestroyPipeline(dev, (VkPipeline)v, NULL);
-		xp_dru_free(x->dru);
+		clone_free(d, x->dru);
 	}
 	free(x);
 	d->DestroyPipeline(dev, p, a);
@@ -745,8 +986,11 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyPipeline(VkDevice dev, VkPipeline p,
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDescriptorUpdateTemplate(VkDevice dev, const VkDescriptorUpdateTemplateCreateInfo *ci, const VkAllocationCallbacks *a, VkDescriptorUpdateTemplate *out)
 {
 	xp_device *d = xp_dev_of(dev);
+	int push = ci->templateType == VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_PUSH_DESCRIPTORS; VkDescriptorUpdateTemplateCreateInfo c;
+	xp_pl *pl = push ? pl_of(ci->pipelineLayout) : NULL;
+	if (pl && ci->set < XP_MAX_SETS && pl->pd[ci->set]) { c = *ci; ci = &c; c.templateType = VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET; c.descriptorSetLayout = xp_pd_handle(pl->pd[ci->set]); }
 	VkResult r = d->CreateDescriptorUpdateTemplate(dev, ci, a, out);
-	if (r || ci->templateType != VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_PUSH_DESCRIPTORS) return r;
+	if (r || !push) return r;
 	xp_tmpl *t = malloc(sizeof(*t));
 	t->type = ci->templateType; t->n = ci->descriptorUpdateEntryCount; t->layout = ci->pipelineLayout; t->set = ci->set; t->bp = ci->pipelineBindPoint;
 	t->e = malloc(t->n * sizeof(*t->e)); memcpy(t->e, ci->pDescriptorUpdateEntries, t->n * sizeof(*t->e));
@@ -759,6 +1003,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyDescriptorUpdateTemplate(VkDevice de
 	xp_device *d = xp_dev_of(dev);
 	xp_tmpl *x = xp_map_del(&g_tmpls, H(t));
 	if (x) { free(x->e); free(x); }
+	atomic_fetch_add(&g_tmpl_gen, 1);
 	d->DestroyDescriptorUpdateTemplate(dev, t, a);
 }
 
@@ -767,110 +1012,132 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyDescriptorUpdateTemplate(VkDevice de
 static xp_cb *cb_of(VkCommandBuffer c)
 {
 	unsigned g = atomic_load_explicit(&g_cb_gen, memory_order_acquire);
-	if (tl_cb.k == H(c) && tl_cb.gen == g && tl_cb.v) return tl_cb.v;
-	xp_cb *cb = xp_map_get(&g_cbs, H(c));
-	if (cb) { tl_cb.k = H(c); tl_cb.gen = g; tl_cb.v = cb; return cb; }
-	xp_device *d = xp_dev_of_cmd(c);
-	if (!d) return NULL;
-	cb = calloc(1, sizeof(*cb)); cb->d = d;
-	xp_map_put(&g_cbs, H(c), cb);
+	xp_cb *cb;
+	if (tl_cb.k == H(c) && tl_cb.gen == g && tl_cb.v) cb = tl_cb.v;
+	else {
+		cb = xp_map_get(&g_cbs, H(c));
+		if (!cb) {
+			xp_device *d = xp_dev_of_cmd(c);
+			if (!d) return NULL;
+			cb = calloc(1, sizeof(*cb)); cb->d = d;
+			xp_map_put(&g_cbs, H(c), cb);
+		}
+		tl_cb.k = H(c); tl_cb.gen = g; tl_cb.v = cb;
+	}
+	cb->dirty = 1;
 	return cb;
 }
+
+void **xp_cb_cmi(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->cmi : NULL; }
+void **xp_cb_pushd(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->pushd : NULL; }
+void **xp_cb_dbuf(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->dbuf : NULL; }
 
 static void cb_recycle(xp_cb *cb)
 {
 	xp_device *d = cb->d;
+	if (!cb->dirty) return;
+	cb->dirty = 0;
 	for (int i = 0; i < cb->nowned; i++) vdsl_release(cb->owned[i].v, cb->owned[i].s);
+	if (cb->nowned) memset(cb->hash, 0, sizeof(cb->hash));
 	cb->nowned = 0;
 	if (cb->chunks) {
 		pthread_mutex_lock(&d->lock);
-		xp_chunk *last = cb->chunks; while (last->next) last = last->next;
-		last->next = d->free_chunks; d->free_chunks = cb->chunks;
+		for (xp_chunk *k = cb->chunks, *n; k; k = n) { xp_chunk **l = &d->free_chunks[k->size > XP_CHUNK]; n = k->next; k->next = *l; *l = k; }
 		pthread_mutex_unlock(&d->lock);
 	}
-	cb->chunks = NULL; cb->chunk = NULL; cb->have_slot = 0; cb->chunk_off = 0;
-	memset(cb->bp, 0, sizeof(cb->bp)); memset(cb->push, 0, sizeof(cb->push));
+	cb->chunks = NULL; cb->chunk = NULL; cb->have_slot = 0; cb->chunk_off = 0; cb->win = 0;
+	for (int i = 0; i < 2; i++) memset(&cb->bp[i], 0, offsetof(xp_bp, dyn));
+	memset(cb->push, 0, sizeof(cb->push));
 	cb->cwe_pipe = VK_NULL_HANDLE; cb->cwe_set = 0;
 	cb->dru_pipe = VK_NULL_HANDLE; cb->vp_out = 0;
 	cb->cons_pipe = VK_NULL_HANDLE; cb->vp0_set = 0;
+	free(cb->cmi); cb->cmi = NULL; cb->scr = NULL;
+}
+
+/* the pool's record; it lists the pool's command buffers, so a reset touches those only */
+static xp_pool *pool_of(VkCommandPool p, int make)
+{
+	xp_pool *x = xp_map_get(&g_pools, H(p));
+	if (x || !make) return x;
+	x = calloc(1, sizeof(*x)); pthread_mutex_init(&x->lock, NULL);	/* a pool is externally synchronized: no race to make it */
+	xp_map_put(&g_pools, H(p), x);
+	return x;
+}
+static void cb_unlink(xp_cb *cb)
+{
+	if (!cb->pool) return;
+	pthread_mutex_lock(&cb->pool->lock);
+	*cb->pprev = cb->pnext; if (cb->pnext) cb->pnext->pprev = cb->pprev;
+	pthread_mutex_unlock(&cb->pool->lock);
+	cb->pool = NULL;
+}
+
+static void cb_forget(xp_device *d, VkCommandBuffer c)
+{
+	xp_cb *cb = xp_map_del(&g_cbs, H(c));
+	xp_map_del(&g_cmd_dev, H(c));
+	atomic_fetch_add(&g_cb_gen, 1);
+	if (d->cond) xp_cond_forget(c);
+	if (cb) { cb_unlink(cb); cb_recycle(cb); free(cb->owned); free(cb->dbuf); xp_pd_cmd_free(cb->pushd); free(cb); }
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_AllocateCommandBuffers(VkDevice dev, const VkCommandBufferAllocateInfo *ai, VkCommandBuffer *out)
 {
 	xp_device *d = xp_dev_of(dev);
 	VkResult r = d->AllocateCommandBuffers(dev, ai, out);
-	if (r == VK_SUCCESS)
-		for (uint32_t i = 0; i < ai->commandBufferCount; i++) {
-			xp_map_put(&g_cmd_dev, H(out[i]), d);
-			xp_cb *cb = calloc(1, sizeof(*cb)); cb->d = d; cb->pool = ai->commandPool;
-			xp_cb *old = xp_map_get(&g_cbs, H(out[i]));
-			if (old) { atomic_fetch_add(&g_cb_gen, 1); cb_recycle(old); free(old->owned); free(old); }
-			xp_map_put(&g_cbs, H(out[i]), cb);
-		}
+	if (r != VK_SUCCESS) return r;
+	xp_pool *p = pool_of(ai->commandPool, 1);
+	for (uint32_t i = 0; i < ai->commandBufferCount; i++) {
+		if (xp_map_get(&g_cbs, H(out[i]))) cb_forget(d, out[i]);
+		xp_map_put(&g_cmd_dev, H(out[i]), d);
+		xp_cb *cb = calloc(1, sizeof(*cb)); cb->d = d; cb->pool = p; cb->handle = out[i];
+		pthread_mutex_lock(&p->lock);
+		cb->pnext = p->head; cb->pprev = &p->head; if (p->head) p->head->pprev = &cb->pnext; p->head = cb;
+		pthread_mutex_unlock(&p->lock);
+		xp_map_put(&g_cbs, H(out[i]), cb);
+	}
 	return r;
-}
-
-static void cb_forget(VkCommandBuffer c)
-{
-	xp_cb *cb = xp_map_del(&g_cbs, H(c));
-	xp_map_del(&g_cmd_dev, H(c));
-	atomic_fetch_add(&g_cb_gen, 1);
-	if (cb) { cb_recycle(cb); free(cb->owned); free(cb); }
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_FreeCommandBuffers(VkDevice dev, VkCommandPool pool, uint32_t n, const VkCommandBuffer *c)
 {
 	xp_device *d = xp_dev_of(dev);
 	d->FreeCommandBuffers(dev, pool, n, c);
-	for (uint32_t i = 0; i < n; i++) if (c[i]) cb_forget(c[i]);
-}
-
-typedef struct { VkCommandPool pool; int destroy; } pool_walk;
-static void for_pool(xp_device *d, VkCommandPool pool, int destroy)
-{
-	/* walk every tracked command buffer of the device; pools are reset rarely */
-	for (int si = 0; si < 16; si++) {
-		xp_map_shard *s = &g_cbs.s[si];
-		pthread_mutex_lock(&s->lock);
-		for (int bi = 0; bi < 256; bi++)
-			for (xp_map_ent **pe = &s->b[bi]; *pe;) {
-				xp_cb *cb = (*pe)->v;
-				if (cb->d == d && cb->pool == pool) {
-					cb_recycle(cb);
-					if (destroy) { atomic_fetch_add(&g_cb_gen, 1); xp_map_ent *e = *pe; *pe = e->next; xp_map_del(&g_cmd_dev, e->k); free(cb->owned); free(cb); free(e); continue; }
-				}
-				pe = &(*pe)->next;
-			}
-		pthread_mutex_unlock(&s->lock);
-	}
+	for (uint32_t i = 0; i < n; i++) if (c[i]) cb_forget(d, c[i]);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_ResetCommandPool(VkDevice dev, VkCommandPool pool, VkCommandPoolResetFlags f)
 {
 	xp_device *d = xp_dev_of(dev);
 	VkResult r = d->ResetCommandPool(dev, pool, f);
-	if (atomic_load_explicit(&d->virt, memory_order_relaxed)) for_pool(d, pool, 0);
+	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->pushd, memory_order_relaxed)) {
+		xp_pool *p = pool_of(pool, 0);
+		for (xp_cb *cb = p ? p->head : NULL; cb; cb = cb->pnext) cb_recycle(cb);
+	}
 	return r;
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyCommandPool(VkDevice dev, VkCommandPool pool, const VkAllocationCallbacks *a)
 {
 	xp_device *d = xp_dev_of(dev);
+	xp_pool *p = pool ? xp_map_del(&g_pools, H(pool)) : NULL;
+	while (p && p->head) cb_forget(d, p->head->handle);
+	if (p) { pthread_mutex_destroy(&p->lock); free(p); }
 	d->DestroyCommandPool(dev, pool, a);
-	if (pool) for_pool(d, pool, 1);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_BeginCommandBuffer(VkCommandBuffer c, const VkCommandBufferBeginInfo *bi)
 {
 	xp_device *d = xp_dev_of_cmd(c);
-	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->cwe, memory_order_relaxed) || d->unrestricted || d->conservative) { xp_cb *cb = cb_of(c); if (cb) cb_recycle(cb); }
+	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->pushd, memory_order_relaxed) || atomic_load_explicit(&d->cwe, memory_order_relaxed) || d->unrestricted || d->conservative || d->cmi) { xp_cb *cb = cb_of(c); if (cb) cb_recycle(cb); }
+	if (d->cond) xp_cond_begin(c, !!(bi->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT));
 	return d->BeginCommandBuffer(c, bi);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_ResetCommandBuffer(VkCommandBuffer c, VkCommandBufferResetFlags f)
 {
 	xp_device *d = xp_dev_of_cmd(c);
-	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->cwe, memory_order_relaxed) || d->unrestricted || d->conservative) { xp_cb *cb = cb_of(c); if (cb) cb_recycle(cb); }
+	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->pushd, memory_order_relaxed) || atomic_load_explicit(&d->cwe, memory_order_relaxed) || d->unrestricted || d->conservative || d->cmi) { xp_cb *cb = cb_of(c); if (cb) cb_recycle(cb); }
 	return d->ResetCommandBuffer(c, f);
 }
 
@@ -885,47 +1152,92 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdExecuteCommands(VkCommandBuffer c, uint3
 }
 
 /* ---- push-constant slots ---- */
-static xp_chunk *chunk_get(xp_device *d)
+static xp_chunk *chunk_get(xp_device *d, int large)
 {
 	pthread_mutex_lock(&d->lock);
-	xp_chunk *k = d->free_chunks;
-	if (k) d->free_chunks = k->next;
+	xp_chunk *k = d->free_chunks[large];
+	if (k) d->free_chunks[large] = k->next;
 	pthread_mutex_unlock(&d->lock);
 	if (k) { k->next = NULL; return k; }
-	k = calloc(1, sizeof(*k));
-	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, XP_CHUNK, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT };
+	k = calloc(1, sizeof(*k)); k->size = large ? 8 * XP_CHUNK : XP_CHUNK;
+	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, k->size, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT };
 	if (d->CreateBuffer(d->dev, &bi, NULL, &k->buf)) { free(k); return NULL; }
 	VkMemoryRequirements mr; d->GetBufferMemoryRequirements(d->dev, k->buf, &mr);
 	uint32_t t, want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 	for (t = 0; t < d->memprops.memoryTypeCount; t++) if ((mr.memoryTypeBits >> t & 1) && (d->memprops.memoryTypes[t].propertyFlags & want) == want) break;
 	VkMemoryAllocateInfo ma = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, t };
 	if (t == d->memprops.memoryTypeCount || d->AllocateMemory(d->dev, &ma, NULL, &k->mem) || d->BindBufferMemory(d->dev, k->buf, k->mem, 0) ||
-	    d->MapMemory(d->dev, k->mem, 0, XP_CHUNK, 0, (void **)&k->map)) { d->DestroyBuffer(d->dev, k->buf, NULL); free(k); return NULL; }
+	    d->MapMemory(d->dev, k->mem, 0, k->size, 0, (void **)&k->map)) { d->DestroyBuffer(d->dev, k->buf, NULL); if (k->mem) d->FreeMemory(d->dev, k->mem, NULL); free(k); return NULL; }
 	return k;
 }
 
-/* A new slot with the current push data. Returns 1 if the chunk changed (merged sets must be refilled). */
-static int push_slot(xp_cb *cb)
+static int scratch(xp_cb *cb, uint32_t bytes)
 {
-	xp_device *d = cb->d;
-	uint32_t sz = XP_PUSH_SLOT;
-	int changed = 0;
-	if (!cb->chunk || cb->chunk_off + sz > XP_CHUNK) {
-		xp_chunk *k = chunk_get(d);
-		if (!k) return 0;
-		k->next = cb->chunks; cb->chunks = k; cb->chunk = k; cb->chunk_off = 0; changed = 1;
+	if (!cb || bytes > XP_CHUNK) return -1;
+	if (!cb->scr || cb->scr_off + bytes > cb->scr->size) {
+		xp_chunk *k = chunk_get(cb->d, cb->scr != NULL);
+		if (!k) return -1;
+		k->next = cb->chunks; cb->chunks = k; cb->scr = k; cb->scr_off = 0;
 	}
-	cb->slot = cb->chunk_off; cb->chunk_off += sz;
-	memcpy(cb->chunk->map + cb->slot, cb->push, XP_MAX_PUSH);
-	cb->have_slot = 1;
-	return changed;
+	return 0;
+}
+int xp_cb_scratch(VkCommandBuffer c, uint32_t bytes, VkBuffer *buf, uint32_t *off)
+{
+	xp_cb *cb = cb_of(c);
+	if (scratch(cb, bytes)) return -1;
+	*buf = cb->scr->buf; *off = cb->scr_off; cb->scr_off += (bytes + 63) & ~63u;
+	return 0;
+}
+int xp_cb_descriptors(VkCommandBuffer c, uint32_t bytes, uint8_t **map, uint64_t *addr)
+{
+	xp_cb *cb = cb_of(c);
+	if (scratch(cb, bytes)) return -1;
+	xp_chunk *k = cb->scr;
+	if (__builtin_expect(!k->addr, 0) && !(k->addr = xp_pd_address(cb->d, k->buf))) return -1;
+	*map = k->map + cb->scr_off; *addr = k->addr + cb->scr_off; cb->scr_off += (bytes + 63) & ~63u;
+	return 0;
 }
 
+/* A new slot with the current push data. A command buffer's first buffer is one window, later ones eight. */
+static void push_slot(xp_cb *cb)
+{
+	if (!cb->chunk || cb->chunk_off + XP_PUSH_SLOT > cb->chunk->size) {
+		xp_chunk *k = chunk_get(cb->d, cb->chunk != NULL);
+		if (!k) return;
+		k->next = cb->chunks; cb->chunks = k; cb->chunk = k; cb->chunk_off = 0;
+	}
+	cb->slot = cb->chunk_off; cb->chunk_off += XP_PUSH_SLOT;
+	cb->win = cb->slot & ~(uint32_t)(XP_CHUNK - 1);
+	memcpy(cb->chunk->map + cb->slot, cb->push, XP_MAX_PUSH);
+	cb->have_slot = 1;
+}
+/* whether b's merged set shows the window with the current slot */
+static int win_ok(const xp_cb *cb, const xp_bp *b) { return b->merged_chunk == cb->chunk && b->merged_win == cb->win; }
+
 /* ---- set 3 ---- */
-static void own(xp_cb *cb, xp_vdsl *v, VkDescriptorSet s)
+static unsigned own_hash(const xp_vdsl *v, const VkDescriptorSet *src, const xp_chunk *k)
+{
+	uint64_t h = H(v) ^ H(k) * 31;
+	for (int i = 0; i < v->nsrc; i++) h = (h ^ H(src[i])) * 0x9e3779b97f4a7c15ull;
+	return (unsigned)(h >> 40) & (XP_HASH - 1);
+}
+static VkDescriptorSet own_find(const xp_cb *cb, const xp_vdsl *v, const VkDescriptorSet *src, const xp_chunk *k)
+{
+	for (int i = cb->hash[own_hash(v, src, k)]; i; i = cb->owned[i - 1].next) {
+		const xp_own *o = &cb->owned[i - 1];
+		if (o->v == v && o->chunk == k && !memcmp(o->src, src, v->nsrc * sizeof(*src))) return o->s;
+	}
+	return VK_NULL_HANDLE;
+}
+static void own(xp_cb *cb, xp_vdsl *v, VkDescriptorSet s, const VkDescriptorSet *src, xp_chunk *k)
 {
 	if (cb->nowned == cb->capowned) { cb->capowned = cb->capowned ? cb->capowned * 2 : 16; cb->owned = realloc(cb->owned, cb->capowned * sizeof(*cb->owned)); }
-	cb->owned[cb->nowned].v = v; cb->owned[cb->nowned].s = s; cb->nowned++;
+	xp_own *o = &cb->owned[cb->nowned++];
+	o->v = v; o->s = s; o->chunk = k; o->next = 0;
+	if (!v->reuse) return;
+	memcpy(o->src, src, v->nsrc * sizeof(*src));
+	int *h = &cb->hash[own_hash(v, src, k)];
+	o->next = *h; *h = cb->nowned;
 }
 
 static VkPipelineLayout handle_of(xp_pl *pl);
@@ -934,8 +1246,18 @@ static VkPipelineLayout handle_of(xp_pl *pl);
 static void push_index(xp_cb *cb, VkCommandBuffer c, xp_pl *pl)
 {
 	if (!cb->have_slot) return;
-	uint32_t idx = cb->slot / XP_PUSH_SLOT;
+	uint32_t idx = (cb->slot - cb->win) / XP_PUSH_SLOT;
 	cb->d->CmdPushConstants(c, handle_of(pl), pl->push_stages, 0, 4, &idx);
+}
+
+/* sets of one layout can be read as the other's */
+static int dsl_same(const xp_dsl *a, const xp_dsl *b)
+{
+	if (a == b) return 1;
+	if (!a || !b || a->n != b->n) return 0;
+	for (uint32_t i = 0; i < a->n; i++)
+		if (a->b[i].binding != b->b[i].binding || a->b[i].descriptorType != b->b[i].descriptorType || a->b[i].descriptorCount != b->b[i].descriptorCount) return 0;
+	return 1;
 }
 
 static void materialize(xp_cb *cb, VkCommandBuffer c, int bpi, xp_pl *pl)
@@ -950,20 +1272,27 @@ static void materialize(xp_cb *cb, VkCommandBuffer c, int bpi, xp_pl *pl)
 	}
 	xp_vdsl *v = pl->v;
 	if (v->push && !cb->have_slot) push_slot(cb);
-	VkDescriptorSet m = vdsl_alloc(d, v);
+	xp_chunk *mk = v->push ? cb->chunk : NULL;
+	/* sets left from another layout are not this pipeline's: the app binds its own before it draws */
+	VkDescriptorSet src3[XP_MAX_SETS - XP_VSET];
+	for (int i = 0; i < v->nsrc; i++) src3[i] = b->set[XP_VSET + i] && dsl_same(b->setd[XP_VSET + i], v->srcd[i]) ? b->set[XP_VSET + i] : VK_NULL_HANDLE;
+	/* a bound set may not change until the command buffer is done, so the same sets make the same merged set */
+	VkDescriptorSet m = v->reuse ? own_find(cb, v, src3, mk) : VK_NULL_HANDLE;
+	if (m) goto bind;
+	m = vdsl_alloc(d, v);
 	if (!m) return;
-	own(cb, v, m);
+	own(cb, v, m, src3, mk);
 	/* copies from the app's sets (and push-descriptor contents from the previous merged set) */
 	VkCopyDescriptorSet cp[256]; uint32_t ncp = 0;
 	VkWriteDescriptorSet w[1]; uint32_t nw = 0;
 	VkDescriptorBufferInfo pbi;
 	if (v->push && cb->chunk) {
-		pbi = (VkDescriptorBufferInfo){ cb->chunk->buf, 0, XP_CHUNK };
-		w[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, m, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, NULL, &pbi };
+		pbi = (VkDescriptorBufferInfo){ cb->chunk->buf, v->uab ? cb->win : 0, XP_CHUNK };
+		w[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, m, 0, 0, 1, v->uab ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, NULL, &pbi };
 	}
 	for (int si = 0; si < v->nsrc; si++) {
-		int s = XP_VSET + si; const xp_dsl *l = v->srcd[si];
-		VkDescriptorSet src = b->set[s]; uint32_t sbase = 0;
+		const xp_dsl *l = v->srcd[si];
+		VkDescriptorSet src = src3[si]; uint32_t sbase = 0;
 		if (l->is_push) {
 			/* contents pushed earlier live in the previous merged set if it has this layout at the same index */
 			src = VK_NULL_HANDLE;
@@ -982,10 +1311,12 @@ static void materialize(xp_cb *cb, VkCommandBuffer c, int bpi, xp_pl *pl)
 		}
 	}
 	d->UpdateDescriptorSets(d->dev, nw, w, ncp, cp);
-	b->merged = m; b->merged_v = v; b->merged_chunk = cb->chunk; b->merged_pl = pl;
-	uint32_t dyn[(XP_MAX_SETS - XP_VSET) * XP_MAX_DYN], nd = 0;
+bind:
+	b->merged = m; b->merged_v = v; b->merged_chunk = cb->chunk; b->merged_win = cb->win; b->merged_pl = pl;
+	uint32_t dyn[(XP_MAX_SETS - XP_VSET) * XP_MAX_DYN + 1], nd = 0;
+	if (v->push && !v->uab) dyn[nd++] = cb->win;
 	for (int s = XP_VSET; s < pl->nsets; s++)
-		for (uint32_t k = 0; k < pl->ndyn[s] && k < XP_MAX_DYN; k++) dyn[nd++] = b->set[s] && k < b->ndyn[s] ? b->dyn[s][k] : 0;
+		for (uint32_t k = 0; k < pl->ndyn[s] && k < XP_MAX_DYN; k++) dyn[nd++] = src3[s - XP_VSET] && k < b->ndyn[s] ? b->dyn[s][k] : 0;
 	d->CmdBindDescriptorSets(c, bp_of(bpi), handle_of(pl), XP_VSET, 1, &m, nd, dyn);
 	b->phys = K_VIRT;
 	if (pl->push_virt) push_index(cb, c, pl);
@@ -1008,6 +1339,7 @@ static __attribute__((noinline)) void bind_sets_slow(VkCommandBuffer c, VkPipeli
 	xp_device *d = xp_dev_of_cmd(c);
 	int bpi = bp_index(bp);
 	if (!atomic_load_explicit(&d->virt, memory_order_relaxed) || bpi < 0) { d->CmdBindDescriptorSets(c, bp, layout, first, n, sets, ndyn, dyn); return; }
+	if (first + n <= XP_VSET) { d->CmdBindDescriptorSets(c, bp, layout, first, n, sets, ndyn, dyn); return; }	/* the driver's own */
 	xp_cb *cb = cb_of(c); xp_pl *pl = pl_of(layout);
 	if (!cb || !pl) { d->CmdBindDescriptorSets(c, bp, layout, first, n, sets, ndyn, dyn); return; }
 	xp_bp *b = &cb->bp[bpi];
@@ -1020,7 +1352,7 @@ static __attribute__((noinline)) void bind_sets_slow(VkCommandBuffer c, VkPipeli
 	for (uint32_t i = lo_n; i < n; i++) {
 		uint32_t s = first + i;
 		if (s >= XP_MAX_SETS) break;
-		b->set[s] = sets[i]; b->ndyn[s] = pl->ndyn[s] < XP_MAX_DYN ? pl->ndyn[s] : XP_MAX_DYN;
+		b->set[s] = sets[i]; b->setd[s] = pl->dsl[s]; b->ndyn[s] = pl->ndyn[s] < XP_MAX_DYN ? pl->ndyn[s] : XP_MAX_DYN;
 		for (uint32_t k = 0; k < pl->ndyn[s]; k++, dp++) if (k < XP_MAX_DYN && dp < ndyn) b->dyn[s][k] = dyn[dp];
 	}
 	if (!pl->virt) b->native_layout = layout;
@@ -1034,10 +1366,7 @@ static VkPipeline dru_get(xp_device *d, xp_pipe *x)
 	if (v) return v == 1 ? VK_NULL_HANDLE : (VkPipeline)v;
 	const VkPipelineShaderStageCreateInfo *fs = xp_dru_fs(x->dru);
 	const uint32_t *code = NULL; size_t nw = 0;
-	xp_module *xm = fs->module ? xp_map_get(&g_modules, H(fs->module)) : NULL;
-	if (xm) { code = xm->code; nw = xm->n; }
-	for (const VkBaseInStructure *s = fs->pNext; s && !code; s = s->pNext)
-		if (s->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) { code = ((const VkShaderModuleCreateInfo *)s)->pCode; nw = ((const VkShaderModuleCreateInfo *)s)->codeSize / 4; }
+	if (!stage_code(fs, &code, &nw)) code = NULL;
 	VkShaderModule m = VK_NULL_HANDLE; VkPipeline p = VK_NULL_HANDLE; VkResult r = VK_ERROR_UNKNOWN;
 	uint32_t *nc = NULL; size_t nn = 0;
 	int k = code ? xpvk_add_frag_depth(code, nw, fs->pName, &nc, &nn) : -1;
@@ -1049,7 +1378,7 @@ static VkPipeline dru_get(xp_device *d, xp_pipe *x)
 	if (k >= 0) {
 		xp_dru_ci vc; xp_dru_build(x->dru, m, &vc);
 		t_dru_inner = 1;
-		r = xp_CreateGraphicsPipelines(d->dev, device_cache(d), 1, &vc.ci, NULL, &p);
+		r = xp_CreateGraphicsPipelines(d->dev, xp_device_cache(d), 1, &vc.ci, NULL, &p);
 		t_dru_inner = 0;
 	}
 	if (m) xp_DestroyShaderModule(d->dev, m, NULL);
@@ -1067,7 +1396,7 @@ static __attribute__((noinline)) void bind_pipeline_slow(VkCommandBuffer c, VkPi
 	xp_device *d = xp_dev_of_cmd(c);
 	int bpi = bp_index(bp);
 	if (bpi == 0 && (atomic_load_explicit(&d->cwe, memory_order_relaxed) || d->unrestricted || d->conservative)) {
-		xp_cb *cb = cb_of(c); xp_pipe *x = xp_map_get(&g_pipes, H(p));
+		xp_cb *cb = cb_of(c); xp_pipe *x = pipe_of(p);
 		VkPipeline use = p;
 		if (cb) {
 			cb->cwe_pipe = x && x->cwe_n ? p : VK_NULL_HANDLE;
@@ -1083,21 +1412,24 @@ static __attribute__((noinline)) void bind_pipeline_slow(VkCommandBuffer c, VkPi
 		d->CmdBindPipeline(c, bp, use);
 	} else d->CmdBindPipeline(c, bp, p);
 	if (!atomic_load_explicit(&d->virt, memory_order_relaxed) || bpi < 0) return;
-	xp_cb *cb = cb_of(c); xp_pipe *x = xp_map_get(&g_pipes, H(p));
-	if (!cb || !x) return;
+	xp_cb *cb = cb_of(c); xp_pipe *x = pipe_of(p);
+	if (!cb) return;
 	xp_bp *b = &cb->bp[bpi];
-	b->pipe_kind = x->kind; b->pipe_pl = x->pl;
+	if (!x || x->kind != K_VIRT) {	/* a native layout */
+		b->pipe_kind = K_NATIVE; b->pipe_pl = NULL;
+		if (b->phys != K_VIRT) return;
+	} else { b->pipe_kind = K_VIRT; b->pipe_pl = x->pl; }
 	int have3 = 0;
 	for (int s = XP_VSET; s < XP_MAX_SETS; s++) have3 |= b->set[s] != VK_NULL_HANDLE;
-	if (x->kind == K_VIRT) {
-		int need = b->phys != K_VIRT || b->merged_v != x->pl->v || (x->pl->v->push && b->merged_chunk != cb->chunk);
+	if (b->pipe_kind == K_VIRT) {
+		int need = b->phys != K_VIRT || b->merged_v != x->pl->v || (x->pl->v->push && !win_ok(cb, b));
 		if (need && (have3 || x->pl->v->push)) materialize(cb, c, bpi, x->pl);
 		else if (!need) {
 			/* push-constant compatibility follows the layouts' push ranges (stages): give this layout the index */
 			if (x->pl->push_virt && b->merged_pl != x->pl) push_index(cb, c, x->pl);
 			b->merged_pl = x->pl;
 		}
-	} else if (b->phys == K_VIRT && have3) materialize(cb, c, bpi, NULL);
+	} else if (have3) materialize(cb, c, bpi, NULL);
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_CmdSetColorWriteEnableEXT(VkCommandBuffer c, uint32_t n, const VkBool32 *en)
@@ -1109,7 +1441,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdSetColorWriteEnableEXT(VkCommandBuffer c
 	uint32_t m = ~0u;
 	for (uint32_t i = 0; i < n && i < 32; i++) if (!en[i]) m &= ~(1u << i);
 	cb->cwe_mask = m; cb->cwe_set = 1;
-	xp_pipe *x = cb->cwe_pipe ? xp_map_get(&g_pipes, H(cb->cwe_pipe)) : NULL;
+	xp_pipe *x = cb->cwe_pipe ? pipe_of(cb->cwe_pipe) : NULL;
 	if (x) d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, cwe_pick(x, cb->cwe_pipe, m));
 }
 
@@ -1129,7 +1461,7 @@ static void vp_update(xp_device *d, VkCommandBuffer c, xp_cb *cb, uint32_t m)
 	int was = cb->vp_out != 0;
 	cb->vp_out = m;
 	if (was == (m != 0) || !cb->dru_pipe) return;
-	xp_pipe *x = xp_map_get(&g_pipes, H(cb->dru_pipe));
+	xp_pipe *x = pipe_of(cb->dru_pipe);
 	if (!x || !x->dru || x->dru_static) return;
 	VkPipeline v = m ? dru_get(d, x) : VK_NULL_HANDLE;
 	d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, v ? v : cb->dru_pipe);
@@ -1140,7 +1472,7 @@ static void vp0_update(xp_device *d, VkCommandBuffer c, xp_cb *cb, const VkViewp
 	int same = cb->vp0_set && cb->vp0.x == v->x && cb->vp0.y == v->y && cb->vp0.width == v->width && cb->vp0.height == v->height;
 	cb->vp0 = *v; cb->vp0_set = 1;
 	if (same || !cb->cons_pipe) return;
-	xp_pipe *x = xp_map_get(&g_pipes, H(cb->cons_pipe));
+	xp_pipe *x = pipe_of(cb->cons_pipe);
 	if (!x || !x->cons || x->cons_static) return;
 	VkPipeline p = cons_get(d, x, v);
 	d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, p ? p : cb->cons_pipe);
@@ -1170,14 +1502,14 @@ static void push_common(xp_cb *cb, VkCommandBuffer c, xp_pl *pl, VkShaderStageFl
 {
 	if (off + size > XP_MAX_PUSH) size = off < XP_MAX_PUSH ? XP_MAX_PUSH - off : 0;
 	memcpy(cb->push + off, data, size);
-	int chunk_changed = push_slot(cb);
+	push_slot(cb);
 	for (int bpi = 0; bpi < 2; bpi++) {
 		int want = bpi ? !!(stages & VK_SHADER_STAGE_COMPUTE_BIT) : !!(stages & ~VK_SHADER_STAGE_COMPUTE_BIT);
 		if (!want) continue;
 		xp_bp *b = &cb->bp[bpi];
 		xp_pl *auth = authority(b, pl);
 		if (!auth || !auth->push_virt) continue;
-		if (b->phys == K_VIRT && b->merged_v == auth->v && !chunk_changed && b->merged_chunk == cb->chunk) push_index(cb, c, auth);
+		if (b->phys == K_VIRT && b->merged_v == auth->v && win_ok(cb, b)) push_index(cb, c, auth);
 		else materialize(cb, c, bpi, auth);
 	}
 }
@@ -1210,7 +1542,8 @@ static __attribute__((noinline)) void push_desc_slow(VkCommandBuffer c, VkPipeli
 {
 	xp_device *d = xp_dev_of_cmd(c);
 	int bpi = bp_index(bp);
-	xp_pl *pl = atomic_load_explicit(&d->virt, memory_order_relaxed) && bpi >= 0 ? pl_of(layout) : NULL; xp_cb *cb;
+	xp_pl *pl = bpi >= 0 ? pl_of(layout) : NULL; xp_cb *cb;
+	if (pl && set < XP_MAX_SETS && pl->pd[set] && !(pl->virt && set >= XP_VSET)) { xp_pd_push(d, c, bpi, layout, pl->pd[set], set, nw, w); return; }
 	if (!pl || !pl->virt || set < XP_VSET || !(cb = cb_of(c))) { d->CmdPushDescriptorSet(c, bp, layout, set, nw, w); return; }
 	push_desc_virt(cb, c, bpi, pl, set, nw, w);
 }
@@ -1218,9 +1551,12 @@ static __attribute__((noinline)) void push_desc_slow(VkCommandBuffer c, VkPipeli
 static __attribute__((noinline)) void push_desc_tmpl_slow(VkCommandBuffer c, VkDescriptorUpdateTemplate tm, VkPipelineLayout layout, uint32_t set, const void *data)
 {
 	xp_device *d = xp_dev_of_cmd(c);
-	xp_tmpl *t = atomic_load_explicit(&d->virt, memory_order_relaxed) ? xp_map_get(&g_tmpls, H(tm)) : NULL;
+	static _Thread_local tl_ent tl; unsigned g = atomic_load_explicit(&g_tmpl_gen, memory_order_acquire) + 1;
+	if (tl.k != H(tm) || tl.gen != g) { tl.v = xp_map_get(&g_tmpls, H(tm)); tl.k = H(tm); tl.gen = tl.v ? g : 0; }
+	xp_tmpl *t = tl.v;
 	xp_pl *pl = t ? pl_of(layout) : NULL; xp_cb *cb;
 	int bpi = t ? bp_index(t->bp) : -1;
+	if (pl && bpi >= 0 && set < XP_MAX_SETS && pl->pd[set] && !(pl->virt && set >= XP_VSET)) { xp_pd_push_template(d, c, bpi, layout, pl->pd[set], set, tm, data); return; }
 	if (!pl || !pl->virt || set < XP_VSET || bpi < 0 || !(cb = cb_of(c))) { d->CmdPushDescriptorSetWithTemplate(c, tm, layout, set, data); return; }
 	/* decode the template into writes */
 	uint32_t total = 0;
@@ -1281,13 +1617,13 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdPushConstants(VkCommandBuffer c, VkPipel
 
 static VKAPI_ATTR void VKAPI_CALL xp_CmdPushDescriptorSet(VkCommandBuffer c, VkPipelineBindPoint bp, VkPipelineLayout layout, uint32_t set, uint32_t nw, const VkWriteDescriptorSet *w)
 {
-	XP_FAST(1) { d->CmdPushDescriptorSet(c, bp, layout, set, nw, w); return; }
+	XP_FAST(!atomic_load_explicit(&d->pushd, memory_order_relaxed)) { d->CmdPushDescriptorSet(c, bp, layout, set, nw, w); return; }
 	push_desc_slow(c, bp, layout, set, nw, w);
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_CmdPushDescriptorSetWithTemplate(VkCommandBuffer c, VkDescriptorUpdateTemplate tm, VkPipelineLayout layout, uint32_t set, const void *data)
 {
-	XP_FAST(1) { d->CmdPushDescriptorSetWithTemplate(c, tm, layout, set, data); return; }
+	XP_FAST(!atomic_load_explicit(&d->pushd, memory_order_relaxed)) { d->CmdPushDescriptorSetWithTemplate(c, tm, layout, set, data); return; }
 	push_desc_tmpl_slow(c, tm, layout, set, data);
 }
 #undef XP_FAST
@@ -1338,8 +1674,10 @@ void xp_virt_device_destroy(xp_device *d)
 		free(v->pools); free(v->free); free(v);
 	}
 	d->vdsls = NULL;
-	for (xp_chunk *k = d->free_chunks, *n; k; k = n) { n = k->next; d->DestroyBuffer(d->dev, k->buf, NULL); d->FreeMemory(d->dev, k->mem, NULL); free(k); }
-	d->free_chunks = NULL;
+	for (int i = 0; i < 2; i++) {
+		for (xp_chunk *k = d->free_chunks[i], *n; k; k = n) { n = k->next; d->DestroyBuffer(d->dev, k->buf, NULL); d->FreeMemory(d->dev, k->mem, NULL); free(k); }
+		d->free_chunks[i] = NULL;
+	}
 }
 
 PFN_vkVoidFunction xp_virt_proc(const char *n)

@@ -97,8 +97,8 @@
 ; variants)
 0xab9d82d6=1
 ; Verified on the A660 with vkexttest (2026-12-16): VK_EXT_fragment_shader_interlock (the compiler rejects interlock;
-; xpvk strips it, the A660 already orders overlapping fragments of a pixel: no lost update over 4096 overlapping
-; read-modify-write draws), VK_KHR_compute_shader_derivatives, VK_KHR_shader_quad_control,
+; xpvk strips it and sets the primitive order for shaders that write buffers; images keep the hardware's order, which is
+; nearly exact: xpvk/spv_hints.c), VK_KHR_compute_shader_derivatives, VK_KHR_shader_quad_control,
 ; VK_KHR_shader_maximal_reconvergence, VK_KHR_shader_subgroup_uniform_control_flow, VK_EXT_legacy_vertex_attributes,
 ; VK_EXT_border_color_swizzle (the sampler swizzles the border itself), VK_EXT_map_memory_placed (range variant off)
 0xe52d692a=1
@@ -118,6 +118,40 @@
 ; VK_EXT_conservative_rasterization (the A660 has none; xpvk/bary.c: overestimation through a geometry shader made per
 ; viewport; triangles only, as reported in the properties)
 0x2044c68a=1
+;
+; Hidden on the A660 by the driver, checked pixel by pixel on the phone (2026-12-24, claude/tools/xpvk-test)
+; Work as they are: VK_KHR_maintenance8, VK_KHR_maintenance9, VK_KHR_pipeline_binary, VK_KHR_deferred_host_operations,
+; VK_EXT_subpass_merge_feedback, VK_EXT_fragment_density_map_offset, VK_EXT_device_address_binding_report,
+; VK_NV_compute_shader_derivatives
+0x29391598=1
+0x29391599=1
+0x5dc719d8=1
+0x11baa7bd=1
+0x9a660a04=1
+0x82034f3b=1
+0x96ad85ea=1
+0x5d3b97f8=1
+; Supplied by xpvk (without it they crash, do nothing or draw wrong):
+; VK_EXT_conditional_rendering (a6xx.c)
+0x7e2f3488=1
+; VK_EXT_rasterization_order_attachment_access (a6xx.c, lr.c)
+0xf3f8f4ca=1
+; VK_EXT_descriptor_buffer (dbuf.c)
+0x7d43610d=1
+; VK_EXT_graphics_pipeline_library, VK_KHR_pipeline_library (gpl.c)
+0xdd2848a2=1
+0x382af611=1
+; VK_KHR_copy_memory_indirect (cmi.c)
+0x8c4cbe7f=1
+; VK_EXT_vertex_attribute_robustness (spv_vattr.c)
+0xe8a9fe46=1
+; VK_EXT_image_compression_control (lr.c; not the swapchain variant)
+0x73210434=1
+; VK_EXT_image_drm_format_modifier (hal.c leaves out a modifier the driver lists but does not keep)
+0x65da44ed=1
+; Not to be enabled: VK_KHR_cooperative_matrix (compiling one takes all memory: kernel panic), mesh shaders, ray tracing,
+; 64-bit atomics, optical flow, tile shading, tensors (no hardware), VK_KHR_shader_untyped_pointers and
+; VK_KHR_shader_bfloat16 (compiler), VK_QCOM_filter_cubic_weights, VK_ANDROID_external_format_resolve (wrong results)
 ;
 ; maxPushConstantsSize 256 (the A660 compiler takes 128: offsets >= 128 are served by xpvk)
 0xa2eb45d3=256

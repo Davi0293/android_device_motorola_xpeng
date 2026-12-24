@@ -12,15 +12,22 @@ cc_library_shared {
     compile_multilib: "64",	// the 863.1 driver is 64-bit only
     srcs: [
         "hal.c",
+        "a6xx.c",
+        "cmi.c",
+        "dbuf.c",
+        "gpl.c",
         "virt.c",
         "ext.c",
         "lr.c",
+        "pushd.c",
         "dru.c",
         "bary.c",
         "spv.c",
         "spv_8bit.c",
+        "spv_int64.c",
         "spv_hints.c",
         "spv_remap.c",
+        "spv_vattr.c",
     ],
     cflags: [
         "-Wall",
