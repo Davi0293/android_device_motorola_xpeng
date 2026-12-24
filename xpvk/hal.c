@@ -365,6 +365,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 			SET_ON(((VkPhysicalDeviceUniformBufferStandardLayoutFeatures *)s)->uniformBufferStandardLayout); std_ubo = 1;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES && !have16) {
 			SET_ON(((VkPhysicalDeviceVulkan11Features *)s)->storageBuffer16BitAccess); have16 = 1;
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_COMPRESSION_CONTROL_SWAPCHAIN_FEATURES_EXT && nrestore < 15) {
+			/* libvulkan reports it by itself once the driver has VK_EXT_image_compression_control, and hands it on:
+			 * the driver refuses the device (ANGLE asks for it) */
+			VkBool32 *f = &((VkPhysicalDeviceImageCompressionControlSwapchainFeaturesEXT *)s)->imageCompressionControlSwapchain;
+			restore[nrestore] = f; saved[nrestore++] = *f; *f = VK_FALSE;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES && !have16) {
 			SET_ON(((VkPhysicalDevice16BitStorageFeatures *)s)->storageBuffer16BitAccess); have16 = 1;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES) {
