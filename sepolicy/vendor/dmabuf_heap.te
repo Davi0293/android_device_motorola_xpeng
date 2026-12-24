@@ -61,3 +61,9 @@ allow {
     vendor_wfdvndservice
     vendor_wifidisplayhalservice_qti
 } { dmabuf_heap_device dmabuf_system_heap_device }:chr_file r_file_perms;
+
+# Fingerprint HAL (Egis / FPC / Goodix) allocates QSEECom IPC and TA buffers via DMA-BUF heaps
+allow hal_fingerprint_default {
+    vendor_dmabuf_qseecom_heap_device
+    vendor_dmabuf_qseecom_ta_heap_device
+}:chr_file r_file_perms;
