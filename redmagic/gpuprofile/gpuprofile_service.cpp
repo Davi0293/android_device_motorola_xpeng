@@ -9,6 +9,8 @@
 //  2. xpeng's Adreno 863.1 driver reads the profile over HIDL, vendor.qti.qspmhal@1.0::IQspmhal, when it creates a
 //     GLES or Vulkan context. AOSPA's QSPM HAL only speaks AIDL.
 // This service provides both. A game only ever gets its own profile: the caller's pid decides, not the argument.
+//
+// It also lets the heat protection follow the performance mode (Eco, Balanced, Rise, Diablo), see followThermalProfile().
 
 #define LOG_TAG "gpuprofile-xpeng"
 
@@ -20,18 +22,23 @@
 #include <android/binder_status.h>
 #include <cutils/ashmem.h>
 #include <cutils/native_handle.h>
+#include <cutils/properties.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <hidl/HidlTransportSupport.h>
 #include <hwbinder/IPCThreadState.h>
 #include <log/log.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vendor/qti/qspmhal/1.0/IQspmhal.h>
 
+#include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -183,12 +190,44 @@ struct GpuProfile : public IQspmhal {
 
 }  // namespace
 
+// ---- 3. Performance mode -> thermal-engine profile
+// The active game profile (system_ext/etc/cube) writes a number to the kernel bridge, 0 when it ends.
+// thermal-engine restarts with thermal-engine-xpeng-<name>.conf when vendor.xpeng.thermal_active changes.
+
+constexpr const char* kThermalNode = "/sys/kernel/ifas/thermal_profile";
+constexpr const char* kThermalNames[] = {"", "cool", "balanced", "gaming", "performance"};
+
+static void followThermalProfile() {
+    const int fd = open(kThermalNode, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        ALOGE("cannot open %s: %s", kThermalNode, strerror(errno));
+        return;
+    }
+    int last = -1;
+    for (;;) {
+        char buf[16] = {};
+        const int profile = pread(fd, buf, sizeof(buf) - 1, 0) > 0 ? atoi(buf) : 0;
+        if (profile != last && profile >= 0 && profile < static_cast<int>(std::size(kThermalNames))) {
+            char name[PROPERTY_VALUE_MAX];
+            if (profile == 0) property_get("persist.vendor.xpeng.thermal_profile", name, "balanced");
+            else strlcpy(name, kThermalNames[profile], sizeof(name));
+            if (property_set("vendor.xpeng.thermal_active", name) != 0) ALOGE("cannot set thermal profile %s", name);
+            else ALOGI("thermal profile: %s", name);
+            last = profile;
+        }
+        pollfd p{fd, POLLPRI | POLLERR, 0};
+        poll(&p, 1, -1);
+        usleep(500 * 1000);  // switching between a game and another app writes several times
+    }
+}
+
 int main() {
     if (DIR* d = opendir(kProfileDir)) {
         while (const dirent* e = readdir(d))
             if (e->d_name[0] != '.') ALOGI("stored: %s", e->d_name);
         closedir(d);
     }
+    std::thread(followThermalProfile).detach();
     ABinderProcess_setThreadPoolMaxThreadCount(1);
     ABinderProcess_startThreadPool();
     if (!registerSnapdragonServices()) return 1;

@@ -117,6 +117,7 @@ on boot
     chown system system /sys/kernel/ifas/cpu_max_freq_limit_cluster2
     chown system system /sys/kernel/ifas/cpu_min_freq_limit_cluster3
     chown system system /sys/kernel/ifas/cpu_max_freq_limit_cluster3
+    chown system system /sys/kernel/ifas/thermal_profile
     chown system system /sys/nbia/sched_nbia_render_tid_array
     chown system system /sys/nbia/sched_nbia_loaded_tid
     chown system system /sys/nbia/sched_prio_adjusted_info

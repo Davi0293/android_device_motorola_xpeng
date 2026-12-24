@@ -74,6 +74,13 @@
 (allow vendor_hal_qspmhal_default appdomain (dir (search)))
 (allow vendor_hal_qspmhal_default appdomain (file (getattr open read)))
 (dontaudit vendor_hal_qspmhal_default domain (dir (search)))
+; It switches the thermal profile when the active game profile changes (/sys/kernel/ifas/thermal_profile)
+(allow vendor_hal_qspmhal_default sysfs_kernel_ifas (dir (search)))
+(allow vendor_hal_qspmhal_default sysfs_kernel_ifas (file (getattr open read)))
+(allow vendor_hal_qspmhal_default property_socket_202604 (sock_file (write)))
+(allow vendor_hal_qspmhal_default init_202604 (unix_stream_socket (connectto)))
+(allow vendor_hal_qspmhal_default vendor_xpeng_thermal_prop (property_service (set)))
+(allow vendor_hal_qspmhal_default vendor_xpeng_thermal_prop (file (getattr map open read)))
 
 ; --- Frame generation (framegen/framegen_service.cpp), runs in the video processor service's domain ---
 ; gppservice reads persist.vendor.gpp.gamecore.enable
