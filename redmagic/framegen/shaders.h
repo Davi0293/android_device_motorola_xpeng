@@ -52,6 +52,7 @@ uniform int useLast;
 uniform float finest;           // last step of the refinement, level pixels
 uniform float smoothness;
 layout(rgba16f, binding = 0) writeonly uniform highp image2D M;
+layout(std430, binding = 1) writeonly buffer Stats { uint moved; uint still; uint cells; uint rough; };
 vec2 inv, scale, centre;
 const vec2 at8[8] = vec2[8](vec2(-3, -3), vec2(1, -3), vec2(-1, -1), vec2(3, -1), vec2(-3, 1), vec2(1, 1), vec2(-1, 3), vec2(3, 3));
 float cost(vec2 h) {            // h in level pixels
@@ -65,6 +66,7 @@ float cost(vec2 h) {            // h in level pixels
 void main() {
     ivec2 c = ivec2(gl_GlobalInvocationID.xy), grid = imageSize(M);
     if (c.x >= grid.x || c.y >= grid.y) return;
+    if (first == 1 && c == ivec2(0)) { moved = 0u; still = 0u; cells = 0u; rough = 0u; }    // for kVote
     vec2 size = vec2(textureSize(A, 0));
     inv = 1.0 / size; scale = size / full; centre = vec2(c) * 4.0 + 2.0;
     vec2 best = vec2(0.0);
@@ -81,6 +83,7 @@ void main() {
         vec2 mid = textureLod(P, u, 0.0).xy * scale;
         for (int i = 0; i < 9; i++) {
             vec2 h = textureLod(P, u + at[i] * pp, 0.0).xy * scale;
+            if (i > 0 && (h == mid || h == best)) continue;
             float s = cost(h) + smoothness * length(h - mid);
             if (s < bestCost) { bestCost = s; best = h; }
         }
@@ -89,9 +92,9 @@ void main() {
             float s = cost(h) + smoothness * length(h - mid);
             if (s < bestCost) { bestCost = s; best = h; }
         }
-        for (float r = 0.5; r >= finest; r *= 0.5) {
+        for (float r = 0.5; r >= finest && bestCost > 0.003; r *= 0.5) {
             vec2 o = best;
-            for (int i = 1; i < 9; i++) {
+            for (int i = 1; i < 5; i++) {
                 vec2 h = o + at[i] * r;
                 float s = cost(h) + smoothness * length(h - mid);
                 if (s < bestCost) { bestCost = s; best = h; }
@@ -132,6 +135,7 @@ void main() {
         v[i] = texelFetch(P, clamp(c + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), grid - 1), 0).xy * scale;
     vec2 best = v[4]; float bestScore = 1e9, bestCost = 0.0, apart = 0.0;
     for (int i = 0; i < 9; i++) {
+        if (i != 4 && v[i] == v[4]) continue;          // the same vector, the same score
         float far = 0.0;
         for (int j = 0; j < 9; j++) far += min(length(v[i] - v[j]), 4.0);
         if (i == 4) apart = far / 8.0;
@@ -203,11 +207,14 @@ void main() {
     OUT(o) R"(
 const vec2 ring[8] = vec2[8](vec2(-2, -2), vec2(2, -2), vec2(-2, 2), vec2(2, 2), vec2(-4, 0), vec2(4, 0), vec2(0, -4), vec2(0, 4));
 void main() {
-    mediump vec3 a0 = at(A, uv), b0 = at(B, uv), c = mix(a0, b0, t);
-    if (cut == 1) { show(t < 0.5 ? a0 : b0); return; }
+    if (cut == 1) { show(t < 0.5 ? at(A, uv) : at(B, uv)); return; }
     vec2 h = textureLod(V, uv, 0.0).xy * 2.0 / full, pa = uv - h * t, pb = uv + h * (1.0 - t);
-    mediump vec3 a = at(A, pa), b = at(B, pb);
-    mediump vec3 med = max(min(a, b), min(max(a, b), c)), m = mix(a, b, t);
+    mediump vec3 a = at(A, pa), b = at(B, pb), m = mix(a, b, t);
+    // The rest reads the same place in both pictures as well. Most pixels do not need that: nothing moves here, or the two
+    // sides agree and the brightness alone says that this is no text.
+    mediump float la = texture(A, uv).r, lb = texture(B, uv).r;
+    if (h == vec2(0.0) || (abs(a.r - b.r) <= 0.03 && abs(la - lb) >= 0.012)) { show(m); return; }
+    mediump vec3 a0 = at(A, uv), b0 = at(B, uv), c = mix(a0, b0, t), med = max(min(a, b), min(max(a, b), c));
     m = mix(m, med, smoothstep(0.03, 0.10, abs(a.r - b.r)));
     // Text and buttons drawn over the scene do not move with it: the same pixel in both pictures, next to the same edge.
     // (Without an edge it may just as well be the background that a small moving thing passes over.)

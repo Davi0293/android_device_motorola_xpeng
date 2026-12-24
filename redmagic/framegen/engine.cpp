@@ -210,7 +210,31 @@ bool Engine::configure(Size in, Size out, int inFormat, int outFormat) {
             return false;
         }
     }
+    setConstants();
     return glGetError() == GL_NO_ERROR;
+}
+
+// What only depends on the sizes. Set once: the driver's work for every pass is most of what we cost the CPU
+void Engine::setConstants() {
+    for (GLuint p : {search_, vote_, dense_, warpYuv_, warpTex_, copyYuv_}) {
+        glUseProgram(p);
+        glUniform2f(at(p, "full"), in_.w, in_.h);
+        glUniform1f(at(p, "smoothness"), kSmoothness);      // a program without it ignores this
+    }
+    const Size level = levelSize(in_, 0);
+    glUseProgram(luma_);
+    glUniform2f(at(luma_, "px"), 0.25f / level.w, 0.25f / level.h);
+    useLast_ = at(search_, "useLast");
+    first_ = at(search_, "first");
+    finest_ = at(search_, "finest");
+    timeYuv_ = at(warpYuv_, "t");
+    timeTex_ = at(warpTex_, "t");
+    glUseProgram(sgsr_);
+    glUniform4f(at(sgsr_, "view"), 1.f / in_.w, 1.f / in_.h, in_.w, in_.h);
+    // The GPU writes the colour of 2x2 pixels from the first one, but it is shown in their middle: read it half a pixel
+    // further. The same again if the input was written that way
+    const float input = coloursAtFirstPixel_ ? 0.5f : 0;
+    glUniform2f(at(sgsr_, "colour"), 0.5f / out_.w + input / in_.w, 0.5f / out_.h + input / in_.h);
 }
 
 Picture* Engine::import(AHardwareBuffer* buffer) {
@@ -281,7 +305,6 @@ void Engine::drawTo(GLuint fbo, Size size) {
 
 void Engine::pyramid(Picture* picture, Tex (&levels)[kLevels]) {
     glUseProgram(luma_);
-    glUniform2f(at(luma_, "px"), 0.25f / levels[0].size.w, 0.25f / levels[0].size.h);
     bind(0, picture->texture, GL_TEXTURE_EXTERNAL_OES);
     drawTo(fboFor(levels[0].id), levels[0].size);
     glUseProgram(half_);
@@ -306,25 +329,20 @@ void Engine::analyse(Picture* a, Picture* b) {
     votedIdx_ ^= 1;
     const Tex& voted = voted_[votedIdx_];
     glUseProgram(search_);
-    glUniform2f(at(search_, "full"), in_.w, in_.h);
-    glUniform1f(at(search_, "smoothness"), kSmoothness);
-    glUniform1i(at(search_, "useLast"), haveLast_);
+    glUniform1i(useLast_, haveLast_);
     bind(3, last.id);
     for (int l = kLevels - 1; l >= 0; l--) {
         bind(0, older[l].id);
         bind(1, newer[l].id);
         bind(2, motion_[std::min(l + 1, kLevels - 1)].id);
-        glUniform1i(at(search_, "first"), l == kLevels - 1);
-        glUniform1f(at(search_, "finest"), l ? 0.25f : 0.0625f);
+        if (l == kLevels - 1) glUniform1i(first_, 1);
+        else if (l == kLevels - 2) glUniform1i(first_, 0);
+        if (l == kLevels - 1 || !l) glUniform1f(finest_, l ? 0.25f : 0.0625f);
         glBindImageTexture(0, motion_[l].id, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
         glDispatchCompute((motion_[l].size.w + 7) / 8, (motion_[l].size.h + 7) / 8, 1);
-        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | (l ? 0 : GL_SHADER_STORAGE_BARRIER_BIT));
     }
-    const GLuint zero[4] = {};
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof zero, zero);
     glUseProgram(vote_);
-    glUniform2f(at(vote_, "full"), in_.w, in_.h);
-    glUniform1f(at(vote_, "smoothness"), kSmoothness);
     bind(0, older[0].id);
     bind(1, newer[0].id);
     bind(2, motion_[0].id);
@@ -334,7 +352,6 @@ void Engine::analyse(Picture* a, Picture* b) {
     haveLast_ = true;
 
     glUseProgram(dense_);
-    glUniform2f(at(dense_, "full"), in_.w, in_.h);
     bind(2, voted.id);
     drawTo(fboFor(denseMv_.id), denseMv_.size);
 }
@@ -343,8 +360,7 @@ void Engine::interpolate(Picture* a, Picture* b, float t, Picture* out) {
     const bool same = in_ == out_;
     GLuint p = same ? warpYuv_ : warpTex_;
     glUseProgram(p);
-    glUniform2f(at(p, "full"), in_.w, in_.h);
-    glUniform1f(at(p, "t"), t);
+    glUniform1f(same ? timeYuv_ : timeTex_, t);
     bind(0, a->texture, GL_TEXTURE_EXTERNAL_OES);
     bind(1, b->texture, GL_TEXTURE_EXTERNAL_OES);
     bind(4, denseMv_.id);
@@ -362,11 +378,6 @@ void Engine::show(Picture* in, Picture* out) {
 
 void Engine::upscale(Picture* out) {
     glUseProgram(sgsr_);
-    glUniform4f(at(sgsr_, "view"), 1.f / in_.w, 1.f / in_.h, in_.w, in_.h);
-    // The GPU writes the colour of 2x2 pixels from the first one, but it is shown in their middle: read it half a pixel
-    // further. The same again if the input was written that way
-    const float input = coloursAtFirstPixel_ ? 0.5f : 0;
-    glUniform2f(at(sgsr_, "colour"), 0.5f / out_.w + input / in_.w, 0.5f / out_.h + input / in_.h);
     bind(0, scaled_.id);
     drawTo(out->target, out_);
 }
@@ -379,8 +390,9 @@ void Engine::error(float* moved, float* still, float* rough) {
     glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
 }
 
-bool Engine::finish(int timeoutMs) {
-    GLsync s = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+GLsync Engine::mark() { return glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0); }
+
+bool Engine::finish(GLsync s, int timeoutMs) {
     GLenum r = glClientWaitSync(s, GL_SYNC_FLUSH_COMMANDS_BIT, uint64_t(timeoutMs) * 1000000);
     glDeleteSync(s);
     return r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED;

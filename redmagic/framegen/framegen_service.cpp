@@ -18,6 +18,7 @@
 #include <android/log.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -29,6 +30,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <atomic>
+#include <string>
 #include <thread>
 
 #include "engine.h"
@@ -65,6 +68,67 @@ struct Buffer {
     ndk::ScopedFileDescriptor fd;
     ino_t id = 0;
     double arrived = 0;
+};
+
+// How fast the game may run. While pictures are generated, RedMagic holds a game at half or a third of the screen's rate, but
+// on chips it does not know always at 60. "High" (one generated) runs the screen at 120 Hz, which fits; "Ultra" (two) at
+// 144 Hz, which 60 does not fill evenly. So with "Ultra" we ask for 72 (every second picture is real), and for 48 when the
+// game does not get there. init passes the property on to SurfaceFlinger (init.xpeng.redmagic.rc); the last one to ask
+// wins there. RedMagic does not ask again when the player goes back to "High" in the game, so then we ask for its 60.
+class Pace {
+  public:
+    static constexpr int kFast = 72, kSlow = 48, kHigh = 60;
+
+    void picture(double now, bool ultra) {
+        if (!ultra) {
+            if (cap_) ask(kHigh);
+            cap_ = 0;
+            return stop();
+        }
+        if (!first_) first_ = second_ = now;
+        count_++;
+        if (now - second_ < 1000) return;
+        const double fps = (count_ - 1) * 1000 / (now - second_);
+        second_ = now;
+        count_ = 1;
+        if (!cap_) return set(kFast, now);              // a second after the start: RedMagic has set its own
+        if (now - since_ < 1500) return;                // the game follows within a few pictures
+        const bool off = cap_ == kFast ? fps < kFast - 3 : fps > kSlow + 4;
+        off_ = off ? off_ + 1 : 0;
+        if (cap_ == kFast && !off && now - since_ > 30e3) wait_ = 60e3;
+        if (cap_ == kSlow && now > retry_) {
+            set(kFast, now);
+        } else if (cap_ == kFast && off_ >= 5) {
+            LOGI("the game reaches %.0f fps: %d instead of %d", fps, kSlow, kFast);
+            set(kSlow, now);
+            retry_ = now + wait_;
+            wait_ = std::min(wait_ * 2, 960e3);
+        } else if (off_ == 2) {
+            ask();
+        }
+    }
+    void idle(double now) {
+        if (cap_ && now - second_ > 1500) stop();       // the game is in the background
+    }
+    bool active() const { return cap_; }
+    void stop() {
+        if (cap_) set(0, 0);
+        first_ = second_ = 0;
+        count_ = 0;
+    }
+    static void ask(int cap) { __system_property_set("vendor.xpeng.framegen.cap", std::to_string(cap).c_str()); }
+
+  private:
+    void set(int cap, double now) {
+        cap_ = cap;
+        since_ = now;
+        off_ = 0;
+        ask();
+    }
+    void ask() { ask(cap_); }
+
+    int cap_ = 0, count_ = 0, off_ = 0;
+    double first_ = 0, second_ = 0, since_ = 0, retry_ = 0, wait_ = 60e3;
 };
 
 // Everything a session owns. The worker thread keeps it alive, so a hanging client cannot take it away under the GPU.
@@ -112,6 +176,7 @@ class Core : public std::enable_shared_from_this<Core> {
     void setGenerated(int count) {
         std::lock_guard l(lock_);
         wanted_ = std::clamp(count, 0, kMaxGenerated);
+        if (wanted_) level_ = wanted_;
     }
     void queue(int port, Buffer buffer) {
         std::lock_guard l(lock_);
@@ -157,19 +222,23 @@ class Core : public std::enable_shared_from_this<Core> {
             std::deque<std::function<void()>> tasks;
             {
                 std::unique_lock l(lock_);
-                wake_.wait(l, [this] {
+                const auto work = [this] {
                     return !tasks_.empty() || !newInputs_.empty() || !newOutputs_.empty() || canProcess();
-                });
+                };
+                if (pace_.active()) wake_.wait_for(l, std::chrono::milliseconds(500), work);
+                else wake_.wait(l, work);
                 tasks.swap(tasks_);
                 std::move(newInputs_.begin(), newInputs_.end(), std::back_inserter(inputs_));
                 std::move(newOutputs_.begin(), newOutputs_.end(), std::back_inserter(outputs_));
                 newInputs_.clear();
                 newOutputs_.clear();
-                generate_ = wanted_;
+                generate_ = wanted_ ? level_.load() : 0;
             }
             for (auto& task : tasks) task();
+            pace_.idle(nowMs());
             if (running_ && canProcess()) process();
         }
+        pace_.stop();
         dropPictures();
         LOGI("session closed");
         std::lock_guard l(lock_);
@@ -184,6 +253,15 @@ class Core : public std::enable_shared_from_this<Core> {
     int toGenerate() const {
         if (!generate_ || !havePrevious_ || inputs_.empty()) return 0;
         return inputs_.front().arrived - previous_.arrived > kMaxGapMs ? 0 : std::min(generate_, fits_);
+    }
+
+    // The level Game Space asks for. After a change in the running game the session library still tells us the old one.
+    void readLevel(double now) {
+        char value[PROP_VALUE_MAX] = "";
+        __system_property_get("vendor.gpp.gfrc.interp.rate", value);
+        const int level = atoi(value);
+        if (level > 0) level_ = std::min(level, kMaxGenerated);
+        levelRead_ = now;
     }
 
     // How many generated pictures per real one still reach the screen: a game that runs at 120 by itself needs none
@@ -211,17 +289,29 @@ class Core : public std::enable_shared_from_this<Core> {
 
     Picture* picture(const Buffer& b, bool output) {
         auto& known = pictures_[output];
-        if (auto it = known.find(b.id); it != known.end()) return it->second;
-        if (known.size() >= 24) dropPictures(output);   // the queue has new buffers; the old ones are gone
+        if (auto it = known.find(b.id); it != known.end()) {
+            it->second.used = in_;
+            return it->second.picture;
+        }
         Picture* p = engine_.importFd(b.fd.get(), output);
-        if (p) known[b.id] = p;
+        if (p) known[b.id] = {p, in_};
         return p;
     }
-    void dropPictures(int only = -1) {
-        for (int i = 0; i < 2; i++) {
-            if (only >= 0 && only != i) continue;
-            for (auto& [id, p] : pictures_[i]) engine_.release(p);
-            pictures_[i].clear();
+    // Forgets buffers that did not come back for 300 of the game's pictures: the queue has new ones. There can be more than
+    // 24 at a time ("Ultra"), and importing one costs as much CPU time as a whole picture.
+    void dropOldPictures() {
+        for (auto& known : pictures_) {
+            for (auto it = known.begin(); it != known.end();) {
+                if (in_ - it->second.used < 300) { ++it; continue; }
+                engine_.release(it->second.picture);
+                it = known.erase(it);
+            }
+        }
+    }
+    void dropPictures() {
+        for (auto& known : pictures_) {
+            for (auto& [id, k] : known) engine_.release(k.picture);
+            known.clear();
         }
     }
 
@@ -260,24 +350,30 @@ class Core : public std::enable_shared_from_this<Core> {
         const int n = std::min<int>(toGenerate(), int(outputs_.size()) - 1);
         Buffer in = std::move(inputs_.front());
         inputs_.pop_front();
+        if (++in_ % 64 == 0) dropOldPictures();
         measure(in.arrived);
+        if (in.arrived - levelRead_ > 500) readLevel(in.arrived);
+        pace_.picture(in.arrived, generate_ > 1);
         Picture* b = picture(in, false);
         Picture* a = n > 0 ? picture(previous_, false) : nullptr;
-        if (a && b) {
-            engine_.analyse(a, b);
-            for (int i = 1; i <= n; i++) {
-                const float at = float(i) / float(n + 1);
-                Picture* out = picture(outputs_.front(), true);
-                if (out) engine_.interpolate(a, b, at, out);
-                const bool good = out && engine_.finish();
-                const int64_t from = previous_.info.timestamp, to = in.info.timestamp;
-                send(in.info, from + int64_t(double(to - from) * at), in.info.flags | kGenerated, good);
-                made_ += good;
-            }
+        // All pictures go to the GPU together, but each is sent as soon as it is ready
+        const int made = a && b ? n : 0;
+        GLsync ready[kMaxGenerated + 1] = {};
+        if (made) engine_.analyse(a, b);
+        for (int i = 0; i <= made; i++) {
+            Picture* out = picture(outputs_[i], true);
+            if (!b || !out) continue;
+            if (i < made) engine_.interpolate(a, b, float(i + 1) / float(made + 1), out);
+            else engine_.show(b, out);
+            ready[i] = engine_.mark();
         }
-        Picture* out = picture(outputs_.front(), true);
-        if (b && out) engine_.show(b, out);
-        send(in.info, in.info.timestamp, in.info.flags, b && out && engine_.finish());
+        for (int i = 0; i <= made; i++) {
+            const bool good = ready[i] && engine_.finish(ready[i], 200);
+            const int64_t from = previous_.info.timestamp, to = in.info.timestamp;
+            if (i < made) send(in.info, from + (to - from) * (i + 1) / (made + 1), in.info.flags | kGenerated, good);
+            else send(in.info, to, in.info.flags, good);
+            made_ += good && i < made;
+        }
 
         if (havePrevious_) done(kInput, previous_);
         havePrevious_ = false;
@@ -307,6 +403,7 @@ class Core : public std::enable_shared_from_this<Core> {
     std::deque<std::function<void()>> tasks_;
     std::deque<Buffer> newInputs_, newOutputs_;
     int wanted_ = 0;
+    std::atomic<int> level_ = 1;
     bool gone_ = false;
 
     Engine engine_;
@@ -314,7 +411,11 @@ class Core : public std::enable_shared_from_this<Core> {
     int generate_ = 0, ignored_ = 0;
     std::deque<Buffer> inputs_, outputs_;
     Buffer previous_;
-    std::map<ino_t, Picture*> pictures_[2];
+    struct Known { Picture* picture; int64_t used; };
+    std::map<ino_t, Known> pictures_[2];                // input, output
+    int64_t in_ = 0;                                    // pictures from the game so far
+    Pace pace_;
+    double levelRead_ = 0;
     int fits_ = kMaxGenerated;
     double arrived_ = 0, interval_ = 1000 / 60.0;       // of the game's pictures, ms
     int shown_ = 0, made_ = 0;
@@ -459,6 +560,7 @@ int main() {
         LOGE("cannot register %s: %d", name.c_str(), e);
         return 1;
     }
+    Pace::ask(0);                                       // left behind if we crashed
     LOGI("ready");
     ABinderProcess_startThreadPool();
     ABinderProcess_joinThreadPool();

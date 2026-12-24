@@ -1,4 +1,30 @@
 # Added to NX819J's /system/etc/gpp_app_list; replaces its entry if there is one.
 # package,upscaling (0 no, 1 or 2 levels),frame generation (0 no, 1 or 2 levels)
-# Our test app (claude/tools/framebench)
-com.xpeng.framebench,2,2
+# Every game: /system/bin/gppservice takes a line for every package that starts with it, so one line per letter is enough.
+# Game Space offers the settings for every game through vendor.gpp.allgame.enable (vendor.prop).
+a,2,2
+b,2,2
+c,2,2
+d,2,2
+e,2,2
+f,2,2
+g,2,2
+h,2,2
+i,2,2
+j,2,2
+k,2,2
+l,2,2
+m,2,2
+n,2,2
+o,2,2
+p,2,2
+q,2,2
+r,2,2
+s,2,2
+t,2,2
+u,2,2
+v,2,2
+w,2,2
+x,2,2
+y,2,2
+z,2,2

@@ -30,6 +30,20 @@ service vendor.xpeng.framegen /vendor/bin/hw/vendor.xpeng.framegen-service
     group system graphics
     priority -8
 
+# How fast the game may run meanwhile (class Pace there). The same call RedMagic makes for its own limit, for this game only:
+# fpsControl(package, 4000 = limit, fps), then (package, 10000, 0). RedMagic takes the limit away when the session ends.
+# Not "dumpsys SurfaceFlinger --fpsControl_Limit_off": that turns RedMagic's limits off too, until the next start.
+# (No $ in the command: init would expand it, three times.)
+# The setting is PACKAGE+XYZ; everything from the first character that no package name has is cut off, so nothing else reaches sh.
+on property:vendor.xpeng.framegen.cap=72
+    exec_background u:r:shell:s0 shell shell -- /system/bin/sh -c "settings get global game_gfrc_mode | sed 's/[^A-Za-z0-9._].*//;s/.*/service call ZteSurfaceFlingerExt 2 s16 & i32 4000 i32 72;service call ZteSurfaceFlingerExt 2 s16 & i32 10000 i32 0/' | sh"
+
+on property:vendor.xpeng.framegen.cap=48
+    exec_background u:r:shell:s0 shell shell -- /system/bin/sh -c "settings get global game_gfrc_mode | sed 's/[^A-Za-z0-9._].*//;s/.*/service call ZteSurfaceFlingerExt 2 s16 & i32 4000 i32 48;service call ZteSurfaceFlingerExt 2 s16 & i32 10000 i32 0/' | sh"
+
+on property:vendor.xpeng.framegen.cap=60
+    exec_background u:r:shell:s0 shell shell -- /system/bin/sh -c "settings get global game_gfrc_mode | sed 's/[^A-Za-z0-9._].*//;s/.*/service call ZteSurfaceFlingerExt 2 s16 & i32 4000 i32 60;service call ZteSurfaceFlingerExt 2 s16 & i32 10000 i32 0/' | sh"
+
 # Games that Game Space offers them for: NX819J's list plus framegen/games.txt
 on post-fs
     mount none /vendor/etc/gpp_app_list /system/etc/gpp_app_list bind

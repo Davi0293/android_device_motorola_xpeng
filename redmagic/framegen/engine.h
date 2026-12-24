@@ -36,7 +36,7 @@ class Engine {
     // The display expects limited range pictures; the default writes them as they come
     void limitRange(bool on);
     // Where the input's colours were taken in each 2x2 pixels: at the first pixel, or (default) averaged over all
-    void coloursAtFirstPixel(bool on) { coloursAtFirstPixel_ = on; }
+    void coloursAtFirstPixel(bool on) { coloursAtFirstPixel_ = on; if (in_.w) setConstants(); }
     // buffer: takes a reference
     Picture* import(AHardwareBuffer* buffer);
     // For callers that only have the memory: layout and metadata come from a buffer we allocate with the same size
@@ -48,8 +48,11 @@ class Engine {
     void interpolate(Picture* a, Picture* b, float t, Picture* out);
     void show(Picture* in, Picture* out);          // copies, or upscales when the sizes differ
     void forgetMotion() { haveLast_ = false; }
-    // Starts the work and waits for it; false: the GPU did not finish in time
-    bool finish(int timeoutMs = 200);
+    // mark() after one or several pictures, finish() starts all work so far and waits up to that mark; false: the GPU did
+    // not get there in time
+    GLsync mark();
+    bool finish(GLsync mark, int timeoutMs);
+    bool finish(int timeoutMs = 200) { return finish(mark(), timeoutMs); }
 
     // Mean luma difference of the last two pictures with and without motion, for tests
     void error(float* moved, float* still, float* rough);
@@ -60,6 +63,7 @@ class Engine {
     struct Tex { GLuint id = 0; Size size; };
     Tex makeTex(Size size, GLenum format, GLenum filter);
     void freeTex(Tex& tex);
+    void setConstants();
     void drawTo(GLuint fbo, Size size);
     void pyramid(Picture* picture, Tex (&levels)[kLevels]);
     void upscale(Picture* out);
@@ -72,6 +76,7 @@ class Engine {
     AHardwareBuffer* layout_[2] = {};              // input, output
     GLuint vao_ = 0, stats_ = 0;
     GLuint luma_ = 0, half_ = 0, search_ = 0, vote_ = 0, dense_ = 0, warpYuv_ = 0, warpTex_ = 0, copyYuv_ = 0, copyTex_ = 0, sgsr_ = 0;
+    int useLast_ = -1, first_ = -1, finest_ = -1, timeYuv_ = -1, timeTex_ = -1;
     Tex pyr_[2][kLevels], motion_[kLevels], voted_[2], denseMv_, scaled_;
     std::vector<std::pair<GLuint, GLuint>> fbos_;  // texture -> framebuffer
     GLuint fboFor(GLuint texture);

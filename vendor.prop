@@ -753,3 +753,5 @@ vendor.gpp.Frc1x_Ais1p5x_max_res=2050*900
 vendor.gpp.Frc2x_Ais1p5x_max_res=2050*900
 vendor.gpp.Frc1x_Ais2x_max_res=1480*650
 vendor.gpp.Frc2x_Ais2x_max_res=1480*650
+# RedMagic's own switch: Game Space offers both for every game, not only for the ones in gpp_app_list
+vendor.gpp.allgame.enable=1
