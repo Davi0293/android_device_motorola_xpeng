@@ -1,0 +1,7 @@
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>vendor.qti.hardware.vpp</name>
+        <version>1</version>
+        <fqname>IVppService/default</fqname>
+    </hal>
+</manifest>

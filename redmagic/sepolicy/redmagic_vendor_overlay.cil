@@ -75,6 +75,18 @@
 (allow vendor_hal_qspmhal_default appdomain (file (getattr open read)))
 (dontaudit vendor_hal_qspmhal_default domain (dir (search)))
 
+; --- Frame generation (framegen/framegen_service.cpp), runs in the video processor service's domain ---
+; gppservice reads persist.vendor.gpp.gamecore.enable
+(allow vendor_gppservice_202604 vendor_default_prop_202604 (file (getattr map open read)))
+; The GL loader and driver read their settings
+(allow vendor_vppservice graphics_config_prop_202604 (file (getattr map open read)))
+(allow vendor_vppservice graphics_config_writable_prop_202604 (file (getattr map open read)))
+(dontaudit vendor_vppservice zygote_config_prop_202604 (file (read)))
+; vendor.gpp.*_max_res in vendor.prop
+(allow vendor_init_202604 vendor_sys_gpp_prop (property_service (set)))
+; The game list is mounted over /system/etc/gpp_app_list
+(allow init_202604 system_file_202604 (file (mounton)))
+
 ; --- RedMagic kernel bridge procfs/sysfs types ---
 (type vendor_proc_rm_touch)
 (roletype object_r vendor_proc_rm_touch)

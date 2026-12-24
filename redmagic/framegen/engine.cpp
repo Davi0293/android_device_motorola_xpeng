@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: Apache-2.0
+#define LOG_TAG "framegen-xpeng"
+
+#include "engine.h"
+
+#include <android/log.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstring>
+
+#include "sgsr1.h"
+#include "shaders.h"
+
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+
+// <cutils/native_handle.h> and <vndk/hardware_buffer.h>, declared here so the test program builds with the NDK too
+struct native_handle {
+    int version, numFds, numInts, data[];
+};
+extern "C" {
+const native_handle* AHardwareBuffer_getNativeHandle(const AHardwareBuffer* buffer);
+int AHardwareBuffer_createFromHandle(const AHardwareBuffer_Desc* desc, const native_handle* handle, int32_t method,
+                                     AHardwareBuffer** outBuffer);
+}
+
+namespace framegen {
+namespace {
+
+constexpr int kCloneHandle = 3;  // AHARDWAREBUFFER_CREATE_FROM_HANDLE_METHOD_CLONE
+constexpr float kSmoothness = 0.004f;
+
+EGLImageKHR (*createImage)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
+EGLBoolean (*destroyImage)(EGLDisplay, EGLImageKHR);
+EGLClientBuffer (*clientBuffer)(const AHardwareBuffer*);
+void (*imageTexture)(GLenum, GLeglImageOES);
+
+GLuint compile(GLenum type, const char* source) {
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &source, nullptr);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024] = "";
+        glGetShaderInfoLog(s, sizeof log, nullptr, log);
+        LOGE("shader: %s", log);
+    }
+    return s;
+}
+
+void bind(int unit, GLuint texture, GLenum target = GL_TEXTURE_2D) {
+    glActiveTexture(GL_TEXTURE0 + unit);
+    glBindTexture(target, texture);
+}
+
+int at(GLuint program, const char* name) { return glGetUniformLocation(program, name); }
+
+// Motion is searched at a quarter of 2460x1080 at most: more would cost the game more than anyone can see
+Size levelSize(Size s, int level) {
+    const float by = std::max(4.f, std::max(s.w, s.h) / 615.f);
+    return {std::max(8, int(s.w / by) >> level), std::max(8, int(s.h / by) >> level)};
+}
+Size cells(Size s) { return {(s.w + 3) / 4, (s.h + 3) / 4}; }
+
+}  // namespace
+
+GLuint Engine::program(const char* vertex, const char* fragment, const char* compute) {
+    GLuint p = glCreateProgram(), s[2] = {};
+    if (compute) {
+        glAttachShader(p, s[0] = compile(GL_COMPUTE_SHADER, compute));
+    } else {
+        glAttachShader(p, s[0] = compile(GL_VERTEX_SHADER, vertex));
+        glAttachShader(p, s[1] = compile(GL_FRAGMENT_SHADER, fragment));
+    }
+    glLinkProgram(p);
+    for (GLuint o : s) if (o) glDeleteShader(o);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024] = "";
+        glGetProgramInfoLog(p, sizeof log, nullptr, log);
+        LOGE("program: %s", log);
+        glDeleteProgram(p);
+        return 0;
+    }
+    glUseProgram(p);
+    int unit = 0;
+    for (const char* name : {"A", "B", "P", "T", "V", "src"}) {
+        if (int l = at(p, name); l >= 0) glUniform1i(l, unit);
+        unit = strcmp(name, "V") ? unit + 1 : 0;   // A 0, B 1, P 2, T 3, V 4, src 0
+    }
+    return p;
+}
+
+bool Engine::init() {
+    display_ = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (!eglInitialize(display_, nullptr, nullptr)) return false;
+    const EGLint want[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
+    // The game keeps the GPU busy; our work is short and has a deadline
+    const EGLint ctx[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_PRIORITY_LEVEL_IMG, EGL_CONTEXT_PRIORITY_HIGH_IMG, EGL_NONE};
+    const EGLint pb[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
+    EGLConfig config;
+    EGLint n = 0;
+    if (!eglChooseConfig(display_, want, &config, 1, &n) || n < 1) return false;
+    context_ = eglCreateContext(display_, config, EGL_NO_CONTEXT, ctx);
+    surface_ = eglCreatePbufferSurface(display_, config, pb);
+    if (!eglMakeCurrent(display_, surface_, surface_, context_)) {
+        LOGE("no GL context: %x", eglGetError());
+        return false;
+    }
+    auto proc = [](const char* name) { return eglGetProcAddress(name); };
+    createImage = reinterpret_cast<decltype(createImage)>(proc("eglCreateImageKHR"));
+    destroyImage = reinterpret_cast<decltype(destroyImage)>(proc("eglDestroyImageKHR"));
+    clientBuffer = reinterpret_cast<decltype(clientBuffer)>(proc("eglGetNativeClientBufferANDROID"));
+    imageTexture = reinterpret_cast<decltype(imageTexture)>(proc("glEGLImageTargetTexture2DOES"));
+    if (!createImage || !destroyImage || !clientBuffer || !imageTexture) return false;
+
+    glGenVertexArrays(1, &vao_);
+    glBindVertexArray(vao_);
+    glDisable(GL_DITHER);
+    glGenBuffers(1, &stats_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, stats_);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 16, nullptr, GL_DYNAMIC_COPY);
+    luma_ = program(kVert, kLuma, nullptr);
+    half_ = program(kVert, kHalf, nullptr);
+    search_ = program(nullptr, nullptr, kSearch);
+    vote_ = program(nullptr, nullptr, kVote);
+    dense_ = program(kVert, kDense, nullptr);
+    warpYuv_ = program(kWarpVert, kWarpYuv, nullptr);
+    warpTex_ = program(kWarpVert, kWarpTex, nullptr);
+    copyYuv_ = program(kVert, kCopyYuv, nullptr);
+    copyTex_ = program(kVert, kCopyTex, nullptr);
+    sgsr_ = program(kVert, kSgsrYuv, nullptr);
+    limitRange(false);
+    return luma_ && half_ && search_ && vote_ && dense_ && warpYuv_ && warpTex_ && copyYuv_ && copyTex_ && sgsr_;
+}
+
+void Engine::limitRange(bool on) {
+    for (GLuint p : {warpYuv_, copyYuv_, sgsr_}) {
+        glUseProgram(p);
+        if (on) glUniform4f(at(p, "range"), 219.f / 255, 224.f / 255, 16.f / 255, 128.f / 255 * (31.f / 255));
+        else glUniform4f(at(p, "range"), 1, 1, 0, 0);
+    }
+}
+
+Engine::Tex Engine::makeTex(Size size, GLenum format, GLenum filter) {
+    Tex t{0, size};
+    glGenTextures(1, &t.id);
+    bind(0, t.id);
+    glTexStorage2D(GL_TEXTURE_2D, 1, format, size.w, size.h);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return t;
+}
+
+void Engine::freeTex(Tex& t) {
+    if (!t.id) return;
+    std::erase_if(fbos_, [&](auto& f) {
+        if (f.first != t.id) return false;
+        glDeleteFramebuffers(1, &f.second);
+        return true;
+    });
+    glDeleteTextures(1, &t.id);
+    t = {};
+}
+
+GLuint Engine::fboFor(GLuint texture) {
+    for (auto& f : fbos_) if (f.first == texture) return f.second;
+    GLuint fbo;
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    fbos_.emplace_back(texture, fbo);
+    return fbo;
+}
+
+bool Engine::configure(Size in, Size out, int inFormat, int outFormat) {
+    for (auto& p : pyr_) for (Tex& t : p) freeTex(t);
+    for (Tex& t : motion_) freeTex(t);
+    for (Tex& t : voted_) freeTex(t);
+    freeTex(denseMv_);
+    freeTex(scaled_);
+    for (auto& b : layout_) {
+        if (b) AHardwareBuffer_release(b);
+        b = nullptr;
+    }
+    in_ = in; out_ = out;
+    newest_ = nullptr;
+    haveLast_ = false;
+    for (int l = 0; l < kLevels; l++) {
+        Size s = levelSize(in, l);
+        for (auto& p : pyr_) p[l] = makeTex(s, GL_R8, GL_LINEAR);
+        motion_[l] = makeTex(cells(s), GL_RGBA16F, GL_NEAREST);
+    }
+    for (Tex& t : voted_) t = makeTex(cells(levelSize(in, 0)), GL_RGBA16F, GL_NEAREST);
+    denseMv_ = makeTex(levelSize(in, 0), GL_RGBA16F, GL_LINEAR);
+    if (!(in == out)) scaled_ = makeTex(in, GL_RGBA8, GL_LINEAR);
+    for (int i = 0; i < 2; i++) {
+        Size s = i ? out : in;
+        AHardwareBuffer_Desc d = {};
+        d.width = s.w; d.height = s.h; d.layers = 1; d.format = i ? outFormat : inFormat;
+        d.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER;
+        if (int e = AHardwareBuffer_allocate(&d, &layout_[i])) {
+            LOGE("no %dx%d buffer of format %x: %d", s.w, s.h, d.format, e);
+            return false;
+        }
+    }
+    return glGetError() == GL_NO_ERROR;
+}
+
+Picture* Engine::import(AHardwareBuffer* buffer) {
+    AHardwareBuffer_Desc d;
+    AHardwareBuffer_describe(buffer, &d);
+    const EGLint attr[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+    EGLImageKHR image = createImage(display_, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, clientBuffer(buffer), attr);
+    if (image == EGL_NO_IMAGE_KHR) {
+        LOGE("cannot use %ux%u format %x as image: %x", d.width, d.height, d.format, eglGetError());
+        return nullptr;
+    }
+    auto* p = new Picture{buffer, image, 0, 0, {int(d.width), int(d.height)}};
+    AHardwareBuffer_acquire(buffer);
+    glGenTextures(1, &p->texture);
+    bind(0, p->texture, GL_TEXTURE_EXTERNAL_OES);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    imageTexture(GL_TEXTURE_EXTERNAL_OES, image);
+    glGenFramebuffers(1, &p->target);
+    glBindFramebuffer(GL_FRAMEBUFFER, p->target);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_EXTERNAL_OES, p->texture, 0);
+    if (GLenum e = glGetError()) {
+        LOGE("import: GL error %x", e);
+        release(p);
+        return nullptr;
+    }
+    return p;
+}
+
+Picture* Engine::importFd(int fd, bool output) {
+    AHardwareBuffer* like = layout_[output];
+    if (!like) return nullptr;
+    const native_handle* from = AHardwareBuffer_getNativeHandle(like);
+    std::vector<int> copy(3 + from->numFds + from->numInts);
+    memcpy(copy.data(), from, copy.size() * sizeof(int));
+    copy[3] = fd;                                   // gralloc: first the pixels, then the metadata
+    AHardwareBuffer_Desc d;
+    AHardwareBuffer_describe(like, &d);
+    AHardwareBuffer* buffer = nullptr;
+    if (int e = AHardwareBuffer_createFromHandle(&d, reinterpret_cast<const native_handle*>(copy.data()), kCloneHandle, &buffer)) {
+        LOGE("cannot import a %ux%u buffer: %d", d.width, d.height, e);
+        return nullptr;
+    }
+    Picture* p = import(buffer);
+    AHardwareBuffer_release(buffer);
+    return p;
+}
+
+void Engine::release(Picture* p) {
+    if (!p) return;
+    if (newest_ == p) newest_ = nullptr;
+    glDeleteFramebuffers(1, &p->target);
+    glDeleteTextures(1, &p->texture);
+    destroyImage(display_, p->image);
+    AHardwareBuffer_release(p->buffer);
+    delete p;
+}
+
+void Engine::drawTo(GLuint fbo, Size size) {
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glViewport(0, 0, size.w, size.h);
+    const GLenum all = GL_COLOR_ATTACHMENT0;
+    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &all);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+void Engine::pyramid(Picture* picture, Tex (&levels)[kLevels]) {
+    glUseProgram(luma_);
+    glUniform2f(at(luma_, "px"), 0.25f / levels[0].size.w, 0.25f / levels[0].size.h);
+    bind(0, picture->texture, GL_TEXTURE_EXTERNAL_OES);
+    drawTo(fboFor(levels[0].id), levels[0].size);
+    glUseProgram(half_);
+    for (int l = 1; l < kLevels; l++) {
+        bind(0, levels[l - 1].id);
+        drawTo(fboFor(levels[l].id), levels[l].size);
+    }
+}
+
+void Engine::analyse(Picture* a, Picture* b) {
+    if (newest_ != a) {
+        pyramid(a, pyr_[newestIdx_]);
+        haveLast_ = false;
+    }
+    Tex(&older)[kLevels] = pyr_[newestIdx_];
+    newestIdx_ ^= 1;
+    Tex(&newer)[kLevels] = pyr_[newestIdx_];
+    pyramid(b, newer);
+    newest_ = b;
+
+    const Tex& last = voted_[votedIdx_];
+    votedIdx_ ^= 1;
+    const Tex& voted = voted_[votedIdx_];
+    glUseProgram(search_);
+    glUniform2f(at(search_, "full"), in_.w, in_.h);
+    glUniform1f(at(search_, "smoothness"), kSmoothness);
+    glUniform1i(at(search_, "useLast"), haveLast_);
+    bind(3, last.id);
+    for (int l = kLevels - 1; l >= 0; l--) {
+        bind(0, older[l].id);
+        bind(1, newer[l].id);
+        bind(2, motion_[std::min(l + 1, kLevels - 1)].id);
+        glUniform1i(at(search_, "first"), l == kLevels - 1);
+        glUniform1f(at(search_, "finest"), l ? 0.25f : 0.0625f);
+        glBindImageTexture(0, motion_[l].id, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        glDispatchCompute((motion_[l].size.w + 7) / 8, (motion_[l].size.h + 7) / 8, 1);
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+    }
+    const GLuint zero[4] = {};
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof zero, zero);
+    glUseProgram(vote_);
+    glUniform2f(at(vote_, "full"), in_.w, in_.h);
+    glUniform1f(at(vote_, "smoothness"), kSmoothness);
+    bind(0, older[0].id);
+    bind(1, newer[0].id);
+    bind(2, motion_[0].id);
+    glBindImageTexture(0, voted.id, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    glDispatchCompute((voted.size.w + 7) / 8, (voted.size.h + 7) / 8, 1);
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+    haveLast_ = true;
+
+    glUseProgram(dense_);
+    glUniform2f(at(dense_, "full"), in_.w, in_.h);
+    bind(2, voted.id);
+    drawTo(fboFor(denseMv_.id), denseMv_.size);
+}
+
+void Engine::interpolate(Picture* a, Picture* b, float t, Picture* out) {
+    const bool same = in_ == out_;
+    GLuint p = same ? warpYuv_ : warpTex_;
+    glUseProgram(p);
+    glUniform2f(at(p, "full"), in_.w, in_.h);
+    glUniform1f(at(p, "t"), t);
+    bind(0, a->texture, GL_TEXTURE_EXTERNAL_OES);
+    bind(1, b->texture, GL_TEXTURE_EXTERNAL_OES);
+    bind(4, denseMv_.id);
+    drawTo(same ? out->target : fboFor(scaled_.id), in_);
+    if (!same) upscale(out);
+}
+
+void Engine::show(Picture* in, Picture* out) {
+    const bool same = in_ == out_;
+    glUseProgram(same ? copyYuv_ : copyTex_);
+    bind(0, in->texture, GL_TEXTURE_EXTERNAL_OES);
+    drawTo(same ? out->target : fboFor(scaled_.id), in_);
+    if (!same) upscale(out);
+}
+
+void Engine::upscale(Picture* out) {
+    glUseProgram(sgsr_);
+    glUniform4f(at(sgsr_, "view"), 1.f / in_.w, 1.f / in_.h, in_.w, in_.h);
+    // The GPU writes the colour of 2x2 pixels from the first one, but it is shown in their middle: read it half a pixel
+    // further. The same again if the input was written that way
+    const float input = coloursAtFirstPixel_ ? 0.5f : 0;
+    glUniform2f(at(sgsr_, "colour"), 0.5f / out_.w + input / in_.w, 0.5f / out_.h + input / in_.h);
+    bind(0, scaled_.id);
+    drawTo(out->target, out_);
+}
+
+void Engine::error(float* moved, float* still, float* rough) {
+    const auto* s = static_cast<const GLuint*>(glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, 16, GL_MAP_READ_BIT));
+    *moved = s ? s[0] / 4096.f / std::max(s[2], 1u) : 0;
+    *still = s ? s[1] / 4096.f / std::max(s[2], 1u) : 0;
+    *rough = s ? s[3] / 256.f / std::max(s[2], 1u) : 0;
+    glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+}
+
+bool Engine::finish(int timeoutMs) {
+    GLsync s = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    GLenum r = glClientWaitSync(s, GL_SYNC_FLUSH_COMMANDS_BIT, uint64_t(timeoutMs) * 1000000);
+    glDeleteSync(s);
+    return r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED;
+}
+
+Engine::~Engine() {
+    if (context_ != EGL_NO_CONTEXT) {
+        for (auto& b : layout_) if (b) AHardwareBuffer_release(b);
+        eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroyContext(display_, context_);     // takes its textures, buffers and programs along
+        eglDestroySurface(display_, surface_);
+    }
+}
+
+}  // namespace framegen

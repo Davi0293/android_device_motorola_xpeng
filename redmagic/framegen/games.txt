@@ -1,0 +1,4 @@
+# Added to NX819J's /system/etc/gpp_app_list; replaces its entry if there is one.
+# package,upscaling (0 no, 1 or 2 levels),frame generation (0 no, 1 or 2 levels)
+# Our test app (claude/tools/framebench)
+com.xpeng.framebench,2,2

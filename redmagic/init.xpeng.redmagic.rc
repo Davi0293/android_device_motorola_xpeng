@@ -23,6 +23,17 @@ service vendor.xpeng.gpuprofile /vendor/bin/hw/vendor.xpeng.gpuprofile-service
     user system
     group system readproc
 
+# Game Space's frame generation and upscaling, on the GPU (framegen/framegen_service.cpp)
+service vendor.xpeng.framegen /vendor/bin/hw/vendor.xpeng.framegen-service
+    class hal
+    user system
+    group system graphics
+    priority -8
+
+# Games that Game Space offers them for: NX819J's list plus framegen/games.txt
+on post-fs
+    mount none /vendor/etc/gpp_app_list /system/etc/gpp_app_list bind
+
 service vendor.xpeng_rm_thermal_init /vendor/bin/xpeng-rm-thermal-init.sh
     class main
     user root

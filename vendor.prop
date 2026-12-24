@@ -742,3 +742,14 @@ ro.vendor.feature.zte_feature_configurable_hbm=0
 ro.vendor.feature.baseline_name=NebulaOS3.0_ABROAD
 ro.vendor.feature.pv_version=false
 # <<< generated
+
+# RedMagic frame generation: load the session library whatever the chip number is (see build-redmagic-12-port.py), and
+# leave out its motion search, which needs GL_QCOM_motion_estimation; ours is in redmagic/framegen
+persist.vendor.gpp.gamecore.enable=1
+debug.vpp.frc.game.ext.mbi=0
+# Largest game picture for x1.5 ("High") and x2 ("Ultra high"); a larger one gets the next lower step. The screen has
+# 2460x1080, so anything far above that would only cost speed
+vendor.gpp.Frc1x_Ais1p5x_max_res=2050*900
+vendor.gpp.Frc2x_Ais1p5x_max_res=2050*900
+vendor.gpp.Frc1x_Ais2x_max_res=1480*650
+vendor.gpp.Frc2x_Ais2x_max_res=1480*650

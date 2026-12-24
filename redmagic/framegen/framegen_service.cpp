@@ -1,0 +1,466 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Frame generation and upscaling for Game Space, on the GPU.
+//
+// On NX819J, Game Space -> gppservice -> libgppvppgfrcplussession hands every frame of the game to the chip's video
+// processor (vendor.qti.hardware.vpp, AIDL). The Snapdragon 888's one stops at 33 fps and AOSPA only has its HIDL
+// interface, so this service answers in its place. RedMagic's side, including the frame pacing, is unchanged.
+//
+// Port 0 brings the game's pictures, port 1 empty buffers. For every picture we return the generated ones between it and
+// the picture before (kGenerated: may be dropped when late), then the picture itself, upscaled if the ports differ.
+
+#define LOG_TAG "framegen-xpeng"
+
+#include <aidl/vendor/qti/hardware/vpp/BnVpp.h>
+#include <aidl/vendor/qti/hardware/vpp/BnVppService.h>
+#include <android/binder_manager.h>
+#include <android/binder_process.h>
+#include <android/log.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+#include "engine.h"
+
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+
+namespace vpp = aidl::vendor::qti::hardware::vpp;
+using framegen::Engine;
+using framegen::Picture;
+using framegen::Size;
+using ndk::ScopedAStatus;
+
+namespace {
+
+constexpr int kOk = 0, kError = 1;
+constexpr int kInput = 0, kOutput = 1;
+constexpr int kGenerated = 0x80;
+constexpr int kMaxGenerated = 3;
+constexpr double kMaxShown = 150;       // pictures per second; the screen does 144
+constexpr double kMaxGapMs = 120;       // longer pause between two pictures: a loading screen, nothing to fill in
+constexpr int kFormatUbwc = 3;          // VppPortParam.format: compressed NV12, else plain NV12
+constexpr int kGrallocUbwc = 0x7fa30c06, kGrallocLinear = 0x7fa30c04;
+
+double nowMs() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
+struct Buffer {
+    vpp::VppBuffer info;                // without the handle
+    ndk::ScopedFileDescriptor fd;
+    ino_t id = 0;
+    double arrived = 0;
+};
+
+// Everything a session owns. The worker thread keeps it alive, so a hanging client cannot take it away under the GPU.
+class Core : public std::enable_shared_from_this<Core> {
+  public:
+    explicit Core(std::shared_ptr<vpp::IVppCallbacks> callbacks) : callbacks_(std::move(callbacks)) {}
+
+    void start() {
+        std::thread([self = shared_from_this()] {
+            pthread_setname_np(pthread_self(), "framegen");
+            self->run();
+        }).detach();
+    }
+
+    bool configure(const vpp::VppPortParam& in, const vpp::VppPortParam& out) {
+        bool ok = false;
+        return call([this, in, out, &ok] { ok = setSizes(in, out); }) && ok;
+    }
+    void stop() {
+        call([this] { giveBack(kInput); giveBack(kOutput); running_ = false; });
+    }
+    void drain() {
+        post([this] {
+            while (!inputs_.empty() && !outputs_.empty()) process();
+            giveBack(kInput);
+            callbacks_->eventDrainDone(&ignored_);
+        });
+    }
+    void flush(int port) {
+        post([this, port] {
+            if (port != kOutput) giveBack(kInput);
+            if (port != kInput) giveBack(kOutput);
+            vpp::FlushDone done;
+            done.port = port;
+            callbacks_->eventFlushDone(done, &ignored_);
+        });
+    }
+    void reconfigure(const vpp::VppPortParam& in, const vpp::VppPortParam& out) {
+        post([this, in, out] {
+            vpp::ReconfigDone done;
+            done.error = setSizes(in, out) ? kOk : kError;
+            callbacks_->eventReconfigDone(done, &ignored_);
+        });
+    }
+    void setGenerated(int count) {
+        std::lock_guard l(lock_);
+        wanted_ = std::clamp(count, 0, kMaxGenerated);
+    }
+    void queue(int port, Buffer buffer) {
+        std::lock_guard l(lock_);
+        (port == kInput ? newInputs_ : newOutputs_).push_back(std::move(buffer));
+        wake_.notify_all();
+    }
+
+  private:
+    void post(std::function<void()> task) {
+        std::lock_guard l(lock_);
+        tasks_.push_back(std::move(task));
+        wake_.notify_all();
+    }
+    // Runs the task on the worker and waits. The client may hold a lock our callbacks need: give up after a second.
+    bool call(std::function<void()> task) {
+        struct Wait { std::mutex m; std::condition_variable c; bool done = false; };
+        auto w = std::make_shared<Wait>();
+        std::unique_lock l(w->m);   // the task writes into our caller's frame only while we wait
+        auto alive = std::make_shared<bool>(true);
+        {
+            std::lock_guard g(lock_);
+            if (gone_) return false;
+        }
+        post([w, alive, task = std::move(task)] {
+            std::lock_guard g(w->m);
+            if (*alive) task();
+            w->done = true;
+            w->c.notify_all();
+        });
+        bool ok = w->c.wait_for(l, std::chrono::seconds(2), [&] { return w->done; });
+        *alive = false;
+        if (!ok) LOGE("the worker does not answer");
+        return ok;
+    }
+
+    void run() {
+        const double t = nowMs();
+        ready_ = engine_.init();
+        if (ready_) engine_.limitRange(true);
+        engine_.coloursAtFirstPixel(true);      // that is how the session library converts them
+        LOGI("engine %s in %.0f ms", ready_ ? "ready" : "FAILED", nowMs() - t);
+        while (running_) {
+            std::deque<std::function<void()>> tasks;
+            {
+                std::unique_lock l(lock_);
+                wake_.wait(l, [this] {
+                    return !tasks_.empty() || !newInputs_.empty() || !newOutputs_.empty() || canProcess();
+                });
+                tasks.swap(tasks_);
+                std::move(newInputs_.begin(), newInputs_.end(), std::back_inserter(inputs_));
+                std::move(newOutputs_.begin(), newOutputs_.end(), std::back_inserter(outputs_));
+                newInputs_.clear();
+                newOutputs_.clear();
+                generate_ = wanted_;
+            }
+            for (auto& task : tasks) task();
+            if (running_ && canProcess()) process();
+        }
+        dropPictures();
+        LOGI("session closed");
+        std::lock_guard l(lock_);
+        gone_ = true;
+    }
+
+    // A picture and the generated ones before it need a buffer each. When the game is ahead of us, the picture alone goes out.
+    bool canProcess() const {
+        if (inputs_.empty() || outputs_.empty()) return false;
+        return inputs_.size() > 1 || outputs_.size() > size_t(toGenerate());
+    }
+    int toGenerate() const {
+        if (!generate_ || !havePrevious_ || inputs_.empty()) return 0;
+        return inputs_.front().arrived - previous_.arrived > kMaxGapMs ? 0 : std::min(generate_, fits_);
+    }
+
+    // How many generated pictures per real one still reach the screen: a game that runs at 120 by itself needs none
+    void measure(double arrived) {
+        const double gap = arrived - arrived_;
+        arrived_ = arrived;
+        if (gap > kMaxGapMs) return;
+        interval_ += (gap - interval_) / 16;
+        const double fps = 1000 / std::max(interval_, 1.0);
+        while (fits_ > 0 && (fits_ + 1) * fps > kMaxShown * 1.07) fits_--;
+        while (fits_ < kMaxGenerated && (fits_ + 2) * fps <= kMaxShown) fits_++;
+    }
+
+    bool setSizes(const vpp::VppPortParam& in, const vpp::VppPortParam& out) {
+        giveBack(kInput);
+        giveBack(kOutput);
+        dropPictures();
+        LOGI("%dx%d -> %dx%d, format %d/%d, stride %d/%d, %d generated", in.width, in.height, out.width, out.height, in.format,
+             out.format, in.stride, out.stride, wanted_);
+        if (!ready_ || in.width < 64 || in.height < 64 || out.width < 64 || out.height < 64) return false;
+        return engine_.configure({in.width, in.height}, {out.width, out.height},
+                                 in.format == kFormatUbwc ? kGrallocUbwc : kGrallocLinear,
+                                 out.format == kFormatUbwc ? kGrallocUbwc : kGrallocLinear);
+    }
+
+    Picture* picture(const Buffer& b, bool output) {
+        auto& known = pictures_[output];
+        if (auto it = known.find(b.id); it != known.end()) return it->second;
+        if (known.size() >= 24) dropPictures(output);   // the queue has new buffers; the old ones are gone
+        Picture* p = engine_.importFd(b.fd.get(), output);
+        if (p) known[b.id] = p;
+        return p;
+    }
+    void dropPictures(int only = -1) {
+        for (int i = 0; i < 2; i++) {
+            if (only >= 0 && only != i) continue;
+            for (auto& [id, p] : pictures_[i]) engine_.release(p);
+            pictures_[i].clear();
+        }
+    }
+
+    void done(int port, Buffer& b) {
+        b.fd.set(-1);
+        ScopedAStatus st = port == kInput ? callbacks_->inputBufferDone(b.info, &ignored_)
+                                          : callbacks_->outputBufferDone(b.info, &ignored_);
+        if (!st.isOk()) running_ = false;               // the client is gone
+    }
+    void send(const vpp::VppBuffer& from, int64_t timestamp, int flags, bool good) {
+        Buffer out = std::move(outputs_.front());
+        outputs_.pop_front();
+        out.info.timestamp = timestamp;
+        out.info.flags = flags;
+        out.info.cookieInToOut = from.cookieInToOut;
+        out.info.pixel.filledLen = good ? std::max(out.info.pixel.allocLen, 1) : 0;
+        out.info.pixel.validDataLen = out.info.pixel.filledLen;
+        done(kOutput, out);
+    }
+    void giveBack(int port) {
+        if (port == kInput && havePrevious_) {
+            done(kInput, previous_);
+            havePrevious_ = false;
+            engine_.forgetMotion();
+        }
+        auto& all = port == kInput ? inputs_ : outputs_;
+        for (Buffer& b : all) {
+            if (port == kOutput) b.info.pixel.filledLen = 0;
+            done(port, b);
+        }
+        all.clear();
+    }
+
+    void process() {
+        const double t = nowMs();
+        const int n = std::min<int>(toGenerate(), int(outputs_.size()) - 1);
+        Buffer in = std::move(inputs_.front());
+        inputs_.pop_front();
+        measure(in.arrived);
+        Picture* b = picture(in, false);
+        Picture* a = n > 0 ? picture(previous_, false) : nullptr;
+        if (a && b) {
+            engine_.analyse(a, b);
+            for (int i = 1; i <= n; i++) {
+                const float at = float(i) / float(n + 1);
+                Picture* out = picture(outputs_.front(), true);
+                if (out) engine_.interpolate(a, b, at, out);
+                const bool good = out && engine_.finish();
+                const int64_t from = previous_.info.timestamp, to = in.info.timestamp;
+                send(in.info, from + int64_t(double(to - from) * at), in.info.flags | kGenerated, good);
+                made_ += good;
+            }
+        }
+        Picture* out = picture(outputs_.front(), true);
+        if (b && out) engine_.show(b, out);
+        send(in.info, in.info.timestamp, in.info.flags, b && out && engine_.finish());
+
+        if (havePrevious_) done(kInput, previous_);
+        havePrevious_ = false;
+        if (generate_ && b) {
+            previous_ = std::move(in);                  // needed for the pictures up to the next one
+            havePrevious_ = true;
+        } else {
+            done(kInput, in);
+        }
+        const double took = nowMs() - t;
+        shown_++;
+        spent_ += took;
+        longest_ = std::max(longest_, took);
+        if (t - reported_ > 10000) {
+            if (reported_ > 0)
+                LOGI("%.1f fps from the game, %.1f generated, %.1f ms per picture (longest %.1f)",
+                     shown_ * 1e3 / (t - reported_), made_ * 1e3 / (t - reported_), spent_ / shown_, longest_);
+            reported_ = t;
+            shown_ = made_ = 0;
+            spent_ = longest_ = 0;
+        }
+    }
+
+    const std::shared_ptr<vpp::IVppCallbacks> callbacks_;
+    std::mutex lock_;                                   // guards the six below; the rest belongs to the worker
+    std::condition_variable wake_;
+    std::deque<std::function<void()>> tasks_;
+    std::deque<Buffer> newInputs_, newOutputs_;
+    int wanted_ = 0;
+    bool gone_ = false;
+
+    Engine engine_;
+    bool ready_ = false, running_ = true, havePrevious_ = false;
+    int generate_ = 0, ignored_ = 0;
+    std::deque<Buffer> inputs_, outputs_;
+    Buffer previous_;
+    std::map<ino_t, Picture*> pictures_[2];
+    int fits_ = kMaxGenerated;
+    double arrived_ = 0, interval_ = 1000 / 60.0;       // of the game's pictures, ms
+    int shown_ = 0, made_ = 0;
+    double reported_ = 0, spent_ = 0, longest_ = 0;
+};
+
+class Session : public vpp::BnVpp {
+  public:
+    ~Session() override { close(); }
+
+    ScopedAStatus initSession(int, const std::shared_ptr<vpp::IVppCallbacks>& callbacks, int* r) override {
+        std::lock_guard l(lock_);
+        *r = kError;
+        if (!callbacks || core_) return ScopedAStatus::ok();
+        core_ = std::make_shared<Core>(callbacks);
+        core_->start();
+        *r = kOk;
+        return ScopedAStatus::ok();
+    }
+    ScopedAStatus setParameter(int port, const vpp::VppPortParam& p, int* r) override {
+        std::lock_guard l(lock_);
+        *r = port == kInput || port == kOutput ? kOk : kError;
+        if (*r == kOk) ports_[port] = p;
+        return ScopedAStatus::ok();
+    }
+    ScopedAStatus openSession(int* r) override {
+        auto c = core();
+        *r = c && c->configure(ports_[kInput], ports_[kOutput]) ? kOk : kError;
+        open_ = *r == kOk;
+        return ScopedAStatus::ok();
+    }
+    ScopedAStatus closeSession(int* r) override {
+        close();
+        *r = kOk;
+        return ScopedAStatus::ok();
+    }
+    ScopedAStatus termSession() override {
+        close();
+        return ScopedAStatus::ok();
+    }
+    ScopedAStatus reconfigure(const vpp::VppPortParam& in, const vpp::VppPortParam& out, int* r) override {
+        return with(r, [&](Core& c) { c.reconfigure(in, out); });
+    }
+    ScopedAStatus drain(int* r) override { return with(r, [](Core& c) { c.drain(); }); }
+    ScopedAStatus flush(int port, int* r) override { return with(r, [&](Core& c) { c.flush(port); }); }
+    ScopedAStatus queueBuf(int port, const vpp::VppBuffer& buffer, int* r) override {
+        *r = kError;
+        auto c = core();
+        const auto& fds = buffer.pixel.handle.fds;
+        if (!c || !open_ || (port != kInput && port != kOutput) || fds.empty()) return ScopedAStatus::ok();
+        Buffer b;
+        b.fd = fds[0].dup();
+        struct stat st;
+        if (b.fd.get() < 0 || fstat(b.fd.get(), &st)) return ScopedAStatus::ok();
+        b.id = st.st_ino;
+        b.arrived = nowMs();
+        b.info.pixel.offset = buffer.pixel.offset;
+        b.info.pixel.allocLen = buffer.pixel.allocLen;
+        b.info.pixel.filledLen = buffer.pixel.filledLen;
+        b.info.pixel.validDataLen = buffer.pixel.validDataLen;
+        b.info.flags = buffer.flags;
+        b.info.timestamp = buffer.timestamp;
+        b.info.cookieInToOut = buffer.cookieInToOut;
+        b.info.cookie = buffer.cookie;
+        c->queue(port, std::move(b));
+        *r = kOk;
+        return ScopedAStatus::ok();
+    }
+    ScopedAStatus getRequirements(const vpp::VppPortParam&, const vpp::VppPortParam&, vpp::VppRequirements* r) override {
+        r->error = kOk;
+        return ScopedAStatus::ok();
+    }
+    ScopedAStatus setCtrlFrc(const vpp::VppCtrlFrc& frc, int* r) override {
+        const int count = frc.segments.empty() || frc.segments[0].level == 0 ? 0 : frc.segments[0].interp;
+        LOGI("frame generation: %d", count);
+        return with(r, [&](Core& c) { c.setGenerated(count); });
+    }
+
+    // Upscaling follows from the port sizes; the rest is for video playback
+    ScopedAStatus setCtrlAis(const vpp::VppCtrlAis&, int* r) override { return fine(r); }
+    ScopedAStatus setCtrlAie(const vpp::VppCtrlAie&, int* r) override { return fine(r); }
+    ScopedAStatus setCtrlCade(const vpp::VppCtrlCade&, int* r) override { return fine(r); }
+    ScopedAStatus setCtrlCnr(const vpp::VppCtrlCnr&, int* r) override { return fine(r); }
+    ScopedAStatus setCtrlDi(const vpp::VppCtrlDi&, int* r) override { return fine(r); }
+    ScopedAStatus setCtrlEar(const vpp::VppCtrlEar&, int* r) override { return fine(r); }
+    ScopedAStatus setCtrlMeas(const vpp::VppCtrlMeas&, int* r) override { return fine(r); }
+    ScopedAStatus setCtrlQbr(const vpp::VppCtrlQbr&, int* r) override { return fine(r); }
+    ScopedAStatus setCtrlSplitScreen(const vpp::VppCtrlSplitScreen&, int* r) override { return fine(r); }
+    ScopedAStatus setCtrlTnr(const vpp::VppCtrlTnr&, int* r) override { return fine(r); }
+    ScopedAStatus setCtrlVppMode(int, int* r) override { return fine(r); }
+    ScopedAStatus setVidPropCodec(int, int* r) override { return fine(r); }
+    ScopedAStatus setVidPropNonRealTime(int, int* r) override { return fine(r); }
+    ScopedAStatus setVidPropOperatingRate(int, int* r) override { return fine(r); }
+    ScopedAStatus setVidPropPriority(int, int* r) override { return fine(r); }
+
+  private:
+    static ScopedAStatus fine(int* r) {
+        *r = kOk;
+        return ScopedAStatus::ok();
+    }
+    std::shared_ptr<Core> core() {
+        std::lock_guard l(lock_);
+        return core_;
+    }
+    template <typename F>
+    ScopedAStatus with(int* r, F f) {
+        auto c = core();
+        *r = c ? kOk : kError;
+        if (c) f(*c);
+        return ScopedAStatus::ok();
+    }
+    void close() {
+        std::shared_ptr<Core> c;
+        {
+            std::lock_guard l(lock_);
+            c.swap(core_);
+            open_ = false;
+        }
+        if (c) c->stop();
+    }
+
+    std::mutex lock_;
+    std::shared_ptr<Core> core_;
+    vpp::VppPortParam ports_[2];
+    std::atomic<bool> open_ = false;
+};
+
+struct Service : public vpp::BnVppService {
+    ScopedAStatus getNewVppSession(int, std::shared_ptr<vpp::IVpp>* out) override {
+        *out = ndk::SharedRefBase::make<Session>();
+        return ScopedAStatus::ok();
+    }
+};
+
+}  // namespace
+
+int main() {
+    ABinderProcess_setThreadPoolMaxThreadCount(4);
+    auto service = ndk::SharedRefBase::make<Service>();
+    const std::string name = std::string(Service::descriptor) + "/default";
+    if (int e = AServiceManager_addService(service->asBinder().get(), name.c_str())) {
+        LOGE("cannot register %s: %d", name.c_str(), e);
+        return 1;
+    }
+    LOGI("ready");
+    ABinderProcess_startThreadPool();
+    ABinderProcess_joinThreadPool();
+    return 1;
+}
