@@ -164,8 +164,10 @@ on property:sys.boot_completed=1
 
 # --- RedMagic Thermal Switching -> xpeng thermal-engine profiles ---
 # Maps RedMagic Cube / Game Space sys.thermal.mode_type (and sys.cpu.mode_type)
-# directly onto xpeng's 4 real thermal-engine-xpeng-{cool,balanced,gaming,performance}.conf
+# directly onto xpeng's thermal-engine-xpeng-{cool,balanced,gaming}.conf
 # configs via vendor.xpeng.thermal_active (init_thermal-engine.rc restarts thermal-engine).
+# None of these may choose "performance": that is Diablo's, without heat limits. gpuprofile-service alone sets it, while a
+# game in that mode is in front.
 
 on property:sys.thermal.mode_type=0
     setprop vendor.thermal.mode_type 0
@@ -181,15 +183,15 @@ on property:sys.thermal.mode_type=2
 
 on property:sys.thermal.mode_type=3
     setprop vendor.thermal.mode_type 3
-    setprop vendor.xpeng.thermal_active performance
+    setprop vendor.xpeng.thermal_active gaming
 
 on property:sys.thermal.mode_type=4
     setprop vendor.thermal.mode_type 4
-    setprop vendor.xpeng.thermal_active performance
+    setprop vendor.xpeng.thermal_active gaming
 
 on property:sys.thermal.mode_type=5
     setprop vendor.thermal.mode_type 5
-    setprop vendor.xpeng.thermal_active performance
+    setprop vendor.xpeng.thermal_active gaming
 
 on property:sys.cpu.mode_type=0
     setprop vendor.xpeng.thermal_active balanced
@@ -201,14 +203,32 @@ on property:sys.cpu.mode_type=2
     setprop vendor.xpeng.thermal_active gaming
 
 on property:sys.cpu.mode_type=3
-    setprop vendor.xpeng.thermal_active performance
+    setprop vendor.xpeng.thermal_active gaming
 
 on property:sys.thermal.wifi.5G=1
     setprop vendor.thermal.mode_type 3
-    setprop vendor.xpeng.thermal_active performance
+    setprop vendor.xpeng.thermal_active gaming
 
 on property:sys.thermal.wifi.5G=0
     setprop vendor.thermal.mode_type ${sys.thermal.mode_type:-0}
+
+# The chip's own GPU limit (device tree: 95 C on both sensors) is what really holds Diablo back: at full load it is there within
+# 20 seconds. Diablo alone may go to 105. Never take it away: the GPU sensors have no emergency shutdown behind it.
+on property:vendor.xpeng.thermal_active=performance
+    write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss0_zone}/trip_point_0_temp 105000
+    write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss1_zone}/trip_point_0_temp 105000
+
+on property:vendor.xpeng.thermal_active=gaming
+    write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss0_zone}/trip_point_0_temp 95000
+    write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss1_zone}/trip_point_0_temp 95000
+
+on property:vendor.xpeng.thermal_active=balanced
+    write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss0_zone}/trip_point_0_temp 95000
+    write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss1_zone}/trip_point_0_temp 95000
+
+on property:vendor.xpeng.thermal_active=cool
+    write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss0_zone}/trip_point_0_temp 95000
+    write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss1_zone}/trip_point_0_temp 95000
 
 # RedMagic keeps the chosen icon shape when a theme without shapes (it sets the first property to nothing) follows one with them.
 # It then finds no mask of that name, and every icon without an own picture in the theme gets square. Ask the theme service for

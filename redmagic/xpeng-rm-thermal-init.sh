@@ -16,6 +16,16 @@ for d in /sys/class/thermal/cooling_device*; do
     esac
 done
 
+# The GPU's two heat sensors, for the limit init sets per performance mode. Zone numbers change every boot
+for d in /sys/class/thermal/thermal_zone*; do
+    [ -r "$d/type" ] || continue
+    idx="${d##*thermal_zone}"
+    case "$(cat "$d/type" 2>/dev/null)" in
+        gpuss-0-usr) setprop vendor.thermal.gpuss0_zone "$idx" ;;
+        gpuss-1-usr) setprop vendor.thermal.gpuss1_zone "$idx" ;;
+    esac
+done
+
 for p in \
     /sys/class/qcom-battery/battery_charging_enabled \
     /sys/class/qcom-battery/charge_mode \
