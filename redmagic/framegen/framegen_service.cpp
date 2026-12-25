@@ -188,11 +188,7 @@ class Pace {
     static constexpr int kFast = 72, kSlow = 48, kHigh = 60;
 
     void picture(double now, bool ultra, int chosen) {
-        if (!ultra && !chosen) {
-            if (cap_) ask(kHigh);
-            cap_ = 0;
-            return stop();
-        }
+        if (!ultra && !chosen) return stop();
         if (!first_) first_ = second_ = now;
         count_++;
         if (now - second_ < 1000) return;
@@ -231,7 +227,8 @@ class Pace {
         first_ = second_ = 0;
         count_ = 0;
     }
-    static void ask(int cap) { __system_property_set("vendor.xpeng.framegen.cap", std::to_string(cap).c_str()); }
+    // framegen-mode.sh passes it on. We also take the limit away: RedMagic only does that after its own two modes
+    static void ask(int cap) { __system_property_set("vendor.xpeng.framegen.cap", cap ? std::to_string(cap).c_str() : "off"); }
 
   private:
     void set(int cap, double now) {
@@ -394,7 +391,7 @@ class Core : public std::enable_shared_from_this<Core> {
                 std::move(newOutputs_.begin(), newOutputs_.end(), std::back_inserter(outputs_));
                 newInputs_.clear();
                 newOutputs_.clear();
-                generate_ = wanted_ ? level_.load() : 0;
+                generate_ = wanted_ && !only_ ? level_.load() : 0;
             }
             for (auto& task : tasks) task();
             pace_.idle(nowMs());
@@ -429,6 +426,11 @@ class Core : public std::enable_shared_from_this<Core> {
         }
         chosen_ = number("debug.framegen.fps");
         if (chosen_ < 24 || chosen_ > 120) chosen_ = 0;
+        // The panel's 60 and 90 Hz modes (Settings.Global framegen_hz). RedMagic does not have them and does not limit the game in
+        // them: half the screen's rate, unless the player chose one
+        rate_ = number("debug.framegen.hz");
+        if (rate_ != 60 && rate_ != 90) rate_ = 0;
+        only_ = number("debug.framegen.only");           // only upscaling, although the session is one with generated pictures
         engine_.setQuality(care_.choose(took_, interval_));
         engine_.setInterval(interval_);
         levelRead_ = now;
@@ -524,7 +526,7 @@ class Core : public std::enable_shared_from_this<Core> {
         if (++in_ % 64 == 0) dropOldPictures();
         measure(in.arrived);
         if (in.arrived - levelRead_ > 500) readLevel(in.arrived);
-        pace_.picture(in.arrived, generate_ > 1, generate_ ? chosen_ : 0);
+        pace_.picture(in.arrived, generate_ > 1, !generate_ ? 0 : chosen_ ? chosen_ : rate_ ? rate_ / 2 : generate_ == 1 ? Pace::kHigh : 0);
         if (in_ == 8 && !(test_ & 2)) urgentClient(client_);
         const int buffers = std::min(int(outputs_.size()), kMaxPictures);
         fewest_ = std::min(fewest_, buffers);
@@ -592,6 +594,8 @@ class Core : public std::enable_shared_from_this<Core> {
     Engine engine_;
     bool ready_ = false, running_ = true, havePrevious_ = false;
     int generate_ = 0, ignored_ = 0;
+    int rate_ = 0;                                      // the screen's in the panel's 60 and 90 Hz modes, else 0
+    bool only_ = false;                                 // no generated pictures wanted
     std::deque<Buffer> inputs_, outputs_;
     Buffer previous_;
     struct Known { Picture* picture; int64_t used; };

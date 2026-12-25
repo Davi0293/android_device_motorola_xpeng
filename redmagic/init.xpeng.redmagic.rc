@@ -31,22 +31,21 @@ service vendor.xpeng.framegen /vendor/bin/hw/vendor.xpeng.framegen-service
     priority -8
     capabilities SYS_NICE
 
-# How fast the game may run meanwhile (class Pace there). The same call RedMagic makes for its own limit, for this game only:
-# fpsControl(package, 4000 = limit, fps), then (package, 10000, 0). RedMagic takes the limit away when the session ends.
-# Not "dumpsys SurfaceFlinger --fpsControl_Limit_off": that turns RedMagic's limits off too, until the next start.
-# (No $ of the shell in the command: init would expand it, three times.)
-# The setting is PACKAGE+XYZ; everything from the first character that no package name has is cut off, so nothing else reaches sh.
+# How fast the game may run meanwhile (class Pace there), or "off"
 on property:vendor.xpeng.framegen.cap=*
-    exec_background u:r:shell:s0 shell shell -- /system/bin/sh -c "[ ${vendor.xpeng.framegen.cap} != 0 ] && settings get global game_gfrc_mode | sed 's/[^A-Za-z0-9._].*//;s/.*/service call ZteSurfaceFlingerExt 2 s16 & i32 4000 i32 ${vendor.xpeng.framegen.cap};service call ZteSurfaceFlingerExt 2 s16 & i32 10000 i32 0/' | sh"
+    exec_background u:r:shell:s0 shell shell -- /system/bin/sh /system_ext/etc/xpeng/framegen-mode.sh cap ${vendor.xpeng.framegen.cap}
 
-# The rate the player chose for this game (gamefps/Strip.java: "package+30,package+60"; none: the service decides). The game is the
-# first one in game_gfrc_mode. No "$" in here: init expands it, twice.
+# What the player chose for this game (framegen/framegen-mode.sh, in system_ext because "shell" may read it there)
 on property:vendor.xpeng.framegen.poll=1
-    exec_background u:r:shell:s0 shell shell -- /system/bin/sh -c "echo `settings get global game_gfrc_mode`/`settings get global framegen_fps` | sed 's/^\([^+,]*\)+[^/]*[/]\(.*,\)*\1+\([0-9]*\).*/\3/;t;s/.*/0/' | xargs setprop debug.framegen.fps"
+    exec_background u:r:shell:s0 shell shell -- /system/bin/sh /system_ext/etc/xpeng/framegen-mode.sh
 
-# The tiles for that are drawn over the panel (gamefps); Android gives preinstalled apps the permission for it only on request
-on property:sys.boot_completed=1
-    exec_background u:r:shell:s0 shell shell -- /system/bin/sh -c "appops set com.xpeng.gamefps SYSTEM_ALERT_WINDOW allow"
+on property:vendor.gpp.gfrc.interp.rate=*
+    setprop vendor.xpeng.framegen.poll 1
+
+# RedMagic's session library freezes the game in a session without generated pictures: end it, the script starts one with
+on property:vendor.gpp.frc.enable=0x22 && property:vendor.gpp.gfrc.interp.rate=0
+    setprop vendor.gpp.frc.enable 0x21
+    exec_background u:r:shell:s0 shell shell -- /system/bin/sh /system_ext/etc/xpeng/framegen-mode.sh restart
 
 # Games that Game Space offers them for: NX819J's list plus framegen/games.txt
 on post-fs
