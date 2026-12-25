@@ -83,8 +83,11 @@
         <usecase name="USECASE_AUDIO_PLAYBACK_AFE_PROXY" type="out" id="5"/>
         <usecase name="USECASE_AUDIO_RECORD_AFE_PROXY" type="in" id="6"/>
         <usecase name="USECASE_AUDIO_RECORD_AFE_PROXY2" type="in" id="42"/>
-        <usecase name="USECASE_AUDIO_RECORD_LOW_LATENCY" type="in" id="13" />
-        <usecase name="USECASE_AUDIO_PLAYBACK_ULL" type="out" id="13" />
+        <!-- xpeng: 13 (MultiMedia8) is the no-irq front end, it only takes mmap streams. The HAL opens it that way only
+             with libadm.so, which this vendor doesn't have: every start failed with -EIO. 4 (MultiMedia3) is the ULL
+             front end with interrupts, 9 (MultiMedia5) the low latency one; mixer_paths.xml has to match. -->
+        <usecase name="USECASE_AUDIO_RECORD_LOW_LATENCY" type="in" id="9" />
+        <usecase name="USECASE_AUDIO_PLAYBACK_ULL" type="out" id="4" />
         <usecase name="USECASE_AUDIO_PLAYBACK_SILENCE" type="out" id="23" />
         <usecase name="USECASE_AUDIO_PLAYBACK_VOIP" type="out" id="12" />
         <usecase name="USECASE_AUDIO_RECORD_VOIP" type="in" id="12" />
