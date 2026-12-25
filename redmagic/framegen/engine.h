@@ -87,15 +87,18 @@ class Engine {
     Size in_, out_;
     AHardwareBuffer* layout_[2] = {};              // input, output
     GLuint vao_ = 0, stats_ = 0, camera_ = 0;
-    GLuint luma_ = 0, aim_ = 0, first_ = 0, search_ = 0, vote_ = 0, dense_ = 0;
+    GLuint hud_ = 0, fill_ = 0, hold_ = 0, luma_ = 0, aim_ = 0, first_ = 0, search_[2] = {}, vote_ = 0, dense_ = 0;
     GLuint warpYuv_ = 0, warpTex_ = 0, copyYuv_ = 0, copyTex_ = 0, sgsr_ = 0;
-    int useLast_ = -1, finest_ = -1, taps_ = -1, smoothness_ = -1, step_ = -1, timeDense_ = -1, timeYuv_ = -1, timeTex_ = -1;     // uniforms
+    int useLastHud_ = -1, useLastFill_ = -1, grow_ = -1, useLastFirst_ = -1, step_ = -1, timeDense_ = -1, timeYuv_ = -1, timeTex_ = -1;     // uniforms
     Quality quality_ = Quality::kNormal;
     int levels_ = 0;
     Tex pyr_[2][kMaxLevels], motion_[kMaxLevels], voted_[2], denseMv_, scaled_;
     std::vector<std::pair<GLuint, GLuint>> fbos_;  // texture -> framebuffer
     GLuint fboFor(GLuint texture);
     Picture* newest_ = nullptr;                    // the picture pyr_[newestIdx_] belongs to
+    struct { int useLast, finest, taps, smoothness, around; } searchAt_[2] = {};
+    Tex held_;
+    Tex hudMap_[4];                                // what is known about each place, grown, the result, before growing
     int newestIdx_ = 0, votedIdx_ = 0;
     bool haveLast_ = false, coloursAtFirstPixel_ = false, slow_ = false;
 };

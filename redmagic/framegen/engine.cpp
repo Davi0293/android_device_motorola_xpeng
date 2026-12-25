@@ -31,8 +31,9 @@ namespace {
 
 constexpr int kCloneHandle = 3;  // AHARDWAREBUFFER_CREATE_FROM_HANDLE_METHOD_CLONE
 constexpr float kSmoothness = 0.002f;
-// The camera's turn for the shaders. Lens: distance of the picture plane in picture heights, 55 degrees from top to bottom
-constexpr struct { float turn[4], lens, share; unsigned best[2], done, unused[3]; } kNoTurn = {{}, 0.96f, 0, {~0u, ~0u}, 0, {}};
+// The camera's turn for the shaders. Lens: distance of the picture plane in picture heights, 55 degrees from top to bottom. A landscape
+// game comes turned by 90 degrees, so the height is the shorter side
+constexpr struct { float turn[4], lens, share; unsigned best[2], done; float poor; unsigned unused[2]; } kNoTurn = {{}, 0.96f, 0, {~0u, ~0u}, 0, 0, {}};
 
 EGLImageKHR (*createImage)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
 EGLBoolean (*destroyImage)(EGLDisplay, EGLImageKHR);
@@ -95,6 +96,7 @@ GLuint Engine::program(const char* vertex, const char* fragment, const char* com
         if (int l = at(p, name); l >= 0) glUniform1i(l, unit);
         unit = strcmp(name, "V") ? unit + 1 : 0;   // A 0, B 1, P 2, T 3, V 4, src 0
     }
+    if (int l = at(p, "H"); l >= 0) glUniform1i(l, 5);
     return p;
 }
 
@@ -133,10 +135,14 @@ bool Engine::init() {
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof kNoTurn, &kNoTurn, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, stats_);
     luma_ = program(kVert, kLuma, nullptr);
-    search_ = program(nullptr, nullptr, kSearch);
+    search_[0] = program(nullptr, nullptr, kSearch);
+    search_[1] = program(nullptr, nullptr, kSearchHud);
     first_ = program(nullptr, nullptr, kFirst);
     vote_ = program(nullptr, nullptr, kVote);
     aim_ = program(nullptr, nullptr, kAim);
+    hud_ = program(nullptr, nullptr, kHud);
+    fill_ = program(nullptr, nullptr, kFill);
+    hold_ = program(nullptr, nullptr, kHold);
     dense_ = program(kDenseVert, kDense, nullptr);
     warpYuv_ = program(kWarpVert, kWarpYuv, nullptr);
     warpTex_ = program(kWarpVert, kWarpTex, nullptr);
@@ -144,7 +150,7 @@ bool Engine::init() {
     copyTex_ = program(kVert, kCopyTex, nullptr);
     sgsr_ = program(kVert, kSgsrYuv, nullptr);
     limitRange(false);
-    return luma_ && search_ && first_ && aim_ && vote_ && dense_ && warpYuv_ && warpTex_ && copyYuv_ && copyTex_ && sgsr_;
+    return luma_ && hud_ && fill_ && hold_ && search_[0] && search_[1] && first_ && aim_ && vote_ && dense_ && warpYuv_ && warpTex_ && copyYuv_ && copyTex_ && sgsr_;
 }
 
 void Engine::limitRange(bool on) {
@@ -247,7 +253,7 @@ void Engine::setInterval(double ms) {
     const bool slow = ms > (slow_ ? 18.5 : 19.5);
     if (slow == slow_) return;
     slow_ = slow;
-    for (GLuint p : {warpYuv_, warpTex_}) {
+    for (GLuint p : {warpYuv_, warpTex_, search_[0], search_[1], first_}) {
         glUseProgram(p);
         glUniform1f(at(p, "limit"), limit());
         glUniform1f(at(p, "slow"), slow_);
@@ -259,6 +265,8 @@ void Engine::makeLevels() {
     for (Tex& t : motion_) freeTex(t);
     for (Tex& t : voted_) freeTex(t);
     freeTex(denseMv_);
+    freeTex(held_);
+    for (Tex& t : hudMap_) freeTex(t);
     newest_ = nullptr;
     haveLast_ = false;
     const bool fine = quality_ == Quality::kFine;
@@ -270,26 +278,45 @@ void Engine::makeLevels() {
         motion_[l] = makeTex(cells(s), GL_RGBA16F, GL_NEAREST);
     }
     for (Tex& t : voted_) t = makeTex(cells(levelSize(in_, 0, fine)), GL_RGBA16F, GL_NEAREST);
+    held_ = makeTex(motion_[0].size, GL_RGBA16F, GL_NEAREST);
     denseMv_ = makeTex(levelSize(in_, 0, false), GL_RGBA16F, GL_LINEAR);
+    const Size map = {(denseMv_.size.w + 1) / 2, (denseMv_.size.h + 1) / 2};
+    hudMap_[0] = makeTex(map, GL_R32UI, GL_NEAREST);
+    hudMap_[1] = makeTex(map, GL_RGBA8, GL_NEAREST);
+    hudMap_[3] = makeTex(map, GL_RGBA8, GL_NEAREST);
+    hudMap_[2] = makeTex(map, GL_RGBA8, GL_LINEAR, 6);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
     setConstants();
 }
 
 // What only depends on the sizes. Set once: the driver's work for every pass is most of what we cost the CPU
 void Engine::setConstants() {
-    for (GLuint p : {search_, first_, aim_, vote_, dense_, warpYuv_, warpTex_, copyYuv_}) {
+    for (GLuint p : {search_[0], search_[1], hold_, first_, aim_, vote_, dense_, warpYuv_, warpTex_, copyYuv_}) {
         glUseProgram(p);
         glUniform2f(at(p, "full"), in_.w, in_.h);
         glUniform1f(at(p, "smoothness"), smoothness(p == vote_ ? 0 : levels_ - 1));
         glUniform1f(at(p, "limit"), limit());         // a program without one of these ignores it
         glUniform1f(at(p, "slow"), slow_);
     }
+    auto camera = kNoTurn;
+    camera.lens *= float(std::min(in_.w, in_.h)) / in_.h;       // the shaders count in heights of the buffer
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, camera_);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof camera, &camera, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, stats_);             // error() reads the bound one
     const Size level = pyr_[0][0].size;
     glUseProgram(luma_);
     glUniform2f(at(luma_, "px"), 0.25f / level.w, 0.25f / level.h);
-    useLast_ = at(search_, "useLast");
-    finest_ = at(search_, "finest");
-    taps_ = at(search_, "taps");
-    smoothness_ = at(search_, "smoothness");
+    for (int i = 0; i < 2; i++) searchAt_[i] = {at(search_[i], "useLast"), at(search_[i], "finest"), at(search_[i], "taps"), at(search_[i], "smoothness"), at(search_[i], "around")};
+    useLastHud_ = at(hud_, "useLast");
+    grow_ = at(fill_, "grow");
+    useLastFill_ = at(fill_, "useLast");
+    // Mipmap of the HUD map whose pixels are as large as the area of all taps, 10 pixels of the level
+    const auto around = [&](int l) { return std::log2(1.25f * in_.w / pyr_[0][l].size.w); };
+    glUseProgram(first_);
+    glUniform1f(at(first_, "around"), around(levels_ - 1));
+    glUseProgram(vote_);
+    glUniform1f(at(vote_, "around"), around(0));
+    useLastFirst_ = at(first_, "useLast");
     step_ = at(aim_, "step_");
     timeDense_ = at(dense_, "t");
     timeYuv_ = at(warpYuv_, "t");
@@ -400,34 +427,64 @@ void Engine::analyse(Picture* a, Picture* b) {
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     }
 
+    // The HUD, by the level with a quarter of the pictures' size
+    const auto result = [](const Tex& t, GLenum way = GL_WRITE_ONLY, GLenum format = GL_RGBA16F) { glBindImageTexture(0, t.id, 0, GL_FALSE, 0, way, format); };
+    const Size map = hudMap_[0].size;
+    pictures(quality_ == Quality::kFine ? 1 : 0);
+    glUseProgram(hud_);
+    glUniform1i(useLastHud_, haveLast_);
+    result(hudMap_[0], GL_READ_WRITE, GL_R32UI);
+    glBindImageTexture(1, hudMap_[3].id, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+    glDispatchCompute((map.w + 7) / 8, (map.h + 7) / 8, 1);
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+    glUseProgram(fill_);
+    glUniform1i(useLastFill_, haveLast_);
+    bind(4, hudMap_[3].id);
+    bind(3, voted_[votedIdx_].id);
+    for (int i = 0; i < 2; i++) {
+        glUniform1i(grow_, !i);
+        bind(2, hudMap_[i ? 1 : 3].id);
+        result(hudMap_[i + 1], GL_WRITE_ONLY, GL_RGBA8);
+        glDispatchCompute((map.w + 7) / 8, (map.h + 7) / 8, 1);
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
+    }
+    bind(5, hudMap_[2].id);
+    glGenerateMipmap(GL_TEXTURE_2D);
+
     const Tex& last = voted_[votedIdx_];
     votedIdx_ ^= 1;
     const Tex& voted = voted_[votedIdx_];
-    const auto result = [](const Tex& t) { glBindImageTexture(0, t.id, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F); };
     glUseProgram(first_);
     pictures(levels_ - 1);
     result(motion_[levels_ - 1]);
+    bind(3, last.id);
+    glUniform1i(useLastFirst_, haveLast_);
     glDispatchCompute(motion_[levels_ - 1].size.w, motion_[levels_ - 1].size.h, 1);
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
-    glUseProgram(search_);
-    glUniform1i(useLast_, haveLast_);
-    glUniform1f(finest_, 0.25f);
-    glUniform1i(taps_, 16);
-    bind(3, last.id);
+    // Twice, one program for the cells near the HUD and one for the others: the HUD's rules cost too much everywhere
     for (int l = levels_ - 2; l >= 0; l--) {
         pictures(l);
         bind(2, motion_[l + 1].id);
         result(motion_[l]);
-        glUniform1f(smoothness_, smoothness(l));
-        if (!l) {
-            glUniform1f(finest_, 0.0625f);
-            glUniform1i(taps_, 8);
+        for (int i = 0; i < 2; i++) {
+            glUseProgram(search_[i]);
+            glUniform1i(searchAt_[i].useLast, haveLast_);
+            glUniform1f(searchAt_[i].finest, l ? 0.25f : 0.0625f);
+            glUniform1i(searchAt_[i].taps, l ? 16 : 8);
+            glUniform1f(searchAt_[i].smoothness, smoothness(l));
+            glUniform1f(searchAt_[i].around, std::log2(1.25f * in_.w / pyr_[0][l].size.w));
+            glDispatchCompute((motion_[l].size.w + 7) / 8, (motion_[l].size.h + 7) / 8, 1);
         }
-        glDispatchCompute((motion_[l].size.w + 7) / 8, (motion_[l].size.h + 7) / 8, 1);
         glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
     }
-    glUseProgram(vote_);
+    glUseProgram(hold_);
     bind(2, motion_[0].id);
+    bind(3, motion_[1].id);
+    result(held_);
+    glDispatchCompute((held_.size.w + 7) / 8, (held_.size.h + 7) / 8, 1);
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+    glUseProgram(vote_);
+    bind(2, held_.id);
     result(voted);
     glDispatchCompute((voted.size.w + 7) / 8, (voted.size.h + 7) / 8, 1);
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);

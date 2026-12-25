@@ -251,14 +251,16 @@ class Pace {
 // pictures, and at low clocks the finer search would show them 3 ms later.
 class Care {
   public:
-    // Called twice a second. took: from a picture's arrival until the first one made with it is ready, ms
-    Quality choose(double took) {
+    // Called twice a second. took: from a picture's arrival until the first one made with it is ready; interval: between two pictures; ms
+    Quality choose(double took, double interval) {
         char mode[PROP_VALUE_MAX] = "";
         __system_property_get("vendor.xpeng.thermal_active", mode);
         const bool high = !strcmp(mode, "gaming") || !strcmp(mode, "performance");
         const Gpu gpu = read();
         // The finer search takes 1.5 ms and a tenth of the GPU at its highest clock. A second and a half before anything changes
-        const bool fits = quality_ == Quality::kFine ? gpu.load < 0.95f && took < kLate + 1 : gpu.load < 0.80f && took + 1.5 / gpu.clock < kLate;
+        // At 30 to 48 fps things move furthest and there is the most time: the finer search counts most there
+        const double late = std::max(kLate, interval * 0.38);
+        const bool fits = quality_ == Quality::kFine ? gpu.load < 0.95f && took < late + 1 : gpu.load < 0.80f && took + 1.5 / gpu.clock < late;
         const Quality want = high && fits ? Quality::kFine : Quality::kNormal;
         votes_ = want == quality_ ? 0 : votes_ + 1;
         if (votes_ >= 3) {
@@ -427,7 +429,7 @@ class Core : public std::enable_shared_from_this<Core> {
         }
         chosen_ = number("debug.framegen.fps");
         if (chosen_ < 24 || chosen_ > 120) chosen_ = 0;
-        engine_.setQuality(care_.choose(took_));
+        engine_.setQuality(care_.choose(took_, interval_));
         engine_.setInterval(interval_);
         levelRead_ = now;
         test_ = testOff();
