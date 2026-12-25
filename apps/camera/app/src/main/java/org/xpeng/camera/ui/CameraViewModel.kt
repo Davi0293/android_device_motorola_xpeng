@@ -215,6 +215,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Set by CaptureActivity: another app asked for one photo or video (ACTION_IMAGE_CAPTURE / VIDEO_CAPTURE). */
     private var intentMode: CameraMode? = null
+    private var startMode: CameraMode? = null
     /** The shutter was pressed in intent capture: the next saved photo or video is the result. */
     private var intentArmed = false
     private val _intentResult = MutableSharedFlow<Pair<Uri, String>>(extraBufferCapacity = 1)
@@ -229,6 +230,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             refreshLenses()
             requestConfigure()
         }
+    }
+
+    /** Starts in [mode] instead of the saved one; the user can change it as usual. */
+    fun startIn(mode: CameraMode) {
+        startMode = mode
     }
 
     private fun reportIntentResult(uri: Uri, mime: String) {
@@ -441,7 +447,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // read once: from then on the in-memory settings are the truth and the store only persists them
             // (waiting for the store's echo made every change lag ~1 s behind the tap)
-            val s = repo.settings.first().let { s -> intentMode?.let { s.copy(mode = it) } ?: s }
+            val s = repo.settings.first().let { s -> (intentMode ?: startMode)?.let { s.copy(mode = it) } ?: s }
             _ui.update { it.copy(settings = s, settingsLoaded = true) }
             torchTarget.value = s.cameraTorch
             refreshLenses()

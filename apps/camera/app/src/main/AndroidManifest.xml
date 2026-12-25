@@ -59,6 +59,11 @@
                 <action android:name="android.media.action.STILL_IMAGE_CAMERA_SECURE" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <!-- RedMagic OS: "Open/Exit Camera" on the slide switch (xpeng's Assistant button) -->
+            <intent-filter>
+                <action android:name="QUICK_STREET" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
         <!-- photo / video requested by another app (startActivityForResult); a standard launch mode so the result
              reaches the caller -->

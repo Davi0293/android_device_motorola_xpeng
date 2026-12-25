@@ -3,6 +3,7 @@ package org.xpeng.camera
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -31,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import org.xpeng.camera.model.CameraMode
 import org.xpeng.camera.ui.CameraScreen
 import org.xpeng.camera.ui.CameraViewModel
 import org.xpeng.camera.ui.theme.XpengCameraTheme
@@ -40,9 +42,23 @@ open class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && intent?.action == ACTION_SLIDE_SWITCH) {
+            // The system clears our task for every change of the switch, so a camera that was in front has just been
+            // paused: that press means "exit". On xpeng the switch is a button, its position says nothing.
+            if (SystemClock.uptimeMillis() - leftAt < SWITCH_EXIT_MS) {
+                finish()
+                return
+            }
+            vm.startIn(if (intent.getIntExtra(EXTRA_SWITCH_MODE, 1) == 2) CameraMode.VIDEO else CameraMode.PHOTO)
+        }
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent { XpengCameraTheme { PermissionGate { CameraScreen(vm) } } }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        leftAt = SystemClock.uptimeMillis()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -57,6 +73,14 @@ open class MainActivity : ComponentActivity() {
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    private companion object {
+        /** RedMagic OS, SlideKeysCtrl.launchCamera(); the extra is 1 street, 2 video, 3 photo */
+        const val ACTION_SLIDE_SWITCH = "QUICK_STREET"
+        const val EXTRA_SWITCH_MODE = "camera_mode"
+        const val SWITCH_EXIT_MS = 1000L
+        var leftAt = -SWITCH_EXIT_MS
     }
 }
 
