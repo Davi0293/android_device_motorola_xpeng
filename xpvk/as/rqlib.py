@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """rqlib.py lib.spv out.inc : the ray query library as tables for spv_rq.c.
-Drops main; the rq_* functions get their ray query (and its stack) as a Private pointer and everything else by value; marks which words are ids."""
+Drops main; the rq_* functions get their ray query (and its two stacks) as a Private pointer and everything else by value; marks which words are ids."""
 import struct, sys
 d = open(sys.argv[1], 'rb').read(); w = list(struct.unpack('<%dI' % (len(d) // 4), d)); bound = w[3]; ins = []; i = 5
 while i < len(w): n = w[i] >> 16; ins.append([w[i] & 0xffff] + w[i + 1:i + n]); i += n
@@ -9,7 +9,7 @@ def new():
 # operands that are ids, per opcode: 'i' id, 'l' literal, last letter repeats
 S = { 19: 'i', 20: 'i', 21: 'il', 22: 'il', 23: 'iil', 24: 'iil', 28: 'i', 29: 'i', 30: 'i', 32: 'ili', 33: 'i', 39: 'il', 41: 'i', 42: 'i', 43: 'iil', 44: 'i', 54: 'iili', 55: 'i', 56: 'i', 57: 'i', 59: 'iili', 61: 'iiil', 62: 'iil', 65: 'i',
       71: 'il', 72: 'il', 79: 'iiiil', 80: 'i', 81: 'iiil', 12: 'iiili', 245: 'i', 246: 'iil', 247: 'il', 248: 'i', 249: 'i', 250: 'iiil', 253: 'i', 254: 'i' }
-for o in [109, 110, 111, 112, 113, 114, 115, 124, 126, 127, 128, 129, 130, 131, 132, 133, 136, 142, 143, 144, 145, 146, 147, 148, 154, 155, 156, 157, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 182, 184, 186, 188, 190, 194, 195, 196, 197, 198, 199, 200, 205, 84]: S.setdefault(o, 'i')
+for o in [109, 110, 111, 112, 113, 114, 115, 124, 126, 127, 128, 129, 130, 131, 132, 133, 136, 142, 143, 144, 145, 146, 147, 148, 154, 155, 156, 157, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 194, 195, 196, 197, 198, 199, 200, 205, 84]: S.setdefault(o, 'i')
 def mask(x):
     s = S[x[0]]; return [s[min(k, len(s) - 1)] == 'i' for k in range(len(x) - 1)]
 names = { x[1]: b''.join(struct.pack('<I', v) for v in x[2:]).split(b'\0')[0].decode() for x in ins if x[0] == 5 }
@@ -26,14 +26,14 @@ priv = {}
 def private(pt):	# the Private twin of a Function pointer type
     if pt not in priv: priv[pt] = new(); glob.append([32, priv[pt], 6, ptype[pt][1]])
     return priv[pt]
-out = []; table = {}
+out = []; table = {}; stk = []
 for f in funcs:
     n = names.get(f[0][2], ''); short = n.split('(')[0]
     if short == 'main': continue
     if short.startswith('rq_'):
         par = [x for x in f if x[0] == 55]; q = par[0][2]; assert ptype[par[0][1]] == (7, rq); par[0][1] = private(par[0][1]); mine = { q }; extra = []; types = [par[0][1]]
         for p in par[1:]:
-            if ptype[p[1]][1] in arrays: stk = ptype[p[1]][1]; p[1] = private(p[1]); mine.add(p[2]); types.append(p[1]); continue
+            if ptype[p[1]][1] in arrays: stk.append(ptype[p[1]][1]); p[1] = private(p[1]); mine.add(p[2]); types.append(p[1]); continue
             t = ptype[p[1]][1]; v = new(); extra.append(([59, p[1], p[2], 7], [62, p[2], v])); p[1], p[2] = t, v; types.append(t)
         for x in f:
             if x[0] in (65, 66) and x[3] in mine: x[1] = private(x[1]); mine.add(x[2])
@@ -60,5 +60,6 @@ for n, l in (('ann', ann), ('glob', glob), ('fn', out)):
     o.write('static const uint32_t rl_%s_id[%d] = {%s};\n' % (n, len(b) // 32, ','.join('0x%xu' % sum(b[k + j] << j for j in range(32)) for k in range(0, len(b), 32))))
 g = lambda op, *r: [x[1] for x in glob if x[0] == op and x[2:] == list(r)][0]; f32 = g(22, 32); u32 = g(21, 32, 0)
 o.write('enum { RL_BOUND = %d, RL_EXT = %d, RL_RQ = %d, RL_VOID = %d, RL_UINT = %d, RL_UVEC2 = %d, RL_TRUE = %d, RL_FALSE = %d };\n' % (bound, ext, rq, g(19), u32, g(23, u32, 2), [x[2] for x in glob if x[0] == 41][0], [x[2] for x in glob if x[0] == 42][0]))
-o.write('enum { RL_F16 = %d, RL_STACK = %d, RL_PSTACK = %d, RL_PRQ = %d };\n' % (any(x[0] == 22 and x[2] == 16 for x in glob), stk, [x[1] for x in glob if x[0] == 32 and x[2:] == [6, stk]][0], [x[1] for x in glob if x[0] == 32 and x[2:] == [6, rq]][0]))	# the library wants half precision
+pt = lambda t: [x[1] for x in glob if x[0] == 32 and x[2:] == [6, t]][0]	# the Private pointer
+o.write('enum { RL_F16 = %d, RL_STACK = %d, RL_PSTACK = %d, RL_DEEP = %d, RL_PDEEP = %d, RL_PRQ = %d };\n' % (any(x[0] == 22 and x[2] == 16 for x in glob), stk[0], pt(stk[0]), stk[1], pt(stk[1]), pt(rq)))
 o.write('enum { ' + ', '.join('RL_%s = %d' % (k[3:].upper(), v) for k, v in table.items()) + ' };\n'); print('library: %d words of code, %d ids' % (len(words(out)[0]), bound))

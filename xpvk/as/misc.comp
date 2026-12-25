@@ -4,7 +4,7 @@
 void main()
 {
 	uint i = gl_GlobalInvocationID.x;
-	if (MODE == 0u) { if (i == 0u) { pc.work.lo = ivec3(0x7fffffff); pc.work.hi = ivec3(0x80000000); pc.work.inner = 0u; pc.work.slots = 0u; pc.work.tasks = 0u; pc.work.leaves = 0u; pc.work.next = 0u; } }
+	if (MODE == 0u) { if (i == 0u) { pc.work.lo = ivec3(0x7fffffff); pc.work.hi = ivec3(0x80000000); pc.work.inner = 0u; pc.work.slots = 0u; pc.work.tasks = 0u; pc.work.leaves = 0u; pc.work.next = 0u; pc.work.live = 0u; pc.work.fill = 0u; pc.work.extra = 0u; } }
 	else if (MODE == 1u) {
 		i += pc.first; if (i >= pc.ext.x) return; Slots s = Slots(pc.src), d = Slots(pc.dst);
 		for (uint k = 0u; k < 4u; k++) { uvec4 v = s.v[i * 4u + k]; if (i == 1u && k == 0u) v.xy = pc.dst; d.v[i * 4u + k] = v; }

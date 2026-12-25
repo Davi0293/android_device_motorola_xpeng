@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 #include "as_spv.inc"
-enum { P_INIT, P_COPY, P_PROP, P_LEAF, P_KEYS, P_COUNT, P_SUM, P_MOVE, P_PLOC, P_ROOT, P_WIDE, P_N };
+enum { P_INIT, P_COPY, P_PROP, P_LEAF, P_OTHER, P_KEYS, P_COUNT, P_SUM, P_MOVE, P_PLOC, P_ROOT, P_WIDE, P_N };
 enum { HEADER = 128, SLOT = 64, BLOCK = 4096, WORK = 256, MAXLEAVES = 65535 * 64 };
 #define NEXT(X) X(CreateBuffer) X(CreateDescriptorPool) X(CreateDescriptorSetLayout) X(GetDescriptorSetLayoutSupport) X(UpdateDescriptorSets) \
 	X(CreateDescriptorUpdateTemplate) X(DestroyDescriptorUpdateTemplate) X(UpdateDescriptorSetWithTemplate) X(CmdPushDescriptorSet) X(CmdPushDescriptorSet2) \
@@ -47,7 +47,7 @@ static int ready(xp_device *d)
 	pthread_mutex_lock(&x->lock);
 	if (!x->state) {
 		static const struct { const uint32_t *code; size_t bytes; uint32_t mode; } k[P_N] = {
-			{ g_misc, sizeof(g_misc), 0 }, { g_misc, sizeof(g_misc), 1 }, { g_misc, sizeof(g_misc), 2 }, { g_leaf, sizeof(g_leaf), 0 }, { g_sort, sizeof(g_sort), 0 }, { g_sort, sizeof(g_sort), 1 },
+			{ g_misc, sizeof(g_misc), 0 }, { g_misc, sizeof(g_misc), 1 }, { g_misc, sizeof(g_misc), 2 }, { g_leaf, sizeof(g_leaf), 0 }, { g_leaf, sizeof(g_leaf), 1 }, { g_sort, sizeof(g_sort), 0 }, { g_sort, sizeof(g_sort), 1 },
 			{ g_sort, sizeof(g_sort), 2 }, { g_sort, sizeof(g_sort), 3 }, { g_ploc, sizeof(g_ploc), 0 }, { g_wide, sizeof(g_wide), 1 }, { g_wide, sizeof(g_wide), 0 } };
 		VkPushConstantRange r = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push) }; int ok;
 		VkPipelineLayoutCreateInfo li = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &r };
@@ -73,6 +73,8 @@ static int ready(xp_device *d)
 /* ---- sizes ----
  * A wide node has 8 children, or fewer that are all leaves: at most n / 2 + n / 14 nodes. */
 static uint64_t tree_bytes(uint64_t n) { return HEADER + SLOT * (n + (4 * n + 6) / 7 + 2); }
+/* Room for objects that go into the top level in parts, up to 8 each (as/leaf.comp). */
+static uint64_t top_leaves(uint64_t n) { return n + (7 * n < 16384 ? 7 * n : 16384); }
 typedef struct { uint64_t leaf, bins, a, b, ones, cnt, end; uint32_t blocks; } parts;	/* of the scratch memory */
 static parts split(uint64_t n)
 {
@@ -82,6 +84,7 @@ static parts split(uint64_t n)
 static VKAPI_ATTR void VKAPI_CALL as_GetAccelerationStructureBuildSizesKHR(VkDevice dev, VkAccelerationStructureBuildTypeKHR t, const VkAccelerationStructureBuildGeometryInfoKHR *i, const uint32_t *max, VkAccelerationStructureBuildSizesInfoKHR *o)
 {
 	uint64_t n = 0; for (uint32_t k = 0; k < i->geometryCount; k++) n += max ? max[k] : 0;
+	if (i->type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR) n = top_leaves(n);
 	o->accelerationStructureSize = (tree_bytes(n) + 255) & ~255ull; o->buildScratchSize = (split(n).end + 255) & ~255ull; o->updateScratchSize = o->buildScratchSize;
 }
 
@@ -137,8 +140,10 @@ static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommand
 	struct { push p; parts s; } *b = calloc(ni, sizeof(*b)); if (!b) return;
 	for (uint32_t i = 0; i < ni; i++) {
 		uint64_t n = 0, at = info[i].scratchData.deviceAddress; for (uint32_t g = 0; g < info[i].geometryCount; g++) n += range[i][g].primitiveCount;
-		if (n > MAXLEAVES) { ALOGE("ray tracing: %llu primitives in one acceleration structure are too many, it stays empty", (unsigned long long)n); n = 0; }
-		parts s = split(n); push *p = &b[i].p; b[i].s = s; p->n = (uint32_t)n; if (n > most) most = (uint32_t)n;
+		if ((g_rt & 2) && info[i].type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR) n = 0;	/* debug.vendor.xpvk.rt_empty: what do the rays cost? */
+		if (n > MAXLEAVES - 16384) { ALOGE("ray tracing: %llu primitives in one acceleration structure are too many, it stays empty", (unsigned long long)n); n = 0; }
+		uint32_t given = (uint32_t)n; if (info[i].type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR) n = top_leaves(n);
+		parts s = split(n); push *p = &b[i].p; p->count = given; b[i].s = s; p->n = (uint32_t)n; if (n > most) most = (uint32_t)n;
 		p->dst = address(ACCEL(info[i].dstAccelerationStructure)); p->work = at; p->leaf = at + s.leaf; p->bins = at + s.bins; p->a = at + s.a; p->b = at + s.b;
 		p->ext[0] = (uint32_t)(at + s.ones); p->ext[1] = (uint32_t)((at + s.ones) >> 32);
 	}
@@ -147,6 +152,7 @@ static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommand
 	begin(d, c);
 	PASS(P_INIT) run(d, c, &b[i].p, 1);
 	DONE(P_INIT);
+	int bound = 0;
 	PASS(P_LEAF) for (uint32_t g = 0, first = 0; b[i].p.n && g < info[i].geometryCount; g++) {
 		const VkAccelerationStructureGeometryKHR *q = info[i].pGeometries ? &info[i].pGeometries[g] : info[i].ppGeometries[g]; const VkAccelerationStructureBuildRangeInfoKHR *r = &range[i][g]; push p = b[i].p;
 		p.first = first; p.count = r->primitiveCount; first += p.count; p.geom = g | (q->flags & VK_GEOMETRY_OPAQUE_BIT_KHR ? 1u << 31 : 0);
@@ -158,7 +164,8 @@ static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommand
 			p.xf = t->transformData.deviceAddress ? t->transformData.deviceAddress + r->transformOffset : 0;
 		} else if (q->geometryType == VK_GEOMETRY_TYPE_AABBS_KHR) { p.kind = 1; p.src = q->geometry.aabbs.data.deviceAddress + r->primitiveOffset; p.stride = (uint32_t)q->geometry.aabbs.stride; }
 		else { p.kind = 2; p.src = q->geometry.instances.data.deviceAddress + r->primitiveOffset; p.stride = q->geometry.instances.arrayOfPointers ? 8 : 64; }
-		b[i].p.kind = p.kind; if (p.count) run(d, c, &p, (p.count + w - 1) / w);
+		b[i].p.kind = p.kind; if (!p.kind != !bound) { bound = p.kind; d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, x->p[bound ? P_OTHER : P_LEAF]); }
+		if (p.count) run(d, c, &p, (p.count + w - 1) / w);
 	}
 	DONE(P_LEAF);
 #define GROUPS(n) (((n) + w - 1) / w)

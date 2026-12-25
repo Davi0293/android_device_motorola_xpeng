@@ -7,10 +7,10 @@
 #endif
 #include "rq.glsl"
 layout(local_size_x = 1) in;
-RQ q; uint stk[STACK];
+RQ q; uint stk[STACK], deep[DEEP];
 // Keeps every function alive; only the functions are used (rqlib.py).
 void main()
 {
-	rq_init(q, uvec2(0), 0u, 0u, vec3(0), 0.0, vec3(0), 0.0); bool c = rq_proceed(q, stk); rq_end(q); rq_confirm(q); rq_generate(q, 0.0); rq_type(q, c); rq_t(q, c); rq_uv(q, c); rq_prim(q, c); rq_geom(q, c); rq_front(q, c); rq_boxopaque(q);
+	rq_init(q, uvec2(0), 0u, 0u, vec3(0), 0.0, vec3(0), 0.0); bool c = rq_proceed(q, stk, deep); rq_end(q); rq_confirm(q); rq_generate(q, 0.0); rq_type(q, c); rq_t(q, c); rq_uv(q, c); rq_prim(q, c); rq_geom(q, c); rq_front(q, c); rq_boxopaque(q);
 	rq_id(q, c); rq_custom(q, c); rq_sbt(q, c); rq_tmin(q); rq_flags(q); rq_world_o(q); rq_world_d(q); rq_w2o(q, c); rq_o2w(q, c); rq_obj_o(q, c); rq_obj_d(q, c);
 }

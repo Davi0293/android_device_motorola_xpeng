@@ -9,7 +9,7 @@ shared uint ids[S]; shared vec3 blo[S], bhi[S]; shared uint cand[S];
 uint delta(uint i) { uint l = pc.a.v[2u * i], r = pc.a.v[2u * i + 2u]; return l != r ? 32u + uint(findMSB(l ^ r)) : uint(findMSB(i ^ (i + 1u))); }
 void main()
 {
-	uint me = gl_SubgroupInvocationID, from = gl_GlobalInvocationID.x, to = from, last = pc.n - 1u; bool on = from < pc.n;
+	uint me = gl_SubgroupInvocationID, from = gl_GlobalInvocationID.x, to = from, n = pc.work.live, last = n - 1u; bool on = from < n && n > 1u;
 	for (uint guard = 0u; guard < 4096u && subgroupAny(on); guard++) {
 		uint parent = NONE;
 		if (on) {
@@ -18,7 +18,7 @@ void main()
 			else { uint o = atomicExchange(pc.b.v[parent], right ? from : to); if (o == NONE) on = false; else if (right) to = o; else from = o; }
 		}
 		memoryBarrierBuffer();
-		uint size = to - from + 1u; bool top = subgroupAny(on && size == pc.n);
+		uint size = to - from + 1u; bool top = subgroupAny(on && size == n);
 		uvec4 todo = subgroupBallot(on && (top || size > S / 2u));
 		while (any(notEqual(todo, uvec4(0)))) {
 			uint who = subgroupBallotFindLSB(todo); todo[who >> 5] &= ~(1u << (who & 31u));
@@ -36,7 +36,7 @@ void main()
 				bool pair = subgroupShuffle(other, other) == me && me < cnt && best != NONE && other < cnt;
 				if (me < cnt) id = ids[me];
 				if (pair) {
-					if (me < other) { l = min(l, blo[other]); h = max(h, bhi[other]); uint n = atomicAdd(pc.work.inner, 1u); pc.bins.v[n] = Bin(l, id, h, ids[other]); id = n | INNER; }
+					if (me < other) { l = min(l, blo[other]); h = max(h, bhi[other]); uint in_ = atomicAdd(pc.work.inner, 1u); pc.bins.v[in_] = Bin(l, id, h, ids[other]); id = in_ | INNER; }
 					else id = NONE;
 				}
 				barrier(); have = subgroupBallot(id != NONE); cnt = subgroupBallotBitCount(have); at = subgroupBallotExclusiveBitCount(have);

@@ -28,38 +28,98 @@ uint index(uint i)
 {
 	return pc.ifmt == 0u ? i : pc.ifmt == 2u ? U32(pc.idx).v[i] : pc.ifmt == 1u ? half_at(add(pc.idx, 2u * i)) : byte_at(add(pc.idx, i));
 }
+// Two triangles that share an edge (and are turned the same way) become one leaf: half as many leaves, fewer boxes on a ray's way. A triangle looks at the next WIN
+// ones of its workgroup, both must want each other. The box around both may not be larger than PLIM of the two together.
+#ifndef WIN
+#define WIN 8u
+#endif
+#ifndef PLIM
+#define PLIM 1.0
+#endif
+#ifndef PARTLIM
+#define PARTLIM 1.1	// 0.9 to 2.0 are the same for a scene of many tilted objects; above 1.1 a random mix of large ones loses 6 %
+#endif
+shared vec3 P[S * 3u]; shared uint want[S], used[S];
+bool joint(uint a, uint b, out uint r, out uint t)	// the corners r of a and t of b are the ones across the common edge
+{
+	for (r = 0u; r < 3u; r++) for (t = 0u; t < 3u; t++) if (P[a * 3u + (r + 1u) % 3u] == P[b * 3u + (t + 2u) % 3u] && P[a * 3u + (r + 2u) % 3u] == P[b * 3u + (t + 1u) % 3u]) return true;
+	return false;
+}
+uint mate(uint me, bool live)	// ~0: none
+{
+	uint cost[WIN]; vec3 al = min(min(P[me * 3u], P[me * 3u + 1u]), P[me * 3u + 2u]), ah = max(max(P[me * 3u], P[me * 3u + 1u]), P[me * 3u + 2u]); float aa = area(al, ah);
+	for (uint k = 0u; k < WIN; k++) {
+		uint o = me + k + 1u, r, t; cost[k] = NONE; if (!live || o >= S || used[o] != 0u || !joint(me, o, r, t)) continue;
+		vec3 bl = min(min(P[o * 3u], P[o * 3u + 1u]), P[o * 3u + 2u]), bh = max(max(P[o * 3u], P[o * 3u + 1u]), P[o * 3u + 2u]); float c = area(min(al, bl), max(ah, bh)) / max(aa + area(bl, bh), 1e-38);
+		if (c < PLIM) cost[k] = uint(c * 65536.0) + (k == 0u && (me & 1u) == 0u ? 0u : 4096u) << 8;	// even with odd first: rows of equal pairs would all want the one before
+	}
+	uint got = NONE;
+	for (uint round = 0u; round < 3u; round++) {
+		barrier(); want[me] = NONE; barrier(); bool on = used[me] == 0u;
+		if (on) for (uint k = 0u; k < WIN; k++) { uint o = me + k + 1u; if (cost[k] != NONE && used[o] == 0u) { atomicMin(want[me], cost[k] | o); atomicMin(want[o], cost[k] | me); } }
+		barrier(); uint w = want[me], o = w & 255u; bool both = on && w != NONE && (want[o] & 255u) == me && want[o] != NONE; barrier();
+		if (both) { got = o; used[me] = 1u; }
+	}
+	return got;
+}
+// MODE 0 triangles, 1 boxes and instances (apart: together they need so many registers that triangles take twice as long)
 void main()
 {
-	uint i = gl_GlobalInvocationID.x; vec3 lo = vec3(uintBitsToFloat(0x7f800000u)), hi = -lo; bool live = i < pc.count;
+	uint i = gl_GlobalInvocationID.x, me = gl_LocalInvocationIndex; vec3 lo = vec3(uintBitsToFloat(0x7f800000u)), hi = -lo; bool live = i < pc.count; uint parts = 1u;
 	if (live) {
 		uint at = (pc.first + i) * 4u;
-		if (pc.kind == 0u) {
+		if (MODE == 0u) {
 			vec3 v[3]; for (uint k = 0u; k < 3u; k++) v[k] = vertex(index(i * 3u + k) + pc.shift);
 			if (any(notEqual(pc.xf, uvec2(0)))) { Slots m = Slots(pc.xf); vec4 r0 = uintBitsToFloat(m.v[0]), r1 = uintBitsToFloat(m.v[1]), r2 = uintBitsToFloat(m.v[2]); for (uint k = 0u; k < 3u; k++) { vec4 p = vec4(v[k], 1); v[k] = vec3(dot(r0, p), dot(r1, p), dot(r2, p)); } }
 			live = !isnan(v[0].x + v[1].x + v[2].x);
-			if (live) { lo = min(min(v[0], v[1]), v[2]); hi = max(max(v[0], v[1]), v[2]); }
-			else v[0] = v[1] = v[2] = vec3(0);
-			pc.leaf.v[at] = uvec4(floatBitsToUint(v[0]), i); pc.leaf.v[at + 1u] = uvec4(floatBitsToUint(v[1]), pc.geom); pc.leaf.v[at + 2u] = uvec4(floatBitsToUint(v[2]), 0u);
+			if (live) { lo = min(min(v[0], v[1]), v[2]); hi = max(max(v[0], v[1]), v[2]); } else v[0] = v[1] = v[2] = vec3(0);
+			for (uint k = 0u; k < 3u; k++) P[me * 3u + k] = v[k];
 		} else if (pc.kind == 1u) {
 			U32 v = U32(add(pc.src, i * pc.stride)); vec3 a = uintBitsToFloat(uvec3(v.v[0], v.v[1], v.v[2])), b = uintBitsToFloat(uvec3(v.v[3], v.v[4], v.v[5]));
 			live = !isnan(a.x); if (live) { lo = a; hi = b; } else a = b = vec3(0);
-			pc.leaf.v[at] = uvec4(floatBitsToUint(a), i); pc.leaf.v[at + 1u] = uvec4(floatBitsToUint(b), pc.geom | 1u << 30); pc.leaf.v[at + 2u] = uvec4(0);
+			pc.leaf.v[at] = uvec4(floatBitsToUint(a), i); pc.leaf.v[at + 1u] = uvec4(floatBitsToUint(b), pc.geom); pc.leaf.v[at + 2u] = uvec4(0);
 		} else {
 			uvec2 p = add(pc.src, i * pc.stride); if (pc.stride == 8u) { U32 q = U32(p); p = uvec2(q.v[0], q.v[1]); }
 			U32 v = U32(p); uvec2 as = uvec2(v.v[14], v.v[15]); live = any(notEqual(as, uvec2(0))) && (v.v[12] >> 24) != 0u;
-			vec3 a = vec3(0), b = a;
+			vec3 a = vec3(0), b = a, bl[8], bh[8]; uint code = 0u; parts = 0u;
 			if (live) {
 				U32 h = U32(as); vec3 l = uintBitsToFloat(uvec3(h.v[8], h.v[9], h.v[10])), u = uintBitsToFloat(uvec3(h.v[12], h.v[13], h.v[14]));
 				live = h.v[11] != 0u;	// an empty bottom level
-				for (int r = 0; r < 3; r++) { vec4 m = uintBitsToFloat(uvec4(v.v[r * 4], v.v[r * 4 + 1], v.v[r * 4 + 2], v.v[r * 4 + 3])); vec3 x = m.xyz * l, y = m.xyz * u, z = min(x, y), w = max(x, y); a[r] = m.w + z.x + z.y + z.z; b[r] = m.w + w.x + w.y + w.z; }
-				vec3 g = (abs(a) + abs(b)) * 3e-7; a -= g; b += g;	// rounding
-				live = live && !isnan(a.x + a.y + a.z + b.x + b.y + b.z);
+				// the boxes in its root node, turned one by one: tighter than the turned box around all of them
+				Slots t = Slots(as); vec3 org = uintBitsToFloat(t.v[0].xyz), stp = 1.0 / uintBitsToFloat(t.v[1].xyz); uvec4 q = t.v[8], n0 = t.v[9], n1 = t.v[10], n2 = t.v[11]; a = vec3(uintBitsToFloat(0x7f800000u)); b = -a;
+				vec3 base = vec3(q.x & 0xffffu, q.x >> 16, q.y & 0xffffu), wide = vec3((uvec3(1u) << (uvec3(q.y >> 16, q.y >> 20, q.y >> 24) & 15u)));
+				mat3 m = mat3(uintBitsToFloat(uvec3(v.v[0], v.v[4], v.v[8])), uintBitsToFloat(uvec3(v.v[1], v.v[5], v.v[9])), uintBitsToFloat(uvec3(v.v[2], v.v[6], v.v[10]))), pm = mat3(abs(m[0]), abs(m[1]), abs(m[2])); vec3 to = uintBitsToFloat(uvec3(v.v[3], v.v[7], v.v[11])); float sum = 0.0;
+				for (uint k = 0u; k < 8u; k++) if ((q.w >> k & 1u) != 0u) {
+					uint s = (k & 3u) * 8u; uvec3 x = k < 4u ? uvec3(n0.x, n0.z, n1.x) : uvec3(n0.y, n0.w, n1.y), y = k < 4u ? uvec3(n1.z, n2.x, n2.z) : uvec3(n1.w, n2.y, n2.w);
+					vec3 c = max(org + (base + vec3(x >> s & 255u) * wide) * stp, l), h = min(org + (base + vec3(y >> s & 255u) * wide) * stp, u), mid = m * ((c + h) * 0.5) + to, ext = pm * ((h - c) * 0.5) + abs(mid) * 5e-7;
+					bl[parts] = mid - ext; bh[parts] = mid + ext; a = min(a, bl[parts]); b = max(b, bh[parts]); sum += area(bl[parts], bh[parts]); parts++;
+				}
+				// An object whose parts have much less surface than the box around all of them goes into the tree in parts, the children of its root (slots 1 to 8 of its
+				// tree; Benthin et al.: Improved Two-Level BVHs using Partial Re-Braiding, 2017): a ray enters fewer objects for nothing, and goes on below the root at once.
+				code = t.v[1].w == 1u ? 1u : 0u;	// 1: made of boxes, always whole
+				if (code != 0u || (q.w & 255u) != q.z >> 24 || parts < 2u || !(sum < PARTLIM * area(a, b))) parts = 1u;
+				if (parts > 1u) {
+					uint room = pc.n - pc.count, e = atomicAdd(pc.work.extra, parts - 1u);
+					if (e + parts - 1u > room) { for (; e < room && parts > 1u; e++, parts--) pc.leaf.v[(pc.count + e) * 4u + 3u] = uvec4(0u); parts = 1u; }
+					else { for (uint k = 1u; k < parts; k++) { uint z = (pc.count + e + k - 1u) * 4u; pc.leaf.v[z] = uvec4(floatBitsToUint(bl[k]), i); pc.leaf.v[z + 1u] = uvec4(floatBitsToUint(bh[k]), 0u); pc.leaf.v[z + 2u] = uvec4(p, 8u + k, 0u); pc.leaf.v[z + 3u] = uvec4(0u, 0u, 0u, LIVE); } code = 8u; }
+				}
+				if (isnan(a.x + a.y + a.z + b.x + b.y + b.z)) live = false;
 			}
-			if (live) { lo = a; hi = b; } else a = b = vec3(0);
-			pc.leaf.v[at] = uvec4(floatBitsToUint(a), i); pc.leaf.v[at + 1u] = uvec4(floatBitsToUint(b), 0u); pc.leaf.v[at + 2u] = uvec4(p, 0u, 0u);
+			if (live) { lo = a; hi = b; if (code == 8u) { a = bl[0]; b = bh[0]; } } else a = b = vec3(0);
+			pc.leaf.v[at] = uvec4(floatBitsToUint(a), i); pc.leaf.v[at + 1u] = uvec4(floatBitsToUint(b), 0u); pc.leaf.v[at + 2u] = uvec4(p, code, 0u);
 		}
-		pc.leaf.v[at + 3u].x = live ? 1u : 0u;
+		if (MODE != 0u) pc.leaf.v[at + 3u] = uvec4(0u, 0u, 0u, live ? LIVE : 0u);
 	}
 	lo = subgroupMin(lo); hi = subgroupMax(hi);
-	if (subgroupElect()) { ivec3 l = ivec3(enc(lo.x), enc(lo.y), enc(lo.z)), h = ivec3(enc(hi.x), enc(hi.y), enc(hi.z)); atomicMin(pc.work.lo.x, l.x); atomicMin(pc.work.lo.y, l.y); atomicMin(pc.work.lo.z, l.z); atomicMax(pc.work.hi.x, h.x); atomicMax(pc.work.hi.y, h.y); atomicMax(pc.work.hi.z, h.z); }
+	if (MODE == 0u) {
+		used[me] = live ? 0u : 1u; barrier(); uint o = mate(me, live), r = 0u, t = 0u, at = (pc.first + i) * 4u; barrier();
+		if (i < pc.count) {
+			if (o != NONE) { if (o < me) live = false; else joint(me, o, r, t); }
+			bool two = o != NONE && live; uint q = two ? o * 3u + t : me * 3u + 2u;
+			pc.leaf.v[at] = uvec4(floatBitsToUint(P[me * 3u + r]), i); pc.leaf.v[at + 1u] = uvec4(floatBitsToUint(P[me * 3u + (r + 1u) % 3u]), pc.geom);
+			pc.leaf.v[at + 2u] = uvec4(floatBitsToUint(P[me * 3u + (r + 2u) % 3u]), two ? i + o - me : NONE); pc.leaf.v[at + 3u] = uvec4(floatBitsToUint(P[q]), r | (t + 1u) % 3u << 2 | (live ? LIVE : 0u));
+		}
+	}
+	uint n = subgroupAdd(live ? parts : 0u);
+	if (subgroupElect()) { if (n != 0u) atomicAdd(pc.work.live, n); ivec3 l = ivec3(enc(lo.x), enc(lo.y), enc(lo.z)), h = ivec3(enc(hi.x), enc(hi.y), enc(hi.z)); atomicMin(pc.work.lo.x, l.x); atomicMin(pc.work.lo.y, l.y); atomicMin(pc.work.lo.z, l.z); atomicMax(pc.work.hi.x, h.x); atomicMax(pc.work.hi.y, h.y); atomicMax(pc.work.hi.z, h.z); }
 }

@@ -3,7 +3,7 @@
 // rqlib.py), its acceleration structures become storage buffers over the tree itself (whose header holds the tree's own address at XP_AS_SELF).
 //  - The library's types go before the shader's. Where the shader has the same simple type already, that one moves up and is used for both.
 //  - OpTypeRayQueryKHR is defined as the library's state struct; ray query variables become module-private, so one version of the functions does.
-//    Each comes with a second variable for its stack, and every pointer to one with a second pointer (twin).
+//    Each comes with two more variables for its stacks (in registers, in scratch memory), and every pointer to one with two more pointers (twins).
 //  - Loading an acceleration structure loads the address.
 #include "spv.h"
 #include <stdlib.h>
@@ -18,6 +18,7 @@ static uint32_t mapped(ctx *c, uint32_t lib) { if (!c->map[lib]) c->map[lib] = s
 static int simple(uint32_t op) { return (op >= SpvOpTypeVoid && op <= SpvOpTypeMatrix) || op == SpvOpTypePointer || op == SpvOpTypeFunction; }
 static uint32_t type_of(const spv_mod *m, uint32_t id) { const spv_inst *d = spv_def(m, id); return d ? d->w[1] : 0; }
 
+#define TWINS for (int k2 = 0; k2 < 2; k2++)
 int xpvk_ray_query(const uint32_t *code, size_t nw, uint32_t **out, size_t *outn)
 {
 	spv_mod m; if (spv_parse(&m, code, nw)) return -1;
@@ -56,14 +57,14 @@ int xpvk_ray_query(const uint32_t *code, size_t nw, uint32_t **out, size_t *outn
 		c0 = spv_new_id(&m); spv_emitv(&e.early, SpvOpConstant, 3, u32, c0, 0); pu = spv_new_id(&m); spv_emitv(&e.early, SpvOpTypePointer, 3, pu, SpvScStorageBuffer, uv2);
 	}
 	/* types and variables made of them */
-	char *rqt = calloc(m.hdr[3] + 16, 1), *ast = calloc(m.hdr[3] + 16, 1), *asv = calloc(m.hdr[3] + 16, 1); uint32_t lim = m.hdr[3], *twin = calloc(lim + 16, 4), *canon = calloc(lim + 16, 4); if (rq) rqt[rq] = 1, twin[rq] = map[RL_STACK]; if (as) ast[as] = 1;
+	char *rqt = calloc(m.hdr[3] + 16, 1), *ast = calloc(m.hdr[3] + 16, 1), *asv = calloc(m.hdr[3] + 16, 1); uint32_t lim = m.hdr[3], *twin[2] = { calloc(lim + 16, 4), calloc(lim + 16, 4) }, *canon = calloc(lim + 16, 4); if (rq) rqt[rq] = 1, twin[0][rq] = map[RL_STACK], twin[1][rq] = map[RL_DEEP]; if (as) ast[as] = 1;
 	for (int i = m.first_type; i < nins; i++) { const uint32_t *w = m.ins[i].w; uint32_t op = SPV_OP(m.ins[i]);
-		if (op == SpvOpTypeArray || op == SpvOpTypeRuntimeArray) { rqt[w[1]] = rqt[w[2]]; ast[w[1]] = ast[w[2]]; if (rqt[w[1]]) { twin[w[1]] = spv_new_id(&m); spv_emit(&e.repl[i], op, SPV_WC(m.ins[i]) - 1, w + 1); uint32_t t[3] = { twin[w[1]], twin[w[2]], w[3] }; spv_emit(&e.repl[i], op, SPV_WC(m.ins[i]) - 1, t); } }
-		else if (op == SpvOpTypePointer && rq && w[3] == rq) { rqt[w[1]] = 2; e.drop[i] = 1; twin[w[1]] = map[RL_PSTACK]; canon[w[1]] = map[RL_PRQ]; }	/* the library's own: the functions want exactly that type */
-		else if (op == SpvOpTypePointer && !e.drop[i]) { if (rqt[w[3]]) { rqt[w[1]] = 2; canon[w[1]] = w[1]; spv_emitv(&e.repl[i], op, 3, w[1], 6, w[3]); spv_emitv(&e.repl[i], op, 3, twin[w[1]] = spv_new_id(&m), 6, twin[w[3]]); } else if (ast[w[3]]) ast[w[1]] = 2, spv_emitv(&e.repl[i], op, 3, w[1], SpvScStorageBuffer, w[3]); }
-		else if (op == SpvOpTypeFunction) { uint32_t t[256], k = 0; int any = 0; for (uint32_t a = 1; a < SPV_WC(m.ins[i]) && k < 250; a++) { if (a > 1 && rqt[w[a]] == 2) { t[k++] = canon[w[a]]; if (a > 2) t[k++] = twin[w[a]]; any = 1; } else t[k++] = w[a]; } if (any) spv_emit(&e.repl[i], op, k, t); }
-		else if (op == SpvOpVariable && w[1] < lim) { if (rqt[w[1]] == 2 && (w[3] == 7 || w[3] == 6)) { e.drop[i] = 1; twin[w[2]] = spv_new_id(&m); spv_emitv(&e.globals, op, 3, canon[w[1]], w[2], 6); spv_emitv(&e.globals, op, 3, twin[w[1]], twin[w[2]], 6);
-			if (m.hdr[1] >= 0x10400 && e.niface < 63) { if (w[3] == 7) e.iface[e.niface++] = w[2]; e.iface[e.niface++] = twin[w[2]]; } } else if (ast[w[1]] == 2) { spv_emitv(&e.repl[i], op, 3, w[1], w[2], SpvScStorageBuffer); asv[w[2]] = 1; } }
+		if (op == SpvOpTypeArray || op == SpvOpTypeRuntimeArray) { rqt[w[1]] = rqt[w[2]]; ast[w[1]] = ast[w[2]]; if (rqt[w[1]]) { spv_emit(&e.repl[i], op, SPV_WC(m.ins[i]) - 1, w + 1); TWINS { twin[k2][w[1]] = spv_new_id(&m); uint32_t t[3] = { twin[k2][w[1]], twin[k2][w[2]], w[3] }; spv_emit(&e.repl[i], op, SPV_WC(m.ins[i]) - 1, t); } } }
+		else if (op == SpvOpTypePointer && rq && w[3] == rq) { rqt[w[1]] = 2; e.drop[i] = 1; twin[0][w[1]] = map[RL_PSTACK]; twin[1][w[1]] = map[RL_PDEEP]; canon[w[1]] = map[RL_PRQ]; }	/* the library's own: the functions want exactly that type */
+		else if (op == SpvOpTypePointer && !e.drop[i]) { if (rqt[w[3]]) { rqt[w[1]] = 2; canon[w[1]] = w[1]; spv_emitv(&e.repl[i], op, 3, w[1], 6, w[3]); TWINS { twin[k2][w[1]] = spv_new_id(&m); spv_emitv(&e.repl[i], op, 3, twin[k2][w[1]], 6, twin[k2][w[3]]); } } else if (ast[w[3]]) ast[w[1]] = 2, spv_emitv(&e.repl[i], op, 3, w[1], SpvScStorageBuffer, w[3]); }
+		else if (op == SpvOpTypeFunction) { uint32_t t[256], k = 0; int any = 0; for (uint32_t a = 1; a < SPV_WC(m.ins[i]) && k < 248; a++) { if (a > 1 && rqt[w[a]] == 2) { t[k++] = canon[w[a]]; if (a > 2) TWINS t[k++] = twin[k2][w[a]]; any = 1; } else t[k++] = w[a]; } if (any) spv_emit(&e.repl[i], op, k, t); }
+		else if (op == SpvOpVariable && w[1] < lim) { if (rqt[w[1]] == 2 && (w[3] == 7 || w[3] == 6)) { e.drop[i] = 1; spv_emitv(&e.globals, op, 3, canon[w[1]], w[2], 6); TWINS { twin[k2][w[2]] = spv_new_id(&m); spv_emitv(&e.globals, op, 3, twin[k2][w[1]], twin[k2][w[2]], 6); }
+			if (m.hdr[1] >= 0x10400 && e.niface < 62) { if (w[3] == 7) e.iface[e.niface++] = w[2]; TWINS e.iface[e.niface++] = twin[k2][w[2]]; } } else if (ast[w[1]] == 2) { spv_emitv(&e.repl[i], op, 3, w[1], w[2], SpvScStorageBuffer); asv[w[2]] = 1; } }
 	}
 	/* instructions */
 	int bad = 0;
@@ -78,8 +79,8 @@ int xpvk_ray_query(const uint32_t *code, size_t nw, uint32_t **out, size_t *outn
 		if (op == 4475) { CALL(RL_GENERATE, w[1], w[2]); continue; }
 		if (op == 4476) { CALL(RL_CONFIRM, w[1]); continue; }
 		if ((op == 55 /* OpFunctionParameter */ || op == SpvOpAccessChain || op == 66 || op == SpvOpCopyObject) && w[1] < lim && rqt[w[1]] == 2) {	/* a pointer to a query: its twin beside it */
-			uint32_t t[64]; if (wc > 60 || (op != 55 && !twin[w[3]])) { bad = 1; continue; } memcpy(t, w + 1, (wc - 1) * 4); t[0] = canon[w[1]]; spv_emit(b, op, wc - 1, t); t[0] = twin[w[1]]; t[1] = twin[w[2]] = spv_new_id(&m); if (op != 55) t[2] = twin[w[3]]; spv_emit(b, op, wc - 1, t); continue; }
-		if (op == 57 /* OpFunctionCall */) { uint32_t t[256], k = 0; int any = 0; for (uint32_t a = 1; a < wc && k < 250; a++) { t[k++] = w[a]; if (a > 3 && w[a] < lim && twin[w[a]]) t[k++] = twin[w[a]], any = 1; } if (any) spv_emit(b, op, k, t); continue; }
+			uint32_t t[64]; if (wc > 60 || (op != 55 && !twin[0][w[3]])) { bad = 1; continue; } memcpy(t, w + 1, (wc - 1) * 4); t[0] = canon[w[1]]; spv_emit(b, op, wc - 1, t); TWINS { t[0] = twin[k2][w[1]]; t[1] = twin[k2][w[2]] = spv_new_id(&m); if (op != 55) t[2] = twin[k2][w[3]]; spv_emit(b, op, wc - 1, t); } continue; }
+		if (op == 57 /* OpFunctionCall */) { uint32_t t[256], k = 0; int any = 0; for (uint32_t a = 1; a < wc && k < 248; a++) { t[k++] = w[a]; if (a > 3 && w[a] < lim && twin[0][w[a]]) { TWINS t[k++] = twin[k2][w[a]]; any = 1; } } if (any) spv_emit(b, op, k, t); continue; }
 		uint32_t fn = 0, isu = 0, one = 0;
 		switch (op) {
 		case 4477: fn = RL_PROCEED; one = 1; break;
@@ -104,12 +105,12 @@ int xpvk_ray_query(const uint32_t *code, size_t nw, uint32_t **out, size_t *outn
 		case 5340: bad = 1; break;	/* triangle positions: not offered */
 		}
 		if (!fn) continue;
-		uint32_t a[5] = { w[1], w[2], mapped(&c, fn), w[3] }; int na = 4;
-		if (op == 4477) { if (w[3] >= lim || !twin[w[3]]) bad = 1; else a[na++] = twin[w[3]]; }
+		uint32_t a[6] = { w[1], w[2], mapped(&c, fn), w[3] }; int na = 4;
+		if (op == 4477) { if (w[3] >= lim || !twin[0][w[3]]) bad = 1; else TWINS a[na++] = twin[k2][w[3]]; }
 		if (!one) { uint32_t k = 0; if (wc < 5 || !spv_const_value(&m, w[4], &k)) { const spv_inst *d = spv_def(&m, w[4]); if (!d || SPV_OP(*d) != 46 /* OpConstantNull */) bad = 1; } a[na++] = map[k ? RL_TRUE : RL_FALSE]; }
 		if (isu && w[1] != u32) { v = spv_new_id(&m); a[0] = u32; a[1] = v; spv_emit(b, 57, na, a); spv_emitv(b, SpvOpBitcast, 3, w[1], w[2], v); } else spv_emit(b, 57, na, a);
 	}
-	free(rqt); free(ast); free(asv); free(twin); free(canon); int r = -1;
+	free(rqt); free(ast); free(asv); free(twin[0]); free(twin[1]); free(canon); int r = -1;
 	if (!bad && !spv_write(&m, &e, out, outn)) {	/* the library's code at the end */
 		size_t n = *outn, k = sizeof rl_fn / 4; uint32_t *o = realloc(*out, (n + k) * 4);
 		for (size_t p = 0; p < k; p++) o[n + p] = ISID(rl_fn_id, p) ? mapped(&c, rl_fn[p]) : rl_fn[p];

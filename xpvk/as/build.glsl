@@ -22,15 +22,16 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) coherent buffer Wo
 	ivec3 lo, hi;		// bounds as ordered integers
 	uint inner;		// two-way nodes made
 	uint slots, tasks, leaves, next;	// wide tree: slots given out, nodes to do, leaves placed, next node to take
+	uint live, fill, extra;	// extra: leaves behind those of the instances, for objects in parts; leaves that count: not the inactive ones, and two triangles that share an edge are one; how many are in the list
 };
 layout(push_constant) uniform Pc {
 	uvec2 dst;		// the acceleration structure (no pointer: the compiler refuses casts between pointers)
 	Work work;
-	Slots leaf;		// leaves: 64 bytes each, triangles and boxes in 3 texels
+	Slots leaf;		// leaves, 64 bytes each. Triangles: v0 v1 v2 v3, the second is v2 v1 v3; w: number, geometry, number of the second or ~0, how both were turned. LIVE in the last word
 	Bins bins;
 	U32c a, b;		// key/id pairs; b also: ranges (n words), then tasks (n pairs), all ones when their pass starts
 	uvec2 src, idx, xf;	// one geometry: vertices, indices, transform
-	uint n;			// leaves in all
+	uint n;			// primitives in all
 	uint first, count;	// of this geometry
 	uint stride, fmt, ifmt, geom, kind;	// kind 0 triangles, 1 boxes, 2 instances
 	uint shift, pad;
@@ -41,19 +42,17 @@ layout(push_constant) uniform Pc {
 #define SPIN 1000000u	// no loop may hang the GPU, whatever happens
 #endif
 #define INNER 0x80000000u
+#define LIVE 0x80000000u
 const uint NONE = ~0u;
 int enc(float f) { int i = floatBitsToInt(f); return i < 0 ? int(0x80000000u) - i : i; }	// order-preserving
 float dec(int i) { return intBitsToFloat(i < 0 ? int(0x80000000u) - i : i); }
 vec3 dec3(ivec3 i) { return vec3(dec(i.x), dec(i.y), dec(i.z)); }
 uvec2 add(uvec2 a, uint o) { uint c, l = uaddCarry(a.x, o, c); return uvec2(l, a.y + c); }
-vec3 corner() { return pc.work.lo.x > pc.work.hi.x ? vec3(0) : dec3(pc.work.hi); }	// where inactive leaves go; nothing at all: 0
 float area(vec3 lo, vec3 hi) { vec3 e = hi - lo; return e.x * e.y + e.y * e.z + e.z * e.x; }
 void leaf_box(uint i, out vec3 lo, out vec3 hi)
 {
-	vec3 a = uintBitsToFloat(pc.leaf.v[i * 4u].xyz), b = uintBitsToFloat(pc.leaf.v[i * 4u + 1u].xyz);
-	if (pc.leaf.v[i * 4u + 3u].x == 0u) { lo = hi = corner(); return; }	// inactive: a point in a corner
-	if (pc.kind != 0u) { lo = a; hi = b; return; }
-	vec3 c = uintBitsToFloat(pc.leaf.v[i * 4u + 2u].xyz); lo = min(min(a, b), c); hi = max(max(a, b), c);
+	vec3 a = uintBitsToFloat(pc.leaf.v[i * 4u].xyz), b = uintBitsToFloat(pc.leaf.v[i * 4u + 1u].xyz); if (pc.kind != 0u) { lo = a; hi = b; return; }
+	vec3 c = uintBitsToFloat(pc.leaf.v[i * 4u + 2u].xyz), d = uintBitsToFloat(pc.leaf.v[i * 4u + 3u].xyz); lo = min(min(a, b), min(c, d)); hi = max(max(a, b), max(c, d));
 }
 void node_box(uint id, out vec3 lo, out vec3 hi)
 {
