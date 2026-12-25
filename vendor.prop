@@ -394,7 +394,8 @@ ro.vendor.feature.zte_feature_game_space_tp_protectopen=true
 # Charge Separation (real hardware via mmi_charger bypass_charging)
 ro.vendor.feature.zte_feature_support_charge_separation=true
 ro.vendor.feature.zte_charger_mfv_phone_nubia_v4=true
-ro.vendor.feature.zte_feature_turbo_charger=true
+# xpeng always charges as fast as it can, and has no extra discharge range for the cold: these two switches did nothing
+ro.vendor.feature.zte_feature_turbo_charger=false
 ro.vendor.feature.zte_wireless_charger=false
 
 # RedMagic Cube / Thermal / IFAS / Game Space feature suite
@@ -628,7 +629,7 @@ ro.vendor.feature.zte_feature_planet_plugin_library=true
 ro.vendor.feature.zte_feature_magicelves_broadcast=true
 ro.vendor.feature.zte_feature_disable_register_game_event_det=true
 ro.vendor.feature.zte_feature_game_dts_eq_float=true
-ro.vendor.feature.support_extreme_cold_mode=true
+ro.vendor.feature.support_extreme_cold_mode=false
 ro.vendor.feature.zte_feature_zte_battery_life=true
 ro.vendor.feature.zte_feature_otg_enable_cid=true
 ro.vendor.feature.zte_feature_mutual_exclusive_app_install=true
@@ -690,7 +691,8 @@ ro.vendor.feature.zte_feature_nubia_ringtone=true
 ro.vendor.feature.mms_ua_agent=NX819J/MMS/ZTE-Android-MMS-V2.0
 ro.vendor.feature.mms_ua_profile=https://res-www.zte.com.cn/bigmediafiles/device/uaprof/NX819J.xml
 ro.vendor.feature.brightness_enhance_small_sun=true
-ro.vendor.feature.zte_feature_small_screen_adjustment=true
+# Colors of the screen above an under-display camera, which xpeng does not have
+ro.vendor.feature.zte_feature_small_screen_adjustment=false
 ro.vendor.feature.feature_call_beauty_camera=true
 ro.vendor.feature.camera_mode_switch=true
 ro.vendor.feature.zte_feature_development_display_5g_networkmode=true

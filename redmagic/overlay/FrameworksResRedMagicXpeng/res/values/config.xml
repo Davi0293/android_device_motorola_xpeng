@@ -16,4 +16,9 @@
          clock still turns off by itself (Settings.Secure mfv_close_display_mode 2, RedMagic's default); it is only on for
          good if the user picks that. -->
     <bool name="config_dozeAlwaysOnDisplayAvailable">true</bool>
+
+    <!-- From the NX819J's framework-res_common_rro.apk, which is not in this ROM: holding power shows the power menu, power +
+         volume up mutes. RedMagic's framework-res alone opens the assistant although Features > Google assistant says "Off". -->
+    <integer name="config_longPressOnPowerBehavior">1</integer>
+    <integer name="config_keyChordPowerVolumeUp">1</integer>
 </resources>
