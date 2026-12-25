@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quick settings start 36dp higher. RedMagic leaves 90dp above the clock (and black there in dark mode: its picture gaussblur_bg),
+     far below this phone's status bar. These belong together: clock, status icons (the "big" one is in use), start of the tiles, the
+     sum for the notifications below, and the empty part above the pages of single tiles (Wi-Fi, Bluetooth...). -->
+<resources>
+    <dimen name="mifavor_qs_header_time_group_top_margin">54dp</dimen>
+    <dimen name="mifavor_qs_header_system_icons_group_top_margin">67dp</dimen>
+    <dimen name="big_mifavor_qs_header_system_icons_group_top_margin">66dp</dimen>
+    <dimen name="cc_header_content_height">136dp</dimen>
+    <dimen name="mfv_quick_qs_status_icons_height_for_wide_tile">76dp</dimen>
+    <dimen name="mfv_quick_header_transparent_height">106dp</dimen>
+</resources>

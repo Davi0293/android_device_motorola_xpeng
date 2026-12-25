@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- RedMagic's own sizes for landscape -->
+<resources>
+    <dimen name="mifavor_qs_header_system_icons_group_top_margin">30dp</dimen>
+    <dimen name="big_mifavor_qs_header_system_icons_group_top_margin">14dp</dimen>
+    <dimen name="cc_header_content_height">83dp</dimen>
+    <dimen name="mfv_quick_qs_status_icons_height_for_wide_tile">55dp</dimen>
+    <dimen name="mfv_quick_header_transparent_height">72dp</dimen>
+</resources>
