@@ -2,8 +2,8 @@
 //
 // Custom vendor AIDL V2 implementation of
 // vendor.zte.ldd.cmd.IZteLddCmd/default
-// bridging RedMagic OS 12 charging/LDD policy calls to xpeng's
-// /sys/class/qcom-battery/battery_charging_enabled & /proc/touchscreen/*.
+// bridging RedMagic OS 12's charging policy calls to xpeng's charger driver. Handled: Battery > Battery protection.
+// Everything else is only logged.
 
 #define LOG_TAG "lddcmd-xpeng"
 
@@ -20,6 +20,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <mutex>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -35,6 +36,49 @@ constexpr transaction_code_t kTxnSetLddCmd        = FIRST_CALL_TRANSACTION + 1; 
 constexpr transaction_code_t kTxnSendData         = FIRST_CALL_TRANSACTION + 2; // 3
 constexpr transaction_code_t kTxnGetInterfaceHash = LAST_CALL_TRANSACTION - 1;  // 0x00fffffe
 constexpr transaction_code_t kTxnGetInterfaceVer  = LAST_CALL_TRANSACTION;      // 0x00ffffff
+
+// Battery protection (PowerSaveMode_ZTE, ZteLddCmdTool): type 5 = cable, 6 = wireless; the value is sent when the user
+// picks it and on every boot. 0 = Basic, 1 = Smart (not offered on this model), 2 = 80% upper limit.
+constexpr int32_t kTypeCharge = 5, kCmdProtectionBoot = 0x66, kCmdProtectionUser = 0x67, kProtection80 = 2;
+constexpr const char* kLimitNode = "/sys/module/zte_misc/parameters/charge_limit";
+
+std::mutex gLimitLock;
+int gLimit = 0;       // wanted, percent
+bool gBusy = false;   // a thread is writing
+
+bool writeLimit(int percent) {
+    int fd = open(kLimitNode, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[8];
+    int len = snprintf(buf, sizeof(buf), "%d", percent);
+    bool ok = write(fd, buf, len) == len;
+    close(fd);
+    return ok;
+}
+
+// At boot the call can come before the driver is there and its node belongs to system: try for 90 seconds.
+void setLimit(int percent) {
+    std::lock_guard<std::mutex> lk(gLimitLock);
+    gLimit = percent;
+    if (gBusy) return;
+    gBusy = true;
+    std::thread([] {
+        for (int i = 0; i < 90; i++) {
+            {
+                std::lock_guard<std::mutex> lk(gLimitLock);
+                if (writeLimit(gLimit)) {
+                    ALOGI("charge limit %d", gLimit);
+                    gBusy = false;
+                    return;
+                }
+            }
+            sleep(1);
+        }
+        std::lock_guard<std::mutex> lk(gLimitLock);
+        ALOGE("charge limit %d: cannot write %s", gLimit, kLimitNode);
+        gBusy = false;
+    }).detach();
+}
 
 std::mutex gCbLock;
 AIBinder* gCallback = nullptr;
@@ -87,6 +131,8 @@ binder_status_t onTransact(AIBinder* /*binder*/,
             (void)AParcel_readInt32(in, &cmd);
             (void)AParcel_readInt32(in, &value);
             ALOGD("setLddCmd(type=%d, cmd=%d, value=%d)", type, cmd, value);
+            if (type == kTypeCharge && (cmd == kCmdProtectionBoot || cmd == kCmdProtectionUser))
+                setLimit(value == kProtection80 ? 80 : 0);
             return writeOkInt(out, 0);
         }
         case kTxnSendData: {

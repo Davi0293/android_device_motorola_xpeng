@@ -203,6 +203,8 @@
 (allow hal_touchhal_default vendor_proc_rm_touch (dir (ioctl read getattr lock open watch watch_reads search)))
 (allow hal_touchhal_default vendor_proc_rm_touch (file (ioctl read write getattr lock append map open watch watch_reads)))
 (allow hal_ldd_cmd_default vendor_sysfs_battery_supply (file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow hal_ldd_cmd_default vendor_sysfs_rm_bridge (dir (search)))
+(allow hal_ldd_cmd_default vendor_sysfs_rm_bridge (file (write getattr open)))
 
 ; --- Fingerprint HAL (Egis/FPC/Goodix) QSEECom DMA-BUF heap ---
 (allow hal_fingerprint_default vendor_dmabuf_qseecom_heap_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
