@@ -217,7 +217,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceProperties(VkPhysicalDevic
 static void fix_props(const VkPhysicalDeviceLimits *l, void *chain)
 {
 	for (VkBaseOutStructure *s = chain; s; s = s->pNext) {
-		if (g_rt && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR) xp_as_props((void *)s, l->maxPerStageDescriptorStorageBuffers, l->maxDescriptorSetStorageBuffers);
+		if (g_rt && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR) xp_as_props((void *)s, l->maxPerStageDescriptorSampledImages, l->maxDescriptorSetSampledImages);
 		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES)
 			((VkPhysicalDeviceSubgroupProperties *)s)->supportedOperations |= XP_ROTATE_OPS;
 		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES)
@@ -761,6 +761,8 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	g_log = property_get_bool("debug.vendor.xpvk.log", 0); g_prof = property_get_bool("debug.vendor.xpvk.prof", 0);
 	g_rt = xp_a6xx_ok && (property_get_bool("persist.vendor.xpvk.rt", 0) || property_get_bool("debug.vendor.xpvk.rt", 0));
 	if (g_rt && property_get_bool("debug.vendor.xpvk.rt_empty", 0)) g_rt |= 2;
+	if (g_rt && property_get_bool("debug.vendor.xpvk.rt_far", 0)) g_rt |= 4;	/* always through addresses */
+	if (g_rt) xp_rq_pad = property_get_int32("debug.vendor.xpvk.rt_pad", 0);
 	g_prof = g_prof ? 1 + property_get_bool("debug.vendor.xpvk.prof_all", 0) : 0;
 	xp_dev = *real_dev;
 	xp_dev.common.module = (struct hw_module_t *)mod;

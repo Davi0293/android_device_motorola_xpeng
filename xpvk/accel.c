@@ -2,14 +2,17 @@
 // xpvk: VK_KHR_acceleration_structure and VK_KHR_ray_query on a GPU without ray tracing hardware.
 //  - An acceleration structure is an 8-wide tree in the app's buffer (as/build.glsl, as/wide.comp), made by compute shaders in the
 //    app's command buffer: leaves, Morton sort, H-PLOC two-way tree, wide tree. Updates are new builds.
-//  - Shaders get the traversal linked in (spv_rq.c). A descriptor of an acceleration structure is a storage buffer on the tree's
-//    header, where the shader finds the tree's address.
+//  - Shaders get the traversal linked in (spv_rq.c). A descriptor of an acceleration structure is a texel buffer that shows the 2 GB
+//    around the tree: the 660 reads a node (4 texels) through it a lot faster than through its address.
+//  - So the bottom levels must lie within 1 GB of the top level. Shaders and pipelines exist twice, and once all trees together span
+//    more than that (never seen), the version that reads through addresses is bound instead.
 //  - Queries for compacted sizes are kept in a buffer; the pool handle is one of the driver's.
 //  - Offered only when persist.vendor.xpvk.rt or debug.vendor.xpvk.rt is set. The hooks below exist only on devices that enable
 //    the extension, in front of all others of this library ("next").
 // Not offered: host builds, indirect builds, capture and replay, serialization, ray tracing pipelines, positions of hits.
 #define LOG_TAG "xpvk"
 #include "xpvk.h"
+#include "spv_caps.h"
 #include <log/log.h>
 #include <sched.h>
 #include <stdlib.h>
@@ -22,13 +25,15 @@ enum { HEADER = 128, SLOT = 64, BLOCK = 4096, WORK = 256, MAXLEAVES = 65535 * 64
 #define NEXT(X) X(CreateBuffer) X(CreateDescriptorPool) X(CreateDescriptorSetLayout) X(GetDescriptorSetLayoutSupport) X(UpdateDescriptorSets) \
 	X(CreateDescriptorUpdateTemplate) X(DestroyDescriptorUpdateTemplate) X(UpdateDescriptorSetWithTemplate) X(CmdPushDescriptorSet) X(CmdPushDescriptorSet2) \
 	X(CmdPushDescriptorSetWithTemplate) X(CmdPushDescriptorSetWithTemplate2) X(CmdPipelineBarrier) X(CmdPipelineBarrier2) X(CreateQueryPool) X(DestroyQueryPool) \
-	X(ResetQueryPool) X(CmdResetQueryPool) X(GetQueryPoolResults) X(CmdCopyQueryPoolResults) X(GetDeviceBufferMemoryRequirements) X(CmdWriteTimestamp) X(CmdWriteTimestamp2)
+	X(ResetQueryPool) X(CmdResetQueryPool) X(GetQueryPoolResults) X(CmdCopyQueryPoolResults) X(GetDeviceBufferMemoryRequirements) X(CmdWriteTimestamp) X(CmdWriteTimestamp2) \
+	X(CreateShaderModule) X(DestroyShaderModule) X(CreateGraphicsPipelines) X(CreateComputePipelines) X(DestroyPipeline) X(CmdBindPipeline)
 typedef struct { uint64_t dst, work, leaf, bins, a, b, src, idx, xf; uint32_t n, first, count, stride, fmt, ifmt, geom, kind, shift, pad, ext[2]; } push;
-typedef struct { VkBuffer buf; VkDeviceSize off, size; uint64_t addr; } accel;
+typedef struct accel { VkBuffer buf; VkDeviceSize off, size; uint64_t addr; VkBuffer wide; VkBufferView view; struct accel *prev, *next; } accel;	/* wide, view: the memory around it, for descriptors; the list of all that exist */
 typedef struct { VkBuffer buf; VkDeviceMemory mem; uint64_t *map, addr; uint32_t n; } sizes;	/* a pool: value and availability per query */
 typedef struct { uint32_t data, bytes, n; struct { uint32_t off, stride, count; } e[]; } tmpl;	/* the app's data, and that padded; its acceleration structures */
 struct xp_as {
-	int on; uint32_t wave; VkPipelineLayout layout; VkPipeline p[P_N]; int state; pthread_mutex_t lock; atomic_int npools, ntmpls; xp_map pools, tmpls;
+	int on; uint32_t wave; VkPipelineLayout layout; VkPipeline p[P_N]; int state; pthread_mutex_t lock; atomic_int npools, ntmpls, npairs, far; xp_map pools, tmpls, mods, pipes;	/* mods, pipes: the other version (addresses) of a shader module, a pipeline; far: they are needed */
+	accel *live; uint64_t lo, hi, anchor; VkBuffer abuf; VkDeviceMemory amem; VkBufferView none;	/* what all trees span; memory of our own that wide buffers are bound to, all zero; the view of an empty scene */
 #define X(n) PFN_vk##n n;
 	NEXT(X)
 #undef X
@@ -89,15 +94,73 @@ static VKAPI_ATTR void VKAPI_CALL as_GetAccelerationStructureBuildSizesKHR(VkDev
 }
 
 /* ---- objects ---- */
+#define REACH (1ull << 30)
+#ifndef SPAN
+#define SPAN REACH	/* tests set a smaller one */
+#endif
+static uint64_t address(xp_device *d, accel *a)	/* memory may be bound after creation */
+{
+	uint64_t at = __atomic_load_n(&a->addr, __ATOMIC_ACQUIRE); if (at || !(at = xp_buffer_address(a->buf, a->off))) return at;
+	struct xp_as *x = d->as; pthread_mutex_lock(&x->lock);
+	if (a->addr) { pthread_mutex_unlock(&x->lock); return at; }	/* another thread was first */
+	a->next = x->live; if (x->live) x->live->prev = a; x->live = a; __atomic_store_n(&a->addr, at, __ATOMIC_RELEASE);
+	if (!x->hi || at < x->lo) x->lo = at;
+	if (at + a->size > x->hi) x->hi = at + a->size;
+	if (x->hi - x->lo > SPAN) { x->lo = at; x->hi = at + a->size; for (accel *b = x->live; b; b = b->next) { if (b->addr < x->lo) x->lo = b->addr; if (b->addr + b->size > x->hi) x->hi = b->addr + b->size; } }	/* without those that are gone */
+	if (x->hi - x->lo > SPAN && !atomic_load(&x->far)) { atomic_store(&x->far, 1); ALOGI("ray tracing: the scene spans %llu MB, now through addresses (slower)", (unsigned long long)((x->hi - x->lo) >> 20)); }
+	if (g_log) xp_log("ray tracing: tree at %llx, %llu KB; all span %llu MB", (unsigned long long)a->addr, (unsigned long long)(a->size >> 10), (unsigned long long)((x->hi - x->lo) >> 20));
+	pthread_mutex_unlock(&x->lock); return a->addr;
+}
+/* A buffer of 2 GB with the tree in its middle. No memory is that large: it is bound to a small piece of ours, at the distance (modulo 2^64) from there to the
+ * tree. The driver only adds the two, and everything the app has lies in one address space. */
+static int anchor(xp_device *d)	/* with x->lock held */
+{
+	struct xp_as *x = d->as; if (x->none) return 0;
+	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, 4096, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT }; VkMemoryRequirements mr;
+	if (!x->abuf && d->CreateBuffer(d->dev, &bi, NULL, &x->abuf)) return -1;
+	d->GetBufferMemoryRequirements(d->dev, x->abuf, &mr); uint32_t t = 0, want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT; while (t < d->memprops.memoryTypeCount && !((mr.memoryTypeBits >> t & 1) && (d->memprops.memoryTypes[t].propertyFlags & want) == want)) t++;
+	VkMemoryAllocateFlagsInfo fi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT }; VkMemoryAllocateInfo ma = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fi, mr.size, t };
+	if (d->AllocateMemory(d->dev, &ma, NULL, &x->amem) || d->BindBufferMemory(d->dev, x->abuf, x->amem, 0)) return -1;
+	void *p; if (d->MapMemory(d->dev, x->amem, 0, VK_WHOLE_SIZE, 0, &p)) return -1;
+	memset(p, 0, 4096); x->anchor = xp_buffer_address(x->abuf, 0);
+	VkBufferViewCreateInfo vi = { VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, NULL, 0, x->abuf, VK_FORMAT_R32G32B32A32_UINT, 0, 4096 };	/* what is read behind its end is zero too */
+	return d->CreateBufferView(d->dev, &vi, NULL, &x->none) ? -1 : 0;
+}
+static VkBufferView view_of(xp_device *d, VkAccelerationStructureKHR h)
+{
+	accel *a = ACCEL(h); struct xp_as *x = d->as; VkBufferView v = a ? __atomic_load_n(&a->view, __ATOMIC_ACQUIRE) : VK_NULL_HANDLE; if (v) return v;
+	uint64_t at = a ? address(d, a) : 0; pthread_mutex_lock(&x->lock);
+	if (!anchor(d) && a && !(v = a->view) && at) {
+#ifdef AS_HEADER_ONLY	/* tests on the PC: drivers there refuse what follows, so everything goes through addresses and XP_AS_MID is 0 */
+		VkBufferViewCreateInfo vi = { VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, NULL, 0, a->buf, VK_FORMAT_R32G32B32A32_UINT, a->off, HEADER }; if (d->CreateBufferView(d->dev, &vi, NULL, &v)) v = VK_NULL_HANDLE;
+#else
+		VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, 2 * REACH, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT }; VkMemoryRequirements mr;
+		if (!d->CreateBuffer(d->dev, &bi, NULL, &a->wide)) {
+			d->GetBufferMemoryRequirements(d->dev, a->wide, &mr);
+			VkBufferViewCreateInfo vi = { VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, NULL, 0, a->wide, VK_FORMAT_R32G32B32A32_UINT, 0, VK_WHOLE_SIZE };
+			if (d->BindBufferMemory(d->dev, a->wide, x->amem, at - REACH - x->anchor) || d->CreateBufferView(d->dev, &vi, NULL, &v)) v = VK_NULL_HANDLE;
+		}
+#endif
+		if (!v) ALOGE("ray tracing: no view of an acceleration structure, it stays empty");
+		__atomic_store_n(&a->view, v, __ATOMIC_RELEASE);
+	}
+	pthread_mutex_unlock(&x->lock); return v ? v : x->none;
+}
 static VKAPI_ATTR VkResult VKAPI_CALL as_CreateAccelerationStructureKHR(VkDevice dev, const VkAccelerationStructureCreateInfoKHR *ci, const VkAllocationCallbacks *a, VkAccelerationStructureKHR *out)
 {
 	accel *x = calloc(1, sizeof(*x)); if (!x) return VK_ERROR_OUT_OF_HOST_MEMORY;
-	x->buf = ci->buffer; x->off = ci->offset; x->size = ci->size; x->addr = xp_buffer_address(ci->buffer, ci->offset);
+	x->buf = ci->buffer; x->off = ci->offset; x->size = ci->size; address(xp_dev_of(dev), x);
 	*out = (VkAccelerationStructureKHR)(uintptr_t)x; return VK_SUCCESS;
 }
-static VKAPI_ATTR void VKAPI_CALL as_DestroyAccelerationStructureKHR(VkDevice dev, VkAccelerationStructureKHR h, const VkAllocationCallbacks *a) { free(ACCEL(h)); }
-static uint64_t address(accel *x) { if (!x->addr) x->addr = xp_buffer_address(x->buf, x->off); return x->addr; }	/* memory may be bound after creation */
-static VKAPI_ATTR VkDeviceAddress VKAPI_CALL as_GetAccelerationStructureDeviceAddressKHR(VkDevice dev, const VkAccelerationStructureDeviceAddressInfoKHR *i) { return address(ACCEL(i->accelerationStructure)); }
+static VKAPI_ATTR void VKAPI_CALL as_DestroyAccelerationStructureKHR(VkDevice dev, VkAccelerationStructureKHR h, const VkAllocationCallbacks *a)
+{
+	xp_device *d = xp_dev_of(dev); accel *x = ACCEL(h); if (!x) return;
+	pthread_mutex_lock(&d->as->lock); if (x->addr) { if (x->prev) x->prev->next = x->next; else d->as->live = x->next; if (x->next) x->next->prev = x->prev; } pthread_mutex_unlock(&d->as->lock);
+	if (x->view) d->DestroyBufferView(dev, x->view, NULL);
+	if (x->wide) d->DestroyBuffer(dev, x->wide, NULL);
+	free(x);
+}
+static VKAPI_ATTR VkDeviceAddress VKAPI_CALL as_GetAccelerationStructureDeviceAddressKHR(VkDevice dev, const VkAccelerationStructureDeviceAddressInfoKHR *i) { return address(xp_dev_of(dev), ACCEL(i->accelerationStructure)); }
 static VKAPI_ATTR void VKAPI_CALL as_GetDeviceAccelerationStructureCompatibilityKHR(VkDevice dev, const VkAccelerationStructureVersionInfoKHR *i, VkAccelerationStructureCompatibilityKHR *c) { *c = VK_ACCELERATION_STRUCTURE_COMPATIBILITY_INCOMPATIBLE_KHR; }
 
 /* ---- builds ---- */
@@ -144,7 +207,7 @@ static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommand
 		if (n > MAXLEAVES - 16384) { ALOGE("ray tracing: %llu primitives in one acceleration structure are too many, it stays empty", (unsigned long long)n); n = 0; }
 		uint32_t given = (uint32_t)n; if (info[i].type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR) n = top_leaves(n);
 		parts s = split(n); push *p = &b[i].p; p->count = given; b[i].s = s; p->n = (uint32_t)n; if (n > most) most = (uint32_t)n;
-		p->dst = address(ACCEL(info[i].dstAccelerationStructure)); p->work = at; p->leaf = at + s.leaf; p->bins = at + s.bins; p->a = at + s.a; p->b = at + s.b;
+		p->dst = address(d, ACCEL(info[i].dstAccelerationStructure)); p->work = at; p->leaf = at + s.leaf; p->bins = at + s.bins; p->a = at + s.a; p->b = at + s.b;
 		p->ext[0] = (uint32_t)(at + s.ones); p->ext[1] = (uint32_t)((at + s.ones) >> 32);
 	}
 #define PASS(pass) d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, x->p[pass]); for (uint32_t i = 0; i < ni; i++)
@@ -182,7 +245,7 @@ static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommand
 			DONE(P_MOVE);
 		}
 	}
-	for (uint32_t i = 0; i < ni; i++) { push *p = &b[i].p; p->dst = address(ACCEL(info[i].dstAccelerationStructure)); p->a = p->work + b[i].s.a; p->b = p->work + b[i].s.ones; }
+	for (uint32_t i = 0; i < ni; i++) { push *p = &b[i].p; p->dst = address(d, ACCEL(info[i].dstAccelerationStructure)); p->a = p->work + b[i].s.a; p->b = p->work + b[i].s.ones; }
 	if (most > 1) {
 		PASS(P_PLOC) if (b[i].p.n > 1) run(d, c, &b[i].p, GROUPS(b[i].p.n));
 		DONE(P_PLOC);
@@ -199,7 +262,7 @@ static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommand
 static VKAPI_ATTR void VKAPI_CALL as_CmdCopyAccelerationStructureKHR(VkCommandBuffer c, const VkCopyAccelerationStructureInfoKHR *i)
 {
 	xp_device *d = xp_dev_of_cmd(c); accel *s = ACCEL(i->src), *t = ACCEL(i->dst); if (ready(d) < 0) return;
-	uint64_t n = (s->size < t->size ? s->size : t->size) / SLOT; push p = { address(t) }; p.src = address(s); p.ext[0] = (uint32_t)n;
+	uint64_t n = (s->size < t->size ? s->size : t->size) / SLOT; push p = { address(d, t) }; p.src = address(d, s); p.ext[0] = (uint32_t)n;
 	begin(d, c); d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, d->as->p[P_COPY]);
 	for (uint64_t k = 0; k < n; k += p.count) { uint64_t m = n - k < MAXLEAVES ? n - k : MAXLEAVES; p.first = (uint32_t)k; p.count = (uint32_t)m; run(d, c, &p, (p.count + d->as->wave - 1) / d->as->wave); }
 	end(d, c);
@@ -209,7 +272,7 @@ static VKAPI_ATTR void VKAPI_CALL as_CmdWriteAccelerationStructuresPropertiesKHR
 {
 	xp_device *d = xp_dev_of_cmd(c); sizes *s = pool_of(d->as, q); if (!s || ready(d) < 0) return;
 	begin(d, c); d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, d->as->p[P_PROP]);
-	for (uint32_t i = 0; i < n; i++) { push p = { s->addr + 16ull * (first + i) }; p.src = address(ACCEL(as[i])); run(d, c, &p, 1); }
+	for (uint32_t i = 0; i < n; i++) { push p = { s->addr + 16ull * (first + i) }; p.src = address(d, ACCEL(as[i])); run(d, c, &p, 1); }
 	VkMemoryBarrier b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT };
 	d->CmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, NULL, 0, NULL);
 	end(d, c);
@@ -295,19 +358,19 @@ static VKAPI_ATTR void VKAPI_CALL as_GetDeviceBufferMemoryRequirements(VkDevice 
 	xp_dev_of(dev)->as->GetDeviceBufferMemoryRequirements(dev, &q, m);
 }
 
-/* ---- descriptors: a storage buffer on the header ---- */
+/* ---- descriptors: a texel buffer around the tree ---- */
 #define T_AS VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
 static VKAPI_ATTR VkResult VKAPI_CALL as_CreateDescriptorPool(VkDevice dev, const VkDescriptorPoolCreateInfo *ci, const VkAllocationCallbacks *a, VkDescriptorPool *out)
 {
 	VkDescriptorPoolCreateInfo c = *ci; VkDescriptorPoolSize *s = malloc((c.poolSizeCount + 1) * sizeof(*s)); if (!s) return VK_ERROR_OUT_OF_HOST_MEMORY;
-	for (uint32_t i = 0; i < c.poolSizeCount; i++) { s[i] = ci->pPoolSizes[i]; if (s[i].type == T_AS) s[i].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; }
+	for (uint32_t i = 0; i < c.poolSizeCount; i++) { s[i] = ci->pPoolSizes[i]; if (s[i].type == T_AS) s[i].type = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER; }
 	c.pPoolSizes = s; VkResult r = xp_dev_of(dev)->as->CreateDescriptorPool(dev, &c, a, out); free(s); return r;
 }
 static VkDescriptorSetLayoutBinding *layout(const VkDescriptorSetLayoutCreateInfo *ci, VkDescriptorSetLayoutCreateInfo *c)
 {
 	*c = *ci; uint32_t i = 0; while (i < ci->bindingCount && ci->pBindings[i].descriptorType != T_AS) i++;
 	VkDescriptorSetLayoutBinding *b = i < ci->bindingCount ? malloc(ci->bindingCount * sizeof(*b)) : NULL; if (!b) return NULL;
-	for (i = 0; i < ci->bindingCount; i++) { b[i] = ci->pBindings[i]; if (b[i].descriptorType == T_AS) b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; }
+	for (i = 0; i < ci->bindingCount; i++) { b[i] = ci->pBindings[i]; if (b[i].descriptorType == T_AS) b[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER; }
 	c->pBindings = b; return b;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL as_CreateDescriptorSetLayout(VkDevice dev, const VkDescriptorSetLayoutCreateInfo *ci, const VkAllocationCallbacks *a, VkDescriptorSetLayout *out)
@@ -318,40 +381,36 @@ static VKAPI_ATTR void VKAPI_CALL as_GetDescriptorSetLayoutSupport(VkDevice dev,
 {
 	VkDescriptorSetLayoutCreateInfo c; void *t = layout(ci, &c); xp_dev_of(dev)->as->GetDescriptorSetLayoutSupport(dev, &c, s); free(t);
 }
-static VkDescriptorBufferInfo info_of(VkAccelerationStructureKHR h)
-{
-	accel *x = ACCEL(h); return x ? (VkDescriptorBufferInfo){ x->buf, x->off, HEADER } : (VkDescriptorBufferInfo){ VK_NULL_HANDLE, 0, VK_WHOLE_SIZE };
-}
-/* the writes with acceleration structures as buffers: w itself if there are none, else a copy to be freed */
-static VkWriteDescriptorSet *writes(uint32_t n, const VkWriteDescriptorSet *w)
+/* the writes with acceleration structures as texel buffers: NULL if there are none, else a copy to be freed */
+static VkWriteDescriptorSet *writes(xp_device *d, uint32_t n, const VkWriteDescriptorSet *w)
 {
 	uint32_t m = 0; for (uint32_t i = 0; i < n; i++) if (w[i].descriptorType == T_AS) m += w[i].descriptorCount;
 	if (!m) return NULL;
-	VkWriteDescriptorSet *o = malloc(n * sizeof(*o) + m * sizeof(VkDescriptorBufferInfo)); if (!o) return NULL;
-	VkDescriptorBufferInfo *bi = (void *)(o + n);
+	VkWriteDescriptorSet *o = malloc(n * sizeof(*o) + m * sizeof(VkBufferView)); if (!o) return NULL;
+	VkBufferView *bv = (void *)(o + n);
 	for (uint32_t i = 0; i < n; i++) {
 		o[i] = w[i]; if (w[i].descriptorType != T_AS) continue;
 		const VkWriteDescriptorSetAccelerationStructureKHR *as = NULL;
 		for (const VkBaseInStructure *s = w[i].pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR) as = (const void *)s;
-		o[i].pNext = NULL; o[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; o[i].pBufferInfo = bi;
-		for (uint32_t k = 0; k < w[i].descriptorCount; k++) *bi++ = info_of(as && k < as->accelerationStructureCount ? as->pAccelerationStructures[k] : VK_NULL_HANDLE);
+		o[i].pNext = NULL; o[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER; o[i].pTexelBufferView = bv;
+		for (uint32_t k = 0; k < w[i].descriptorCount; k++) *bv++ = view_of(d, as && k < as->accelerationStructureCount ? as->pAccelerationStructures[k] : VK_NULL_HANDLE);
 	}
 	return o;
 }
 static VKAPI_ATTR void VKAPI_CALL as_UpdateDescriptorSets(VkDevice dev, uint32_t nw, const VkWriteDescriptorSet *w, uint32_t nc, const VkCopyDescriptorSet *cp)
 {
-	VkWriteDescriptorSet *t = writes(nw, w); xp_dev_of(dev)->as->UpdateDescriptorSets(dev, nw, t ? t : w, nc, cp); free(t);
+	xp_device *d = xp_dev_of(dev); VkWriteDescriptorSet *t = writes(d, nw, w); d->as->UpdateDescriptorSets(dev, nw, t ? t : w, nc, cp); free(t);
 }
 static VKAPI_ATTR void VKAPI_CALL as_CmdPushDescriptorSet(VkCommandBuffer c, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n, const VkWriteDescriptorSet *w)
 {
-	VkWriteDescriptorSet *t = writes(n, w); xp_dev_of_cmd(c)->as->CmdPushDescriptorSet(c, bp, l, set, n, t ? t : w); free(t);
+	xp_device *d = xp_dev_of_cmd(c); VkWriteDescriptorSet *t = writes(d, n, w); d->as->CmdPushDescriptorSet(c, bp, l, set, n, t ? t : w); free(t);
 }
 static VKAPI_ATTR void VKAPI_CALL as_CmdPushDescriptorSet2(VkCommandBuffer c, const VkPushDescriptorSetInfo *i)
 {
-	VkPushDescriptorSetInfo q = *i; VkWriteDescriptorSet *t = writes(i->descriptorWriteCount, i->pDescriptorWrites); if (t) q.pDescriptorWrites = t;
-	xp_dev_of_cmd(c)->as->CmdPushDescriptorSet2(c, &q); free(t);
+	xp_device *d = xp_dev_of_cmd(c); VkPushDescriptorSetInfo q = *i; VkWriteDescriptorSet *t = writes(d, i->descriptorWriteCount, i->pDescriptorWrites); if (t) q.pDescriptorWrites = t;
+	d->as->CmdPushDescriptorSet2(c, &q); free(t);
 }
-/* templates: the buffer infos stand behind the app's data */
+/* templates: the views stand behind the app's data */
 static VKAPI_ATTR VkResult VKAPI_CALL as_CreateDescriptorUpdateTemplate(VkDevice dev, const VkDescriptorUpdateTemplateCreateInfo *ci, const VkAllocationCallbacks *a, VkDescriptorUpdateTemplate *out)
 {
 	struct xp_as *x = xp_dev_of(dev)->as; uint32_t n = ci->descriptorUpdateEntryCount, k = 0; size_t end = 0;
@@ -364,7 +423,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL as_CreateDescriptorUpdateTemplate(VkDevice
 		size_t at = end; t->data = (uint32_t)data; t->bytes = (uint32_t)end; t->n = 0;
 		for (uint32_t i = 0; i < n; i++) { e[i] = ci->pDescriptorUpdateEntries[i]; if (e[i].descriptorType != T_AS) continue;
 			t->e[t->n].off = (uint32_t)e[i].offset; t->e[t->n].stride = (uint32_t)e[i].stride; t->e[t->n++].count = e[i].descriptorCount;
-			e[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; e[i].offset = at; e[i].stride = sizeof(VkDescriptorBufferInfo); at += e[i].descriptorCount * sizeof(VkDescriptorBufferInfo); }
+			e[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER; e[i].offset = at; e[i].stride = sizeof(VkBufferView); at += e[i].descriptorCount * sizeof(VkBufferView); }
 		c.pDescriptorUpdateEntries = e; r = x->CreateDescriptorUpdateTemplate(dev, &c, a, out);
 	}
 	free(e); if (r) { free(t); return r; }
@@ -375,27 +434,90 @@ static VKAPI_ATTR void VKAPI_CALL as_DestroyDescriptorUpdateTemplate(VkDevice de
 	struct xp_as *x = xp_dev_of(dev)->as; if (h && atomic_load(&x->ntmpls)) { void *t = xp_map_del(&x->tmpls, H(h)); if (t) { free(t); atomic_fetch_sub(&x->ntmpls, 1); } }
 	x->DestroyDescriptorUpdateTemplate(dev, h, a);
 }
-static void *template_data(struct xp_as *x, VkDescriptorUpdateTemplate h, const void *data)
+static void *template_data(xp_device *d, VkDescriptorUpdateTemplate h, const void *data)
 {
+	struct xp_as *x = d->as;
 	tmpl *t = atomic_load_explicit(&x->ntmpls, memory_order_relaxed) ? xp_map_get(&x->tmpls, H(h)) : NULL; if (!t) return NULL;
 	size_t m = 0; for (uint32_t i = 0; i < t->n; i++) m += t->e[i].count;
-	char *o = malloc(t->bytes + m * sizeof(VkDescriptorBufferInfo)); if (!o) return NULL;
-	memcpy(o, data, t->data); VkDescriptorBufferInfo *bi = (void *)(o + t->bytes);
-	for (uint32_t i = 0; i < t->n; i++) for (uint32_t k = 0; k < t->e[i].count; k++) { VkAccelerationStructureKHR as; memcpy(&as, (const char *)data + t->e[i].off + k * (size_t)t->e[i].stride, sizeof(as)); *bi++ = info_of(as); }
+	char *o = malloc(t->bytes + m * sizeof(VkBufferView)); if (!o) return NULL;
+	memcpy(o, data, t->data); VkBufferView *bv = (void *)(o + t->bytes);
+	for (uint32_t i = 0; i < t->n; i++) for (uint32_t k = 0; k < t->e[i].count; k++) { VkAccelerationStructureKHR as; memcpy(&as, (const char *)data + t->e[i].off + k * (size_t)t->e[i].stride, sizeof(as)); *bv++ = view_of(d, as); }
 	return o;
 }
 static VKAPI_ATTR void VKAPI_CALL as_UpdateDescriptorSetWithTemplate(VkDevice dev, VkDescriptorSet s, VkDescriptorUpdateTemplate h, const void *data)
 {
-	struct xp_as *x = xp_dev_of(dev)->as; void *t = template_data(x, h, data); x->UpdateDescriptorSetWithTemplate(dev, s, h, t ? t : data); free(t);
+	xp_device *d = xp_dev_of(dev); void *t = template_data(d, h, data); d->as->UpdateDescriptorSetWithTemplate(dev, s, h, t ? t : data); free(t);
 }
 static VKAPI_ATTR void VKAPI_CALL as_CmdPushDescriptorSetWithTemplate(VkCommandBuffer c, VkDescriptorUpdateTemplate h, VkPipelineLayout l, uint32_t set, const void *data)
 {
-	struct xp_as *x = xp_dev_of_cmd(c)->as; void *t = template_data(x, h, data); x->CmdPushDescriptorSetWithTemplate(c, h, l, set, t ? t : data); free(t);
+	xp_device *d = xp_dev_of_cmd(c); void *t = template_data(d, h, data); d->as->CmdPushDescriptorSetWithTemplate(c, h, l, set, t ? t : data); free(t);
 }
 static VKAPI_ATTR void VKAPI_CALL as_CmdPushDescriptorSetWithTemplate2(VkCommandBuffer c, const VkPushDescriptorSetWithTemplateInfo *i)
 {
-	struct xp_as *x = xp_dev_of_cmd(c)->as; VkPushDescriptorSetWithTemplateInfo q = *i; void *t = template_data(x, i->descriptorUpdateTemplate, i->pData); if (t) q.pData = t;
-	x->CmdPushDescriptorSetWithTemplate2(c, &q); free(t);
+	xp_device *d = xp_dev_of_cmd(c); VkPushDescriptorSetWithTemplateInfo q = *i; void *t = template_data(d, i->descriptorUpdateTemplate, i->pData); if (t) q.pData = t;
+	d->as->CmdPushDescriptorSetWithTemplate2(c, &q); free(t);
+}
+
+/* ---- shaders and pipelines, twice ---- */
+static VKAPI_ATTR VkResult VKAPI_CALL as_CreateShaderModule(VkDevice dev, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out)
+{
+	struct xp_as *x = xp_dev_of(dev)->as; uint32_t *o = NULL; size_t n = 0; VkShaderModule far = VK_NULL_HANDLE;
+	if (!(xpvk_caps(ci->pCode, ci->codeSize / 4) & XPC_RAYQUERY) || atomic_load(&x->far) || xpvk_ray_query(ci->pCode, ci->codeSize / 4, 1, &o, &n) != 1) return x->CreateShaderModule(dev, ci, a, out);	/* the rest of the way changes it, through addresses */
+	VkShaderModuleCreateInfo c = *ci; c.pCode = o; c.codeSize = n * 4; VkResult r = x->CreateShaderModule(dev, &c, a, out); free(o); if (r) return r;
+	if ((r = x->CreateShaderModule(dev, ci, a, &far))) { x->DestroyShaderModule(dev, *out, a); *out = VK_NULL_HANDLE; return r; }
+	xp_map_put(&x->mods, H(*out), (void *)(uintptr_t)far); atomic_fetch_add(&x->npairs, 1); return VK_SUCCESS;
+}
+static VKAPI_ATTR void VKAPI_CALL as_DestroyShaderModule(VkDevice dev, VkShaderModule m, const VkAllocationCallbacks *a)
+{
+	struct xp_as *x = xp_dev_of(dev)->as; void *f = m && atomic_load(&x->npairs) ? xp_map_del(&x->mods, H(m)) : NULL;
+	if (f) { atomic_fetch_sub(&x->npairs, 1); x->DestroyShaderModule(dev, (VkShaderModule)(uintptr_t)f, a); }
+	x->DestroyShaderModule(dev, m, a);
+}
+static int other(struct xp_as *x, uint32_t n, const VkPipelineShaderStageCreateInfo *in, VkPipelineShaderStageCreateInfo *st)	/* the stages through addresses; 0: there is no difference */
+{
+	int k = 0; if (!atomic_load(&x->npairs) || n > 8) return 0;
+	for (uint32_t i = 0; i < n; i++) { st[i] = in[i]; void *f = in[i].module ? xp_map_get(&x->mods, H(in[i].module)) : NULL; if (f) { st[i].module = (VkShaderModule)(uintptr_t)f; k = 1; } }
+	return k;
+}
+static void pair(struct xp_as *x, VkPipeline p, VkPipeline far) { if (p && far) { xp_map_put(&x->pipes, H(p), (void *)(uintptr_t)far); } }
+#define LONE(c) do { c.flags &= ~(VkPipelineCreateFlags)VK_PIPELINE_CREATE_DERIVATIVE_BIT; c.basePipelineHandle = VK_NULL_HANDLE; c.basePipelineIndex = -1; } while (0)
+static VKAPI_ATTR VkResult VKAPI_CALL as_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache pc, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
+{
+	struct xp_as *x = xp_dev_of(dev)->as; VkPipelineShaderStageCreateInfo st[8]; int any = 0; for (uint32_t i = 0; i < n; i++) any |= other(x, ci[i].stageCount, ci[i].pStages, st);
+	if (!any) return x->CreateGraphicsPipelines(dev, pc, n, ci, a, out);
+	VkResult all = VK_SUCCESS; for (uint32_t i = 0; i < n; i++) out[i] = VK_NULL_HANDLE;
+	for (uint32_t i = 0; i < n; i++) {
+		VkGraphicsPipelineCreateInfo c = ci[i], f; int k = other(x, c.stageCount, c.pStages, st), lib = !!(c.flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR);
+		for (const VkBaseInStructure *s = c.pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) lib = !!(((const VkPipelineCreateFlags2CreateInfo *)s)->flags & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR);
+		LONE(c); f = c; f.pStages = st; int only = k && (lib || atomic_load(&x->far));	/* what a library is linked into cannot be told apart later */
+		VkResult r = x->CreateGraphicsPipelines(dev, pc, 1, only ? &f : &c, a, &out[i]); VkPipeline o = VK_NULL_HANDLE;
+		if (r) { if (!all || r < 0) all = r; if (r < 0 || ci[i].flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT) break; continue; }
+		if (k && !only && !x->CreateGraphicsPipelines(dev, pc, 1, &f, a, &o)) pair(x, out[i], o);
+	}
+	return all;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL as_CreateComputePipelines(VkDevice dev, VkPipelineCache pc, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
+{
+	struct xp_as *x = xp_dev_of(dev)->as; VkPipelineShaderStageCreateInfo st; int any = 0; for (uint32_t i = 0; i < n; i++) any |= other(x, 1, &ci[i].stage, &st);
+	if (!any) return x->CreateComputePipelines(dev, pc, n, ci, a, out);
+	VkResult all = VK_SUCCESS; for (uint32_t i = 0; i < n; i++) out[i] = VK_NULL_HANDLE;
+	for (uint32_t i = 0; i < n; i++) {
+		VkComputePipelineCreateInfo c = ci[i], f; int k = other(x, 1, &c.stage, &st), only = k && atomic_load(&x->far); LONE(c); f = c; if (k) f.stage = st;
+		VkResult r = x->CreateComputePipelines(dev, pc, 1, only ? &f : &c, a, &out[i]); VkPipeline o = VK_NULL_HANDLE;
+		if (r) { if (!all || r < 0) all = r; if (r < 0 || ci[i].flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT) break; continue; }
+		if (k && !only && !x->CreateComputePipelines(dev, pc, 1, &f, a, &o)) pair(x, out[i], o);
+	}
+	return all;
+}
+static VKAPI_ATTR void VKAPI_CALL as_DestroyPipeline(VkDevice dev, VkPipeline p, const VkAllocationCallbacks *a)
+{
+	struct xp_as *x = xp_dev_of(dev)->as; void *f = p ? xp_map_del(&x->pipes, H(p)) : NULL; if (f) x->DestroyPipeline(dev, (VkPipeline)(uintptr_t)f, a);
+	x->DestroyPipeline(dev, p, a);
+}
+static VKAPI_ATTR void VKAPI_CALL as_CmdBindPipeline(VkCommandBuffer c, VkPipelineBindPoint bp, VkPipeline p)
+{
+	struct xp_as *x = xp_dev_of_cmd(c)->as; void *f = atomic_load_explicit(&x->far, memory_order_relaxed) ? xp_map_get(&x->pipes, H(p)) : NULL;
+	x->CmdBindPipeline(c, bp, f ? (VkPipeline)(uintptr_t)f : p);
 }
 
 /* ---- barriers: builds are compute work ---- */
@@ -474,7 +596,7 @@ PFN_vkVoidFunction xp_as_proc(const char *name, PFN_vkVoidFunction real)	/* real
 int xp_as_device_init(xp_device *d, int on, PFN_vkGetDeviceProcAddr gdpa)
 {
 	struct xp_as *x = calloc(1, sizeof(*x)); if (!x) return -1;
-	pthread_mutex_init(&x->lock, NULL); xp_map_init(&x->pools); xp_map_init(&x->tmpls); x->wave = 64;
+	pthread_mutex_init(&x->lock, NULL); xp_map_init(&x->pools); xp_map_init(&x->tmpls); xp_map_init(&x->mods); xp_map_init(&x->pipes); x->wave = 64; atomic_store(&x->far, !!(g_rt & 4));
 	for (size_t i = 0; i < sizeof(g_hooks) / sizeof(g_hooks[0]); i++) {
 		PFN_vkVoidFunction f = gdpa(d->dev, g_hooks[i].n); char n[80];
 		if (!f) { strcat(strcpy(n, g_hooks[i].n), "KHR"); f = gdpa(d->dev, n); }
@@ -490,6 +612,9 @@ void xp_as_device_destroy(xp_device *d)
 	struct xp_as *x = d->as; if (!x) return;
 	for (int i = 0; i < P_N; i++) if (x->p[i]) d->DestroyPipeline(d->dev, x->p[i], NULL);
 	if (x->layout) d->DestroyPipelineLayout(d->dev, x->layout, NULL);
+	if (x->none) d->DestroyBufferView(d->dev, x->none, NULL);
+	if (x->abuf) d->DestroyBuffer(d->dev, x->abuf, NULL);
+	if (x->amem) d->FreeMemory(d->dev, x->amem, NULL);
 	pthread_mutex_destroy(&x->lock); free(x); d->as = NULL;
 }
 void xp_as_props(VkPhysicalDeviceAccelerationStructurePropertiesKHR *p, uint32_t per_stage, uint32_t per_set)

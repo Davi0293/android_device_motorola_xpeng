@@ -459,7 +459,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const 
 	int order = !!(caps & XPC_INTERLOCK);	/* see spv_hints.c */
 	uint32_t *lo = NULL, *hs = NULL, *b6 = NULL, *fc = NULL, *rq = NULL; size_t lon = 0, hsn = 0, b6n = 0, fcn = 0, rqn = 0;
 	VkShaderModuleCreateInfo c = *ci;
-	if (caps & XPC_RAYQUERY) { if (xpvk_ray_query(c.pCode, c.codeSize / 4, &rq, &rqn) == 1) { c.pCode = rq; c.codeSize = rqn * 4; } else ALOGE("ray tracing: a shader could not be changed"); }
+	if (caps & XPC_RAYQUERY) { if (xpvk_ray_query(c.pCode, c.codeSize / 4, 0, &rq, &rqn) == 1) { c.pCode = rq; c.codeSize = rqn * 4; } else ALOGE("ray tracing: a shader could not be changed"); }
 	if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(c.pCode, c.codeSize / 4, &hs, &hsn) == 1) { c.pCode = hs; c.codeSize = hsn * 4; }
 	if ((caps & XPC_8BIT) && xpvk_lower_8bit(c.pCode, c.codeSize / 4, &lo, &lon) == 1) { c.pCode = lo; c.codeSize = lon * 4; }
 	if ((caps & XPC_INT64) && xpvk_int64(c.pCode, c.codeSize / 4, &b6, &b6n) == 1) { c.pCode = b6; c.codeSize = b6n * 4; }
@@ -616,7 +616,7 @@ static int fix_stages(xp_device *d, const VkPipelineShaderStageCreateInfo *in, u
 			code = inl->pCode; nw = inl->codeSize / 4;
 			uint32_t *lo; size_t lon; uint32_t caps = xpvk_caps(code, nw);
 			f->order |= !!(caps & XPC_INTERLOCK);
-			if ((caps & XPC_RAYQUERY) && xpvk_ray_query(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
+			if ((caps & XPC_RAYQUERY) && xpvk_ray_query(code, nw, 0, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_8BIT) && xpvk_lower_8bit(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_INT64) && xpvk_int64(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }

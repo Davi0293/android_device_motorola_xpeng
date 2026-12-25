@@ -256,7 +256,8 @@ int xp_as_on(const xp_device *d);
 int xp_as_vertex_format(VkFormat f);
 void xp_as_props(VkPhysicalDeviceAccelerationStructurePropertiesKHR *p, uint32_t per_stage, uint32_t per_set);
 PFN_vkVoidFunction xp_as_proc(const char *name, PFN_vkVoidFunction real);
-int xpvk_ray_query(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_ray_query(const uint32_t *code, size_t nwords, int near, uint32_t **out, size_t *outn);
+extern int xp_rq_pad;
 
 /* dbuf.c: VK_EXT_descriptor_buffer */
 int xp_dbuf_device_init(xp_device *d);

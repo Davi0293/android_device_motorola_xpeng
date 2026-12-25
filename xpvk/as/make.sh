@@ -8,6 +8,8 @@ for f in misc leaf sort ploc wide; do
 	$B/glslc --target-env=vulkan1.1 -O0 $f.comp -o $W/$f.0; opt $W/$f.0 $W/$f.spv; $B/spirv-val --target-env vulkan1.1 --scalar-block-layout $W/$f.spv
 	python3 -I -c 'import struct,sys; d=open(sys.argv[1],"rb").read(); print("static const uint32_t g_%s[] = {%s};" % (sys.argv[2], ",".join("0x%x" % v for v in struct.unpack("<%dI" % (len(d)//4), d))))' $W/$f.spv $f >> $W/as.inc
 done
-$B/glslc --target-env=vulkan1.1 -O0 ${F16--DF16} $LIBDEF rqlib.comp -o $W/lib0.spv
-opt $W/lib0.spv $W/lib1.spv
-python3 -I rqlib.py $W/lib1.spv $W/rq.inc; mkdir -p $O; cp $W/as.inc $O/as_spv.inc; cp $W/rq.inc $O/rqlib.inc; rm -r $W
+echo "// made by rqlib.py from rq.glsl: do not edit" > $W/rq.inc
+for v in far near; do	# all memory through addresses, or through one texel buffer
+	n=; [ $v = near ] && n=-DNEAR
+	$B/glslc --target-env=vulkan1.1 -O0 ${F16--DF16} $LIBDEF ${PADS:+-DPADS} $n rqlib.comp -o $W/lib0.spv; opt $W/lib0.spv $W/lib1.spv; python3 -I rqlib.py $v $W/lib1.spv >> $W/rq.inc
+done; mkdir -p $O; cp $W/as.inc $O/as_spv.inc; cp $W/rq.inc $O/rqlib.inc; rm -r $W

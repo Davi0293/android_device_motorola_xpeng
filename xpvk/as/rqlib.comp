@@ -5,12 +5,25 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
 #endif
+#ifdef NEAR
+#extension GL_EXT_samplerless_texture_functions : require
+layout(set = 0, binding = 0) uniform utextureBuffer tb;	// becomes the shader's acceleration structure
+#endif
 #include "rq.glsl"
 layout(local_size_x = 1) in;
 RQ q; uint stk[STACK], deep[DEEP];
+#ifdef PADS	// debug: code that never runs (that word of a tree's header is 0, which the compiler cannot know), about 260 instructions times their number, to see what the place in the instruction cache costs
+#define S1(k) y += sin(y.wxyz * 1.7 + float(k) * 0.37) * inversesqrt(abs(y.zwxy) + float(k));
+#define S10(k) S1(k) S1(k + 1) S1(k + 2) S1(k + 3) S1(k + 4) S1(k + 5) S1(k + 6) S1(k + 7) S1(k + 8) S1(k + 9)
+#define PAD(name, body) void name(inout RQ q) { if (TEXEL(TOP, 4u).w == 0x7fc12345u) { vec4 y = vec4(q.ow, q.t); body q.t = y.x + y.y + y.z + y.w; } }
+PAD(rq_pad1, S10(1)) PAD(rq_pad2, S10(1) S10(11)) PAD(rq_pad4, S10(1) S10(11) S10(21) S10(31)) PAD(rq_pad8, S10(1) S10(11) S10(21) S10(31) S10(41) S10(51) S10(61) S10(71))
+#endif
 // Keeps every function alive; only the functions are used (rqlib.py).
 void main()
 {
 	rq_init(q, uvec2(0), 0u, 0u, vec3(0), 0.0, vec3(0), 0.0); bool c = rq_proceed(q, stk, deep); rq_end(q); rq_confirm(q); rq_generate(q, 0.0); rq_type(q, c); rq_t(q, c); rq_uv(q, c); rq_prim(q, c); rq_geom(q, c); rq_front(q, c); rq_boxopaque(q);
 	rq_id(q, c); rq_custom(q, c); rq_sbt(q, c); rq_tmin(q); rq_flags(q); rq_world_o(q); rq_world_d(q); rq_w2o(q, c); rq_o2w(q, c); rq_obj_o(q, c); rq_obj_d(q, c);
+#ifdef PADS
+	rq_pad1(q); rq_pad2(q); rq_pad4(q); rq_pad8(q);
+#endif
 }

@@ -1,14 +1,32 @@
 // Ray queries in software: what SPIR-V's OpRayQuery* instructions are replaced with (rqlink.c). State in struct RQ, one function per instruction.
-// Compiled alone (rqlib.comp) it is the library that goes into apps' shaders. All memory through addresses.
+// Compiled alone (rqlib.comp) it is the library that goes into apps' shaders, in two versions:
+//  - all memory through addresses: always right.
+//  - NEAR: all memory through one texel buffer (tb) that shows the 2 GB around the top level, which is its texel MID. On the 660 a node is one read instead of
+//    many: 13 to 22 % less time. The wrapper sees to it that all trees lie within 1 GB of each other, or takes the other version (accel.c).
 #ifndef STACK
 #define STACK 4		// entries in registers, one per level with something left to visit
 #endif
 #define DEEP 128	// and above them: an array of this size goes to scratch memory (100 ns for each use), so it takes no registers. 9 entries at most with 1.5 M triangles
+#ifdef NEAR
+#define AT uint			// where a tree is: its first texel in tb
+const uint MID = 1u << 26;
+#define TEXEL(a, i) texelFetch(tb, int((a) + (i)))
+#define NODE4(a, i, r0, r1, r2, r3) { int k_ = int((a) + (i)) + 8; r0 = texelFetch(tb, k_); r1 = texelFetch(tb, k_ + 1); r2 = texelFetch(tb, k_ + 2); r3 = texelFetch(tb, k_ + 3); }
+#define TOP MID
+#else
+#define AT uvec2		// its address
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Tree { uvec4 v[]; };
-#define NODE(a, i) Tree(a).v[8u + (i)]		// texel i behind the header of the tree at address a
+#define TEXEL(a, i) Tree(a).v[i]
+#define NODE4(a, i, r0, r1, r2, r3) { r0 = NODE(a, i); r1 = NODE(a, i + 1u); r2 = NODE(a, i + 2u); r3 = NODE(a, i + 3u); }
+#define TOP q.top
+#endif
+#define NODE(a, i) TEXEL(a, 8u + (i))	// texel i behind the header
 
-// Address of an instance's bottom level: bits 6-37 in x, 38-45 in the top of w. HIGHVA: for desktop drivers with addresses at the top end (bit 45 = sign).
-#ifdef HIGHVA
+// An instance's bottom level. Address: bits 6-37 in x, 38-45 in the top of w. HIGHVA: for desktop drivers with addresses at the top end (bit 45 = sign).
+#if defined(NEAR)	// steps of 64 bytes from the top level, whose own address is texel 4 of its header. Read again each time: kept, it would take a register
+uint steps_to(uvec4 w) { uvec2 h = TEXEL(MID, 4u).xy; return w.x - (h.x >> 6 | h.y << 26); }
+uint blas_of(uvec4 w) { return MID + (steps_to(w) << 2); }
+#elif defined(HIGHVA)
 uvec2 blas_of(uvec4 w) { return uvec2(w.x << 6, w.x >> 26 | (w.w >> 24 & 127u) << 6 | (w.w >> 31 != 0u ? 0xffff8000u : 0u)); }
 #else
 uvec2 blas_of(uvec4 w) { return uvec2(w.x << 6, w.x >> 26 | (w.w >> 24) << 6); }
@@ -23,8 +41,10 @@ uvec2 blas_of(uvec4 w) { return uvec2(w.x << 6, w.x >> 26 | (w.w >> 24) << 6); }
 #endif
 struct RQ {
 	vec3 ow; float tmin; vec3 dw; uint flags;	// world ray; flags | mask << 24
+#ifndef NEAR
 	uvec2 top;					// top level
-	uvec2 cur; vec3 o, d;				// the level being walked, and the ray in its grid
+#endif
+	AT cur; vec3 o, d;				// the level being walked, and the ray in its grid
 	uvec2 g; HU gv, tris, sp, spInst; uint inst;	// spInst: the stack where the instance began, or NOINST; inst: slot of the instance in the top level | its flags << 24
 	float t; uint hit, slot;			// committed: leaf | kind << 24 (0 none 1 triangle 2 made by the shader) | front << 26 | second << 28, and its instance
 	float ct; uint chit;				// candidate: leaf | kind << 24 (0 triangle 1 box) | front << 26 | opaque << 27 | the leaf's second triangle << 28, ~0 none; its instance is inst
@@ -45,7 +65,7 @@ vec4 bytes(uint w) { return vec4(uvec4(w, w >> 8, w >> 16, w >> 24) & 255u); }
 // The corners of a leaf's two triangles (0 1 2 and 2 1 3; a lone one has 3 = 2; a box: its ends) as the ray sees them: x and y across it, z along its main axis.
 // (Woop, Benthin, Wald: Watertight Ray/Triangle Intersection, 2013.) Leaves hold all x, all y, all z, so the axes are only which row to read. o and d are turned
 // to these axes, d becomes the slopes and 1 / d.
-void seen(uvec2 at, uint n, inout vec3 o, inout vec3 d, out vec4 x, out vec4 y, out vec4 z)
+void seen(AT at, uint n, inout vec3 o, inout vec3 d, out vec4 x, out vec4 y, out vec4 z)
 {
 	vec3 a = abs(d); uint kz = a.x >= max(a.y, a.z) ? 0u : a.y >= a.z ? 1u : 2u, kx = kz == 2u ? 0u : kz + 1u, ky = kz == 0u ? 2u : kz - 1u;
 	o = kz == 0u ? o.yzx : kz == 1u ? o.zxy : o; d = kz == 0u ? d.yzx : kz == 1u ? d.zxy : d; d.z = 1.0 / d.z; d.xy *= -d.z;
@@ -53,9 +73,9 @@ void seen(uvec2 at, uint n, inout vec3 o, inout vec3 d, out vec4 x, out vec4 y, 
 }
 
 #ifndef F16
-uint node_test(uvec2 at, uint n, vec3 o, vec3 d, vec3 inv, float tmin, float tmax, out uint kids, out uint valid)
+uint node_test(AT at, uint n, vec3 o, vec3 d, vec3 inv, float tmin, float tmax, out uint kids, out uint valid)
 {
-	uvec4 a = NODE(at, n), lo0 = NODE(at, n + 1u), lo1 = NODE(at, n + 2u), hi1 = NODE(at, n + 3u);
+	uvec4 a, lo0, lo1, hi1; NODE4(at, n, a, lo0, lo1, hi1)
 	kids = a.z; valid = a.w & 0xffffu;
 	vec3 base = vec3(a.x & 0xffffu, a.x >> 16, a.y & 0xffffu), scale = uintBitsToFloat((uvec3(a.y >> 16, a.y >> 20, a.y >> 24) & 15u) + 127u << 23);
 	vec3 dq = inv * scale, oq = (base - o) * inv; bvec3 s = lessThan(inv, vec3(0));
@@ -76,9 +96,9 @@ uint node_test(uvec2 at, uint n, vec3 o, vec3 d, vec3 inv, float tmin, float tma
 // products 1/8 each), so the planes are moved outwards by that much: a box can only be met too often, never missed. Clamping a slope only brings planes
 // closer in time, which is safe too.
 f16vec4 bytes16(uint w) { return f16vec4(u16vec4(u16vec2(w & 0xffffu, w >> 16).xxyy >> u16vec4(0, 8, 0, 8)) & uint16_t(255)); }
-uint node_test(uvec2 at, uint n, vec3 o, vec3 d, vec3 inv, float tmin, float tmax, out uint kids, out uint valid)
+uint node_test(AT at, uint n, vec3 o, vec3 d, vec3 inv, float tmin, float tmax, out uint kids, out uint valid)
 {
-	uvec4 a = NODE(at, n), lo0 = NODE(at, n + 1u), lo1 = NODE(at, n + 2u), hi1 = NODE(at, n + 3u);
+	uvec4 a, lo0, lo1, hi1; NODE4(at, n, a, lo0, lo1, hi1)
 	kids = a.z; valid = a.w & 0xffffu;
 	vec3 base = vec3(a.x & 0xffffu, a.x >> 16, a.y & 0xffffu); uvec3 e = (uvec3(a.y >> 16, a.y >> 20, a.y >> 24) & 15u) << 23;
 	vec3 scale = uintBitsToFloat(e + 0x3f800000u), rscale = uintBitsToFloat(0x3f800000u - e), rel = o - base; bvec3 s = lessThan(inv, vec3(0));
@@ -102,10 +122,13 @@ uint node_test(uvec2 at, uint n, vec3 o, vec3 d, vec3 inv, float tmin, float tma
 #define ONLY(slot, d) uvec2(0xff000000u + (slot), 1u << uint(oct_of(d)))	// a group whose only member is the node in that slot (0: the root): the ray visits this bit first, as child 0
 void rq_init(inout RQ q, uvec2 as, uint flags, uint mask, vec3 o, float tmin, vec3 d, float tmax)
 {
-	q.ow = o; q.dw = d; q.tmin = tmin; q.flags = (flags & 0xffffffu) | mask << 24; q.top = as; q.cur = as; q.gv = HU(0); q.sp = HU(0); q.spInst = NOINST; q.tris = HU(0); q.inst = 0u;
+	q.ow = o; q.dw = d; q.tmin = tmin; q.flags = (flags & 0xffffffu) | mask << 24; q.gv = HU(0); q.sp = HU(0); q.spInst = NOINST; q.tris = HU(0); q.inst = 0u;
 	q.t = tmax; q.hit = 0u; q.slot = 0u; q.ct = tmax; q.chit = ~0u; q.o = vec3(0); q.d = vec3(0); q.g = uvec2(0);
-	if (all(equal(as, uvec2(0)))) return;
-	vec3 mn = uintBitsToFloat(Tree(as).v[0].xyz), sc = uintBitsToFloat(Tree(as).v[1].xyz); q.o = (o - mn) * sc; q.d = safe(d * sc); q.g = ONLY(0u, q.d);
+#ifndef NEAR
+	q.top = as;
+#endif
+	q.cur = TOP; if (all(equal(as, uvec2(0)))) return;
+	vec3 mn = uintBitsToFloat(TEXEL(q.cur, 0u).xyz), sc = uintBitsToFloat(TEXEL(q.cur, 1u).xyz); q.o = (o - mn) * sc; q.d = safe(d * sc); q.g = ONLY(0u, q.d);
 }
 // The stack is apart from the state: an array that is indexed takes everything in its struct out of the registers (400 bytes of scratch memory per ray
 // on the 660, three times as slow).
@@ -122,7 +145,7 @@ uint s_node, s_tri, s_inst, s_deep, s_top;
 #endif
 bool rq_proceed(inout RQ q, inout uint stk[STACK] DEEPARG)
 {
-	uvec2 cur = q.cur, g = q.g; vec3 o = q.o, d = safe(q.d); HU tris = q.tris, gv = q.gv, sp = q.sp, spInst = q.spInst; uint inst = q.inst, flags = q.flags; float tmin = q.tmin, tbest = q.t;
+	AT cur = q.cur; uvec2 g = q.g; vec3 o = q.o, d = safe(q.d); HU tris = q.tris, gv = q.gv, sp = q.sp, spInst = q.spInst; uint inst = q.inst, flags = q.flags; float tmin = q.tmin, tbest = q.t;
 	bool found = false;
 	for (;;) {
 		while (tris != HU(0)) {	// leaves of the last node, whose children g still is
@@ -155,7 +178,7 @@ bool rq_proceed(inout RQ q, inout uint stk[STACK] DEEPARG)
 		bool node = false; uint n = 0u;
 		while (!node) {
 			if ((g.y & 255u) == 0u) {
-				if (sp == spInst) { spInst = NOINST; inst = 0u; cur = q.top; vec3 mn = uintBitsToFloat(Tree(cur).v[0].xyz), sc = uintBitsToFloat(Tree(cur).v[1].xyz); o = (q.ow - mn) * sc; d = safe(q.dw * sc);  }
+				if (sp == spInst) { spInst = NOINST; inst = 0u; cur = TOP; vec3 mn = uintBitsToFloat(TEXEL(cur, 0u).xyz), sc = uintBitsToFloat(TEXEL(cur, 1u).xyz); o = (q.ow - mn) * sc; d = safe(q.dw * sc);  }
 				if (sp == HU(0)) break;
 				POP(g.y) uvec4 w = NODE(cur, (g.y >> 8) << 2); g.x = w.z; gv = HU(w.w & 0xffffu);
 			}
@@ -163,11 +186,19 @@ bool rq_proceed(inout RQ q, inout uint stk[STACK] DEEPARG)
 			node = ((g.x >> (24u + s)) & 1u) != 0u;
 			if (!node) {	// an instance
 				uvec4 w = NODE(cur, n * 4u + 3u); if (((w.y & flags) >> 24) == 0u) continue;
+#ifdef NEAR
+				uint to = steps_to(w); if (to + (1u << 24) >= 1u << 25) continue;	// out of reach: only if old command buffers meet new trees. Rather no object than a walk through other memory
+#endif
 				if ((g.y & 255u) != 0u) PUSH(g.y)
 				vec4 r0 = uintBitsToFloat(NODE(cur, n * 4u)), r1 = uintBitsToFloat(NODE(cur, n * 4u + 1u)), r2 = uintBitsToFloat(NODE(cur, n * 4u + 2u)); vec4 p = vec4(q.ow, 1);
 				o = vec3(dot(r0, p), dot(r1, p), dot(r2, p)); d = safe(vec3(dot(r0.xyz, q.dw), dot(r1.xyz, q.dw), dot(r2.xyz, q.dw))); 
 				COUNT(s_inst++;) inst = n | (w.z & 0x0f000000u) | (w.z >> 28 == 1u ? 16u << 24 : 0u);	// made of boxes: a bit of its own, for (inst >> 28 == 1u) at the leaf took twice as long on the 660
-				 cur = blas_of(w); spInst = sp; g = ONLY(w.z >> 31 != 0u ? 1u + (w.z >> 28 & 7u) : 0u, d);	// a part: the root's children are slots 1 to 8
+#ifdef NEAR
+				cur = MID + (to << 2);
+#else
+				cur = blas_of(w);
+#endif
+				spInst = sp; g = ONLY(w.z >> 31 != 0u ? 1u + (w.z >> 28 & 7u) : 0u, d);	// a part: the root's children are slots 1 to 8
 			}
 		}
 		if (!node) break;	// all done
@@ -190,14 +221,14 @@ void rq_generate(inout RQ q, float t)
 // What a shader may ask about a hit. Asking about one that is not there gives nothing useful, but must not read from a wild address.
 bool none(RQ q, bool c) { return c ? (q.hit >> 24 & 3u) == 0u : q.chit == ~0u; }
 uint slot_of(RQ q, bool c) { return (c ? q.slot : q.inst) & 0xffffffu; }	// the instance
-uvec2 leaf_of(RQ q, bool c) { return blas_of(NODE(q.top, slot_of(q, c) * 4u + 3u)); }	// its tree
+AT leaf_of(RQ q, bool c) { return blas_of(NODE(TOP, slot_of(q, c) * 4u + 3u)); }	// its tree
 uint leaf_at(RQ q, bool c) { return ((c ? q.hit : q.chit) & 0xffffffu) << 2; }
-void obj_ray(RQ q, bool c, out vec3 o, out vec3 d) { uint n = slot_of(q, c) * 4u; vec4 r0 = uintBitsToFloat(NODE(q.top, n)), r1 = uintBitsToFloat(NODE(q.top, n + 1u)), r2 = uintBitsToFloat(NODE(q.top, n + 2u)), p = vec4(q.ow, 1); o = vec3(dot(r0, p), dot(r1, p), dot(r2, p)); d = safe(vec3(dot(r0.xyz, q.dw), dot(r1.xyz, q.dw), dot(r2.xyz, q.dw))); }	// as in rq_proceed
+void obj_ray(RQ q, bool c, out vec3 o, out vec3 d) { uint n = slot_of(q, c) * 4u; vec4 r0 = uintBitsToFloat(NODE(TOP, n)), r1 = uintBitsToFloat(NODE(TOP, n + 1u)), r2 = uintBitsToFloat(NODE(TOP, n + 2u)), p = vec4(q.ow, 1); o = vec3(dot(r0, p), dot(r1, p), dot(r2, p)); d = safe(vec3(dot(r0.xyz, q.dw), dot(r1.xyz, q.dw), dot(r2.xyz, q.dw))); }	// as in rq_proceed
 uint rq_type(inout RQ q, bool c) { return (c ? q.hit : q.chit) >> 24 & 3u; }
 float rq_t(inout RQ q, bool c) { return c ? q.t : q.ct; }
 vec2 rq_uv(inout RQ q, bool c)
 {
-	if (none(q, c)) return vec2(0); uvec2 b = leaf_of(q, c); uint n = leaf_at(q, c); vec3 o, d; obj_ray(q, c, o, d);
+	if (none(q, c)) return vec2(0); AT b = leaf_of(q, c); uint n = leaf_at(q, c); vec3 o, d; obj_ray(q, c, o, d);
 	vec4 x, y, z; seen(b, n, o, d, x, y, z); bool second = ((c ? q.hit : q.chit) >> 28 & 1u) != 0u; uint r = (second ? NODE(b, n + 3u).w >> 2 : NODE(b, n + 3u).w) & 3u;	// the first corner here was the triangle's r-th
 	if (second) { x = x.zyww; y = y.zyww; } vec3 w = vec3(x.z * y.y - y.z * x.y, x.x * y.z - y.x * x.z, x.y * y.x - y.y * x.x); return (r == 0u ? w.yz : r == 1u ? w.xy : w.zx) / (w.x + w.y + w.z);
 }
@@ -206,9 +237,9 @@ uint rq_prim(inout RQ q, bool c)	// no [i] with a computed i: the 863.1 compiler
 uint rq_geom(inout RQ q, bool c) { return none(q, c) ? 0u : NODE(leaf_of(q, c), leaf_at(q, c) + 3u).y; }
 bool rq_front(inout RQ q, bool c) { return ((c ? q.hit : q.chit) >> 26 & 1u) != 0u; }
 bool rq_boxopaque(inout RQ q) { return (q.chit >> 27 & 1u) != 0u; }
-uint rq_id(inout RQ q, bool c) { return none(q, c) ? 0u : NODE(q.top, slot_of(q, c) * 4u + 3u).w & 0xffffffu; }
-uint rq_custom(inout RQ q, bool c) { return none(q, c) ? 0u : NODE(q.top, slot_of(q, c) * 4u + 3u).y & 0xffffffu; }
-uint rq_sbt(inout RQ q, bool c) { return none(q, c) ? 0u : NODE(q.top, slot_of(q, c) * 4u + 3u).z & 0xffffffu; }
+uint rq_id(inout RQ q, bool c) { return none(q, c) ? 0u : NODE(TOP, slot_of(q, c) * 4u + 3u).w & 0xffffffu; }
+uint rq_custom(inout RQ q, bool c) { return none(q, c) ? 0u : NODE(TOP, slot_of(q, c) * 4u + 3u).y & 0xffffffu; }
+uint rq_sbt(inout RQ q, bool c) { return none(q, c) ? 0u : NODE(TOP, slot_of(q, c) * 4u + 3u).z & 0xffffffu; }
 float rq_tmin(inout RQ q) { return q.tmin; }
 uint rq_flags(inout RQ q) { return q.flags & 0xffffffu; }
 vec3 rq_world_o(inout RQ q) { return q.ow; }
@@ -216,16 +247,16 @@ vec3 rq_world_d(inout RQ q) { return q.dw; }
 mat4x3 rq_w2o(inout RQ q, bool c)
 {
 	if (none(q, c)) return mat4x3(1); 
-	uint n = slot_of(q, c) * 4u; vec4 r0 = uintBitsToFloat(NODE(q.top, n)), r1 = uintBitsToFloat(NODE(q.top, n + 1u)), r2 = uintBitsToFloat(NODE(q.top, n + 2u)); uvec4 w = NODE(q.top, n + 3u);
-	uvec2 b = blas_of(w); vec3 mn = uintBitsToFloat(Tree(b).v[0].xyz), k = 1.0 / uintBitsToFloat(Tree(b).v[1].xyz);
+	uint n = slot_of(q, c) * 4u; vec4 r0 = uintBitsToFloat(NODE(TOP, n)), r1 = uintBitsToFloat(NODE(TOP, n + 1u)), r2 = uintBitsToFloat(NODE(TOP, n + 2u)); uvec4 w = NODE(TOP, n + 3u);
+	AT b = blas_of(w); vec3 mn = uintBitsToFloat(TEXEL(b, 0u).xyz), k = 1.0 / uintBitsToFloat(TEXEL(b, 1u).xyz);
 	return mat4x3(vec3(r0.x, r1.x, r2.x) * k, vec3(r0.y, r1.y, r2.y) * k, vec3(r0.z, r1.z, r2.z) * k, vec3(r0.w, r1.w, r2.w) * k + mn);
 }
 mat4x3 rq_o2w(inout RQ q, bool c)
 {
 	if (none(q, c)) return mat4x3(1); 
-	uint n = slot_of(q, c) * 4u; vec4 r0 = uintBitsToFloat(NODE(q.top, n)), r1 = uintBitsToFloat(NODE(q.top, n + 1u)), r2 = uintBitsToFloat(NODE(q.top, n + 2u)); uvec4 w = NODE(q.top, n + 3u);
-	uvec2 b = blas_of(w); vec3 mn = uintBitsToFloat(Tree(b).v[0].xyz), k = 1.0 / uintBitsToFloat(Tree(b).v[1].xyz);
+	uint n = slot_of(q, c) * 4u; vec4 r0 = uintBitsToFloat(NODE(TOP, n)), r1 = uintBitsToFloat(NODE(TOP, n + 1u)), r2 = uintBitsToFloat(NODE(TOP, n + 2u)); uvec4 w = NODE(TOP, n + 3u);
+	AT b = blas_of(w); vec3 mn = uintBitsToFloat(TEXEL(b, 0u).xyz), k = 1.0 / uintBitsToFloat(TEXEL(b, 1u).xyz);
 	mat3 m = inverse(mat3(vec3(r0.x, r1.x, r2.x) * k, vec3(r0.y, r1.y, r2.y) * k, vec3(r0.z, r1.z, r2.z) * k)); return mat4x3(m[0], m[1], m[2], -(m * (vec3(r0.w, r1.w, r2.w) * k + mn)));
 }
-vec3 rq_obj_o(inout RQ q, bool c) { if (none(q, c)) return vec3(0); uint n = slot_of(q, c) * 4u; vec4 p = vec4(q.ow, 1); uvec4 w = NODE(q.top, n + 3u); uvec2 b = blas_of(w); return vec3(dot(uintBitsToFloat(NODE(q.top, n)), p), dot(uintBitsToFloat(NODE(q.top, n + 1u)), p), dot(uintBitsToFloat(NODE(q.top, n + 2u)), p)) / uintBitsToFloat(Tree(b).v[1].xyz) + uintBitsToFloat(Tree(b).v[0].xyz); }
-vec3 rq_obj_d(inout RQ q, bool c) { if (none(q, c)) return vec3(0); uint n = slot_of(q, c) * 4u; vec4 p = vec4(q.dw, 0); uvec4 w = NODE(q.top, n + 3u); uvec2 b = blas_of(w); return vec3(dot(uintBitsToFloat(NODE(q.top, n)), p), dot(uintBitsToFloat(NODE(q.top, n + 1u)), p), dot(uintBitsToFloat(NODE(q.top, n + 2u)), p)) / uintBitsToFloat(Tree(b).v[1].xyz); }
+vec3 rq_obj_o(inout RQ q, bool c) { if (none(q, c)) return vec3(0); uint n = slot_of(q, c) * 4u; vec4 p = vec4(q.ow, 1); uvec4 w = NODE(TOP, n + 3u); AT b = blas_of(w); return vec3(dot(uintBitsToFloat(NODE(TOP, n)), p), dot(uintBitsToFloat(NODE(TOP, n + 1u)), p), dot(uintBitsToFloat(NODE(TOP, n + 2u)), p)) / uintBitsToFloat(TEXEL(b, 1u).xyz) + uintBitsToFloat(TEXEL(b, 0u).xyz); }
+vec3 rq_obj_d(inout RQ q, bool c) { if (none(q, c)) return vec3(0); uint n = slot_of(q, c) * 4u; vec4 p = vec4(q.dw, 0); uvec4 w = NODE(TOP, n + 3u); AT b = blas_of(w); return vec3(dot(uintBitsToFloat(NODE(TOP, n)), p), dot(uintBitsToFloat(NODE(TOP, n + 1u)), p), dot(uintBitsToFloat(NODE(TOP, n + 2u)), p)) / uintBitsToFloat(TEXEL(b, 1u).xyz); }
