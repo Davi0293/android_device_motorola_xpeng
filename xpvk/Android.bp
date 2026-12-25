@@ -21,6 +21,7 @@ cc_library_shared {
         "virt.c",
         "ext.c",
         "lr.c",
+        "prof.c",
         "pushd.c",
         "sets.c",
         "dru.c",

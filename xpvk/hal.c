@@ -17,7 +17,7 @@
 
 xp_map g_devices, g_cmd_dev;
 static xp_map g_instances, g_pdevs;	/* VkInstance -> xp_instance, VkPhysicalDevice -> xp_instance */
-int g_log, g_rt;	/* g_rt: ray tracing is offered (accel.c) */
+int g_log, g_rt, g_prof;	/* g_rt: ray tracing is offered (accel.c); g_prof: measure the app (prof.c), 1: only devices with ray tracing (an app's menus have their own), 2: any */
 
 static void *real_so;
 static hwvulkan_device_t *real_dev;
@@ -470,6 +470,16 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 		if (clip_f) { clip_saved = clip_f->depthClipEnable; clip_f->depthClipEnable = VK_TRUE; }
 		else { own_clip.pNext = (void *)c.pNext; c.pNext = &own_clip; }
 	}
+	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR own_pep = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, NULL, VK_TRUE }; int pep = 0;
+	if (g_prof) {
+		const char **e = malloc((c.enabledExtensionCount + 1) * sizeof(*e)); int have = !e;
+		for (uint32_t i = 0; i < c.enabledExtensionCount; i++) have |= !strcmp(c.ppEnabledExtensionNames[i], VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+		if (have) free(e);
+		else {
+			memcpy(e, c.ppEnabledExtensionNames, c.enabledExtensionCount * sizeof(*e)); e[c.enabledExtensionCount++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+			c.ppEnabledExtensionNames = e; free(exts); exts = e; own_pep.pNext = (void *)c.pNext; c.pNext = &own_pep; pep = 1;
+		}
+	}
 	VkResult r = in->CreateDevice(pd, &c, a, out);
 	for (int i = nrestore - 1; i >= 0; i--) *restore[i] = saved[i];
 	if (clip_f) clip_f->depthClipEnable = clip_saved;
@@ -477,7 +487,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	if (r != VK_SUCCESS) {
 		if (g_log) xp_log("vkCreateDevice with added features = %d, retrying as given", r);
 		r = in->CreateDevice(pd, ci, a, out);
-		std_ubo = 0; zero_one = 0; unrestricted = 0;
+		std_ubo = 0; zero_one = 0; unrestricted = 0; pep = 0;
 		if (r != VK_SUCCESS) return r;
 	}
 	xp_device *d = calloc(1, sizeof(*d));
@@ -527,6 +537,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	xp_map_put(&g_devices, (uint64_t)(uintptr_t)*out, d);
 	if (heap && xp_heap_device_init(d)) ALOGE("descriptor heaps are not available");
 	if (g_rt && xp_as_device_init(d, rt, xp_GetDeviceProcAddr)) ALOGE("ray tracing is not available");
+	if (g_prof > !rt) { VkPhysicalDeviceProperties p; in->GetPhysicalDeviceProperties(pd, &p); xp_prof_device_init(d, gdpa, p.limits.timestampPeriod, pep); }
 	pthread_mutex_lock(&g_dl_lock);
 	d->dnext = g_dlist; g_dlist = d; g_ndev++; dl_update();
 	pthread_mutex_unlock(&g_dl_lock);
@@ -541,7 +552,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 	for (uint32_t i = 0; g_rt && i < ci->enabledExtensionCount; i++) rt |= !strcmp(ci->ppEnabledExtensionNames[i], VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
 	if (!g_rt || !(names = malloc((ci->enabledExtensionCount + 1) * sizeof(*names)))) return create_device(pd, ci, a, out, 0);
 	c.ppEnabledExtensionNames = names; c.enabledExtensionCount = 0;
-	for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) if (!rt_ext(ci->ppEnabledExtensionNames[i])) { ssc |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME); names[c.enabledExtensionCount++] = ci->ppEnabledExtensionNames[i]; }
+	for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) if (!rt_ext(ci->ppEnabledExtensionNames[i]) || (!rt && !strcmp(ci->ppEnabledExtensionNames[i], VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME))) {	/* the driver's own then */
+		ssc |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME); names[c.enabledExtensionCount++] = ci->ppEnabledExtensionNames[i]; }
 	VkBaseOutStructure *cut[4], *before[4], *prev = NULL; int ncut = 0; VkBool32 *on = NULL, old[2] = { 0 };
 	for (VkBaseOutStructure *s = (void *)ci->pNext; s; s = s->pNext) {
 		if ((s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR || s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR) && ncut < 4) {
@@ -566,6 +578,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyDevice(VkDevice dev, const VkAllocat
 {
 	xp_device *d = xp_map_get(&g_devices, (uint64_t)(uintptr_t)dev);
 	if (!d) return;
+	if (g_prof) xp_prof_gone(dev);
 	xp_as_device_destroy(d);
 	xp_heap_device_destroy(d);	/* uses hooks, which look the device up */
 	xp_map_del(&g_devices, (uint64_t)(uintptr_t)dev);
@@ -600,7 +613,8 @@ static int hook_unneeded(const xp_device *d, const char *n)
 	return 0;
 }
 
-static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice dev, const char *name)
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice dev, const char *name);
+static PFN_vkVoidFunction device_proc(VkDevice dev, const char *name)
 {
 	if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction)xp_GetDeviceProcAddr;
 	if (!strcmp(name, "vkDestroyDevice")) return (PFN_vkVoidFunction)xp_DestroyDevice;
@@ -624,6 +638,11 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice de
 	if (mw) return mw;
 	PFN_vkVoidFunction cw = d->cond ? xp_cond_proc(d, name, w) : NULL;
 	return cw ? cw : w;
+}
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice dev, const char *name)
+{
+	PFN_vkVoidFunction f = device_proc(dev, name); xp_device *d = __builtin_expect(g_prof, 0) && f ? xp_dev_of(dev) : NULL;
+	return d ? xp_prof_proc(d, name, f) : f;
 }
 
 /* ---- instance ---- */
@@ -739,8 +758,10 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	int r = load_real();
 	if (r) return r;
 	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
-	g_log = property_get_bool("debug.vendor.xpvk.log", 0);
+	g_log = property_get_bool("debug.vendor.xpvk.log", 0); g_prof = property_get_bool("debug.vendor.xpvk.prof", 0);
 	g_rt = xp_a6xx_ok && (property_get_bool("persist.vendor.xpvk.rt", 0) || property_get_bool("debug.vendor.xpvk.rt", 0));
+	if (g_rt && property_get_bool("debug.vendor.xpvk.rt_empty", 0)) g_rt |= 2;
+	g_prof = g_prof ? 1 + property_get_bool("debug.vendor.xpvk.prof_all", 0) : 0;
 	xp_dev = *real_dev;
 	xp_dev.common.module = (struct hw_module_t *)mod;
 	xp_dev.common.close = xp_close;

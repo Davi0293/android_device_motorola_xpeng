@@ -241,6 +241,11 @@ void xp_cmi_device_destroy(xp_device *d);
 PFN_vkVoidFunction xp_cmi_instance_proc(const char *name);
 PFN_vkVoidFunction xp_cmi_proc(xp_device *d, const char *name, PFN_vkVoidFunction next);
 
+/* prof.c: GPU time per pass, dispatch and build in the log (debug.vendor.xpvk.prof) */
+void xp_prof_device_init(xp_device *d, PFN_vkGetDeviceProcAddr gdpa, float period, int stats);
+void xp_prof_gone(VkDevice d);
+PFN_vkVoidFunction xp_prof_proc(xp_device *d, const char *name, PFN_vkVoidFunction next);
+
 void xp_compute_restore(VkCommandBuffer c);	/* the app's compute pipeline and push constants again, after work of our own */
 
 /* accel.c, spv_rq.c: VK_KHR_acceleration_structure, VK_KHR_ray_query */
