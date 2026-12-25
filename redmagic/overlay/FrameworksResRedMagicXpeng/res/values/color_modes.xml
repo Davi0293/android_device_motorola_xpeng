@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <!-- Display > Color mode: 256 Soft, 257 Colorful, 258 Standard. AOSPA's overlay allows only 0-3, so the choice had no effect. The
+         pack script adds exactly these three to the panel's color profile (rm12-color-profile.py). The first one is used for any other number. -->
+    <integer-array name="config_availableColorModes">
+        <item>258</item>
+        <item>256</item>
+        <item>257</item>
+    </integer-array>
+    <!-- What an unknown number becomes; the index is the number. 270-272 are the three with Eye comfort on, the others are looks of
+         Game Space that the profile does not have. -->
+    <integer-array name="config_mappedColorModes">
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
+        <item>256</item><item>257</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>256</item><item>257</item>
+        <item>258</item><item>258</item>
+    </integer-array>
+</resources>
