@@ -340,6 +340,9 @@ debug.sf.enable_adpf_cpu_hint=true
 debug.stagefright.ccodec=4
 # RedMagic UI needs window blur (Liquid Glass, panels); the AOSPA branches keep it off
 ro.surface_flinger.supports_background_blur=1
+# "Entry-level chip": games that ask for ANGLE in their manifest get Qualcomm's OpenGL ES driver, as on every phone launched
+# before 2026 (RedMagic's first_api_level=37 makes this one look new). Read by nothing else. Same speed, less stutter with new shaders
+ro.soc.et=true
 ro.vendor.feature.zte_platform=true
 ro.vendor.feature.soc_vendor=qcom
 ro.vendor.build.overseas=true
