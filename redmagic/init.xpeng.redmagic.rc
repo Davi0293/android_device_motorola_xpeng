@@ -47,6 +47,13 @@ on property:vendor.gpp.frc.enable=0x22 && property:vendor.gpp.gfrc.interp.rate=0
     setprop vendor.gpp.frc.enable 0x21
     exec_background u:r:shell:s0 shell shell -- /system/bin/sh /system_ext/etc/xpeng/framegen-mode.sh restart
 
+# GPS assistance (izat.conf): xtra-daemon fetches satellite data from Qualcomm for a fast first position, lowi-server and slim_daemon help
+# with Wi-Fi and motion. init.qcom.rc only restarts this service, nothing defines it. It changes to user gps by itself
+service loc_launcher /vendor/bin/loc_launcher
+    class late_start
+    user root
+    group root
+
 # Games that Game Space offers them for: NX819J's list plus framegen/games.txt
 on post-fs
     mount none /vendor/etc/gpp_app_list /system/etc/gpp_app_list bind
