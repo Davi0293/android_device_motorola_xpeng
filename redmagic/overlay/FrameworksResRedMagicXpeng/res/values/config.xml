@@ -10,4 +10,10 @@
          The second is also what the screen dims to before it times out; the clock then stays at that brightness. -->
     <item name="config_screenBrightnessDozeFloat" format="float" type="dimen">0.13</item>
     <item name="config_screenBrightnessDimFloat" format="float" type="dimen">0.1</item>
+
+    <!-- FrameworksResDevice says false, xpeng being an LCD phone. RedMagic's screen-off clock needs it: without it the panel is off
+         behind every clock style, and "Linked screen-off" goes dark after its opening animation instead of after 10 seconds. The
+         clock still turns off by itself (Settings.Secure mfv_close_display_mode 2, RedMagic's default); it is only on for
+         good if the user picks that. -->
+    <bool name="config_dozeAlwaysOnDisplayAvailable">true</bool>
 </resources>
