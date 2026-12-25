@@ -1,0 +1,29 @@
+#version 460
+#include "build.glsl"
+// MODE 0 Morton keys, and ones in the memory of ranges and tasks. Then per 8-bit digit: 1 count, 2 add up, 3 move. Pairs (key, id), blocks of 4096. dst = counters: [digit * blocks + block].
+const uint BLOCK = 4096u;
+shared uint bins[256];
+uint part(uint x) { x = (x | x << 16) & 0x030000ffu; x = (x | x << 8) & 0x0300f00fu; x = (x | x << 4) & 0x030c30c3u; return (x | x << 2) & 0x09249249u; }
+void main()
+{
+	uint me = gl_LocalInvocationIndex, blocks = (pc.n + BLOCK - 1u) / BLOCK;
+	if (MODE == 0u) {
+		uint i = gl_GlobalInvocationID.x; if (i >= pc.n) return; U32 x = U32(pc.ext); x.v[i] = NONE; x.v[pc.n + 2u * i] = NONE; x.v[pc.n + 2u * i + 1u] = NONE; uint key = ~0u;
+		if (pc.leaf.v[i * 4u + 3u].x != 0u) { vec3 lo, hi, l = dec3(pc.work.lo), h = dec3(pc.work.hi); leaf_box(i, lo, hi); vec3 e = h - l; float m = max(max(e.x, e.y), e.z); vec3 p = clamp(((lo + hi) * 0.5 - l) / max(m, 1e-30) * 1024.0, vec3(0), vec3(1023)); key = part(uint(p.x)) << 2 | part(uint(p.y)) << 1 | part(uint(p.z)); }
+		pc.a.v[2u * i] = key; pc.a.v[2u * i + 1u] = i;
+	} else if (MODE == 1u) {
+		uint blk = gl_WorkGroupID.x; for (uint i = me; i < 256u; i += S) bins[i] = 0u; barrier();
+		for (uint i = blk * BLOCK + me; i < min(pc.n, (blk + 1u) * BLOCK); i += S) atomicAdd(bins[(pc.a.v[2u * i] >> pc.shift) & 255u], 1u);
+		barrier(); for (uint i = me; i < 256u; i += S) U32(pc.dst).v[i * blocks + blk] = bins[i];
+	} else if (MODE == 2u) {
+		uint sum = 0u, end = 256u * blocks; for (uint i = 0u; i < end; i += S) { uint v = i + me < end ? U32(pc.dst).v[i + me] : 0u; uint x = subgroupExclusiveAdd(v); if (i + me < end) U32(pc.dst).v[i + me] = sum + x; sum += subgroupAdd(v); }
+	} else {
+		uint blk = gl_WorkGroupID.x; for (uint i = me; i < 256u; i += S) bins[i] = U32(pc.dst).v[i * blocks + blk]; barrier();
+		for (uint r = blk * BLOCK; r < min(pc.n, (blk + 1u) * BLOCK); r += S) {
+			bool on = r + me < pc.n; uvec2 kv = on ? uvec2(pc.a.v[2u * (r + me)], pc.a.v[2u * (r + me) + 1u]) : uvec2(0); uint d = (kv.x >> pc.shift) & 255u; uvec4 m = subgroupBallot(on);
+			for (uint b = 0u; b < 8u; b++) { bool one = (d >> b & 1u) != 0u; uvec4 q = subgroupBallot(one); m &= one ? q : ~q; }
+			if (on) { uint to = bins[d] + subgroupBallotExclusiveBitCount(m); pc.b.v[2u * to] = kv.x; pc.b.v[2u * to + 1u] = kv.y; }
+			barrier(); if (on && subgroupBallotFindLSB(m) == gl_SubgroupInvocationID) bins[d] += subgroupBallotBitCount(m); barrier();
+		}
+	}
+}

@@ -137,7 +137,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdEndQueryIndexedEXT(VkCommandBuffer c, Vk
  * sampled images. So a mutable binding is declared SAMPLED_IMAGE, or STORAGE_BUFFER when its list holds only buffers
  * (both work for buffers; the buffer case keeps the storage-buffer limits instead of the sampled-image ones). */
 
-static int is_bufferish(VkDescriptorType t) { return t == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || t == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; }
+static int is_bufferish(VkDescriptorType t) { return t == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR || t == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || t == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; }
 
 static VkDescriptorType mut_concrete(const VkMutableDescriptorTypeListEXT *l)
 {

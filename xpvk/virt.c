@@ -2,7 +2,7 @@
 // xpvk: descriptor-set and push-constant virtualization, shader rewriting at module/pipeline creation.
 //
 // A pipeline layout is "virtual" when it has more than XP_NATIVE_SETS sets or a push range past XP_NATIVE_PUSH bytes.
-// Its driver layout keeps app sets 0..2 and replaces sets 3..6 with one merged set (struct xp_vdsl): app set s binding b
+// Its driver layout keeps app sets 0..2 and replaces sets 3..7 with one merged set (struct xp_vdsl): app set s binding b
 // becomes binding base[s] + b of driver set 3. Push constants of such a layout live in 256-byte slots of a 64 KiB
 // host-visible buffer bound as a uniform buffer at binding 0 of the merged set; the slot index is the layout's only
 // native push constant (4 bytes); shaders are rewritten to match (spv_remap.c).
@@ -42,7 +42,7 @@ typedef struct xp_dsl {
 typedef struct xp_vdsl {
 	struct xp_vdsl *next;
 	int nsrc;
-	VkDescriptorSetLayout src[XP_MAX_SETS - XP_VSET];	/* app layouts of sets 3..6 (key) */
+	VkDescriptorSetLayout src[XP_MAX_SETS - XP_VSET];	/* app layouts of sets 3..7 (key) */
 	xp_dsl *srcd[XP_MAX_SETS - XP_VSET];
 	int push;
 	VkDescriptorSetLayout dsl;
@@ -457,8 +457,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const 
 	caps &= ~(uint32_t)XPC_DRAWPARAMS;
 	if (!caps && xp_a6xx_ok) return d->CreateShaderModule(dev, ci, a, out);
 	int order = !!(caps & XPC_INTERLOCK);	/* see spv_hints.c */
-	uint32_t *lo = NULL, *hs = NULL, *b6 = NULL, *fc = NULL; size_t lon = 0, hsn = 0, b6n = 0, fcn = 0;
+	uint32_t *lo = NULL, *hs = NULL, *b6 = NULL, *fc = NULL, *rq = NULL; size_t lon = 0, hsn = 0, b6n = 0, fcn = 0, rqn = 0;
 	VkShaderModuleCreateInfo c = *ci;
+	if (caps & XPC_RAYQUERY) { if (xpvk_ray_query(c.pCode, c.codeSize / 4, &rq, &rqn) == 1) { c.pCode = rq; c.codeSize = rqn * 4; } else ALOGE("ray tracing: a shader could not be changed"); }
 	if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(c.pCode, c.codeSize / 4, &hs, &hsn) == 1) { c.pCode = hs; c.codeSize = hsn * 4; }
 	if ((caps & XPC_8BIT) && xpvk_lower_8bit(c.pCode, c.codeSize / 4, &lo, &lon) == 1) { c.pCode = lo; c.codeSize = lon * 4; }
 	if ((caps & XPC_INT64) && xpvk_int64(c.pCode, c.codeSize / 4, &b6, &b6n) == 1) { c.pCode = b6; c.codeSize = b6n * 4; }
@@ -470,7 +471,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const 
 		if (order) { m->order = 1; atomic_store(&d->order_mod, 1); }
 		xp_map_put(&g_modules, H(*out), m);
 	}
-	free(lo); free(hs); free(b6); free(fc);
+	free(lo); free(hs); free(b6); free(fc); free(rq);
 	return r;
 }
 
@@ -540,7 +541,7 @@ static void clone_free(xp_device *d, xp_dru *x)
 typedef struct {
 	VkPipelineShaderStageCreateInfo st[8];
 	VkShaderModule tmp[8]; int ntmp;
-	uint32_t *bufs[43]; int nbufs;
+	uint32_t *bufs[64]; int nbufs;
 	int order;	/* the fragment shader wants primitive order */
 	VkBaseOutStructure *unlinked_pred[9]; const void *unlinked_next[9]; int nunlinked;
 } stage_fix;
@@ -615,6 +616,7 @@ static int fix_stages(xp_device *d, const VkPipelineShaderStageCreateInfo *in, u
 			code = inl->pCode; nw = inl->codeSize / 4;
 			uint32_t *lo; size_t lon; uint32_t caps = xpvk_caps(code, nw);
 			f->order |= !!(caps & XPC_INTERLOCK);
+			if ((caps & XPC_RAYQUERY) && xpvk_ray_query(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_8BIT) && xpvk_lower_8bit(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_INT64) && xpvk_int64(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }

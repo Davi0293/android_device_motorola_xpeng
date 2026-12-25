@@ -1,0 +1,50 @@
+#version 460
+/* H-PLOC (Benthin et al. 2024) after Mesa's src/vulkan/runtime/bvh/hploc_internal.comp:
+ * Copyright © 2024 Valve Corporation, SPDX-License-Identifier: MIT */
+#include "build.glsl"
+#extension GL_EXT_shader_atomic_int64 : disable
+// a = sorted key/id pairs (ids are overwritten with the nodes of a range), b = ranges, all ones before
+#define RADIUS 16u
+shared uint ids[S]; shared vec3 blo[S], bhi[S]; shared uint cand[S];
+uint delta(uint i) { uint l = pc.a.v[2u * i], r = pc.a.v[2u * i + 2u]; return l != r ? 32u + uint(findMSB(l ^ r)) : uint(findMSB(i ^ (i + 1u))); }
+void main()
+{
+	uint me = gl_SubgroupInvocationID, from = gl_GlobalInvocationID.x, to = from, last = pc.n - 1u; bool on = from < pc.n;
+	for (uint guard = 0u; guard < 4096u && subgroupAny(on); guard++) {
+		uint parent = NONE;
+		if (on) {
+			bool right = from == 0u || (to < last && delta(to) < delta(from - 1u)); parent = right ? to : from - 1u;
+			if (parent == last) on = false;
+			else { uint o = atomicExchange(pc.b.v[parent], right ? from : to); if (o == NONE) on = false; else if (right) to = o; else from = o; }
+		}
+		memoryBarrierBuffer();
+		uint size = to - from + 1u; bool top = subgroupAny(on && size == pc.n);
+		uvec4 todo = subgroupBallot(on && (top || size > S / 2u));
+		while (any(notEqual(todo, uvec4(0)))) {
+			uint who = subgroupBallotFindLSB(todo); todo[who >> 5] &= ~(1u << (who & 31u));
+			uint beg = subgroupShuffle(from, who), mid = subgroupShuffle(parent, who), end = subgroupShuffle(to, who);
+			bool hi = me >= S / 2u; uint k = hi ? me - S / 2u : me, base = hi ? mid + 1u : beg, len = hi ? end - mid : mid + 1u - beg;
+			uint id = k < len ? pc.a.v[2u * (base + k) + 1u] : NONE;
+			uvec4 have = subgroupBallot(id != NONE); uint at = subgroupBallotExclusiveBitCount(have), cnt = subgroupBallotBitCount(have);
+			if (id != NONE) { vec3 l, h; node_box(id, l, h); ids[at] = id; blo[at] = l; bhi[at] = h; }
+			barrier();
+			for (uint g2 = 0u; g2 < 2u * S && cnt > (top ? 1u : S / 2u); g2++) {
+				id = NONE; vec3 l = blo[me], h = bhi[me]; cand[me] = NONE; barrier();
+				uint best = NONE;
+				if (me < cnt) for (uint i = 1u; i <= min(RADIUS, me); i++) { uint j = me - i; uint sa = (floatBitsToUint(area(min(l, blo[j]), max(h, bhi[j]))) << 1) & ~(S - 1u); best = min(best, sa | j); atomicMin(cand[j], sa | me); }
+				barrier(); best = min(best, cand[me]); uint other = best & (S - 1u);
+				bool pair = subgroupShuffle(other, other) == me && me < cnt && best != NONE && other < cnt;
+				if (me < cnt) id = ids[me];
+				if (pair) {
+					if (me < other) { l = min(l, blo[other]); h = max(h, bhi[other]); uint n = atomicAdd(pc.work.inner, 1u); pc.bins.v[n] = Bin(l, id, h, ids[other]); id = n | INNER; }
+					else id = NONE;
+				}
+				barrier(); have = subgroupBallot(id != NONE); cnt = subgroupBallotBitCount(have); at = subgroupBallotExclusiveBitCount(have);
+				if (id != NONE) { ids[at] = id; blo[at] = l; bhi[at] = h; }
+				barrier();
+			}
+			if (me < min(end - beg + 1u, S / 2u)) pc.a.v[2u * (beg + me) + 1u] = me < cnt ? ids[me] : NONE;
+			memoryBarrierBuffer(); barrier();
+		}
+	}
+}

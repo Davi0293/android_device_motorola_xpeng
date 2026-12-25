@@ -13,6 +13,7 @@ cc_library_shared {
     srcs: [
         "hal.c",
         "a6xx.c",
+        "accel.c",
         "cmi.c",
         "dbuf.c",
         "gpl.c",
@@ -31,6 +32,7 @@ cc_library_shared {
         "spv_heap.c",
         "spv_hints.c",
         "spv_remap.c",
+        "spv_rq.c",
         "spv_vattr.c",
         "yuv.c",
     ],

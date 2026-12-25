@@ -4,7 +4,7 @@
 // The 863.1 blob reports Vulkan 1.4 on the A660 when its settings allow it, but three 1.4 requirements do not work on
 // this GPU (measured 2026-12-16, see README.md):
 //   storageBuffer8BitAccess  8-bit SSBO loads read the wrong byte, stores fail pipeline creation -> spv_8bit.c
-//   maxBoundDescriptorSets 7  the hardware has 4 usable descriptor sets             -> virt.c (set 3..6 merged)
+//   maxBoundDescriptorSets 7  the hardware has 4 usable descriptor sets             -> virt.c (set 3..7 merged)
 //   maxPushConstantsSize 256  shaders reading push constants at offset >= 128 fail  -> virt.c (hidden UBO)
 // Pipeline layouts within the native limits are passed through untouched.
 // Emulated extensions with draw-time pipeline variants: VK_EXT_depth_range_unrestricted (dru.c, with the vk863-zclamp
@@ -22,9 +22,9 @@
 
 #define XP_NATIVE_SETS 4	/* descriptor sets the A660 path of the blob handles */
 #define XP_NATIVE_PUSH 128	/* push-constant bytes the compiler accepts */
-#define XP_MAX_SETS 7		/* reported maxBoundDescriptorSets (Vulkan 1.4 minimum) */
+#define XP_MAX_SETS 8		/* reported maxBoundDescriptorSets (Vulkan 1.4 wants 7, 3DMark Solar Bay 8) */
 #define XP_MAX_PUSH 256		/* reported maxPushConstantsSize (Vulkan 1.4 minimum) */
-#define XP_VSET (XP_NATIVE_SETS - 1)	/* the driver set that holds app sets 3..6 and the push-constant buffer */
+#define XP_VSET (XP_NATIVE_SETS - 1)	/* the driver set that holds app sets 3..7 and the push-constant buffer */
 #define XP_PUSH_SLOT XP_MAX_PUSH	/* bytes per push-constant slot (the array stride of the slot buffer) */
 #define XP_PUSH_SLOTS 256	/* slots per buffer chunk: 64 KiB, maxUniformBufferRange on the A660 */
 
@@ -78,6 +78,7 @@ typedef struct xp_device {
 	int floop;	/* VK_EXT_attachment_feedback_loop_layout is on: so are images for feedback loops */
 	int degamma;	/* VK_QCOM_ycbcr_degamma is on (yuv.c) */
 	struct xp_cmi *cmi;	/* cmi.c: indirect copies are on */
+	struct xp_as *as;	/* accel.c: ray tracing is offered */
 	struct xp_heap *heap;	/* heap.c: descriptor heaps are on */
 	struct xp_dbuf *dbuf;	/* dbuf.c: descriptor buffers are on */
 	struct xp_pd *pds; atomic_int pushd;	/* pushd.c: push descriptor layouts exist */
@@ -120,6 +121,7 @@ typedef struct xp_instance {
 	PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties;
 	PFN_vkEnumerateDeviceExtensionProperties EnumerateDeviceExtensionProperties;
 	PFN_vkGetPhysicalDeviceMemoryProperties2 GetPhysicalDeviceMemoryProperties2;
+	PFN_vkGetPhysicalDeviceFormatProperties GetPhysicalDeviceFormatProperties;
 	PFN_vkGetPhysicalDeviceFormatProperties2 GetPhysicalDeviceFormatProperties2;
 	uint32_t api;
 } xp_instance;
@@ -238,6 +240,18 @@ int xp_cmi_device_init(xp_device *d);
 void xp_cmi_device_destroy(xp_device *d);
 PFN_vkVoidFunction xp_cmi_instance_proc(const char *name);
 PFN_vkVoidFunction xp_cmi_proc(xp_device *d, const char *name, PFN_vkVoidFunction next);
+
+void xp_compute_restore(VkCommandBuffer c);	/* the app's compute pipeline and push constants again, after work of our own */
+
+/* accel.c, spv_rq.c: VK_KHR_acceleration_structure, VK_KHR_ray_query */
+extern int g_rt;	/* they are offered (hal.c) */
+int xp_as_device_init(xp_device *d, int on, PFN_vkGetDeviceProcAddr gdpa);
+void xp_as_device_destroy(xp_device *d);
+int xp_as_on(const xp_device *d);
+int xp_as_vertex_format(VkFormat f);
+void xp_as_props(VkPhysicalDeviceAccelerationStructurePropertiesKHR *p, uint32_t per_stage, uint32_t per_set);
+PFN_vkVoidFunction xp_as_proc(const char *name, PFN_vkVoidFunction real);
+int xpvk_ray_query(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 
 /* dbuf.c: VK_EXT_descriptor_buffer */
 int xp_dbuf_device_init(xp_device *d);

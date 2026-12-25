@@ -150,7 +150,7 @@ void spv_edit_free(spv_edit *e, const spv_mod *m)
 {
 	for (int i = 0; i < m->nins; i++) spv_buf_free(&e->repl[i]);
 	free(e->repl); free(e->drop);
-	spv_buf_free(&e->globals); spv_buf_free(&e->annots); spv_buf_free(&e->caps);
+	spv_buf_free(&e->globals); spv_buf_free(&e->annots); spv_buf_free(&e->caps); spv_buf_free(&e->early);
 }
 
 static void put(uint32_t **o, size_t *n, size_t *cap, const uint32_t *w, size_t k)
@@ -169,7 +169,7 @@ int spv_write(const spv_mod *m, const spv_edit *e, uint32_t **out, size_t *outn)
 		const spv_inst *s = &m->ins[i];
 		uint32_t op = SPV_OP(*s);
 		if (!caps_done && op != SpvOpCapability) { put(&o, &n, &cap, e->caps.w, e->caps.n); caps_done = 1; }
-		if (i == m->first_type) put(&o, &n, &cap, e->annots.w, e->annots.n);
+		if (i == m->first_type) { put(&o, &n, &cap, e->annots.w, e->annots.n); put(&o, &n, &cap, e->early.w, e->early.n); }
 		if (i == m->first_fn) put(&o, &n, &cap, e->globals.w, e->globals.n);
 		if (e->drop[i]) continue;
 		if (e->repl[i].n) { put(&o, &n, &cap, e->repl[i].w, e->repl[i].n); continue; }
@@ -230,6 +230,7 @@ uint32_t xpvk_caps(const uint32_t *code, size_t n)
 		case 11: r |= XPC_INT64; break;	/* Int64 */
 		case 4427: r |= XPC_DRAWPARAMS; break;	/* DrawParameters: nothing to repair, see xpvk_reads_draw_index */
 		case 5629: r |= XPC_EXPECT; break;	/* ExpectAssumeKHR */
+		case 4472: r |= XPC_RAYQUERY; break;	/* RayQueryKHR */
 		case 5363: case 5372: case 5378: r |= XPC_INTERLOCK; break;	/* FragmentShader{Sample,ShadingRate,Pixel}InterlockEXT */
 		}
 		if (!(code[i] >> 16)) break;

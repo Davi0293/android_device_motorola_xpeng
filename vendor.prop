@@ -780,3 +780,5 @@ vendor.gpp.max_internal_pending_buffercnt=6
 # Lock screen: above 0.01, SystemUI takes a fixed colour behind the PIN pad in dark mode; otherwise it works one out of
 # the wallpaper on its main thread, 40-60 ms each time. It also dims the lock wallpaper by this share (1 %)
 ro.wallpaper.dark.factor=0.011
+# Ray queries in software (xpvk/accel.c, xpvk/spv_rq.c): VK_KHR_acceleration_structure and VK_KHR_ray_query are offered
+persist.vendor.xpvk.rt=1

@@ -80,6 +80,13 @@ static VKAPI_ATTR void VKAPI_CALL xp_m_CmdPushConstants2(VkCommandBuffer c, cons
 	xp_dev_of_cmd(c)->cmi->push2(c, i);
 }
 
+void xp_compute_restore(VkCommandBuffer c)
+{
+	struct xp_cmi *x = xp_dev_of_cmd(c)->cmi; state *s = x ? of(c) : NULL;
+	if (s && s->pipe) x->bind(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipe);
+	for (int j = 0; s && j < s->n; j++) x->push(c, s->push[j].l, s->push[j].st, s->push[j].off, s->push[j].size, s->data + s->push[j].off);
+}
+
 static VKAPI_ATTR void VKAPI_CALL xp_CmdCopyMemoryIndirectKHR(VkCommandBuffer c, const VkCopyMemoryIndirectInfoKHR *i)
 {
 	xp_device *d = xp_dev_of_cmd(c); struct xp_cmi *x = d->cmi;
@@ -103,9 +110,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdCopyMemoryIndirectKHR(VkCommandBuffer c,
 		d->CmdDispatchIndirect(c, buf, off);
 	}
 	d->CmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b2, 0, NULL, 0, NULL);
-	state *s = of(c);
-	if (s && s->pipe) x->bind(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipe);
-	for (int j = 0; s && j < s->n; j++) x->push(c, s->push[j].l, s->push[j].st, s->push[j].off, s->push[j].size, s->data + s->push[j].off);
+	xp_compute_restore(c);
 	xp_cond_pause(c, 0);
 }
 

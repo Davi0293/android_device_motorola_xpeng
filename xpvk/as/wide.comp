@@ -1,0 +1,65 @@
+#version 460
+#include "build.glsl"
+// The two-way tree becomes the tree of trace.glsl. Task i = (two-way node, slot of its wide node). Every thread takes the next number, does that task once
+// it is there, and goes on until all leaves are placed. The work must stay inside the waiting loop: threads run in lockstep, and one that has left the loop
+// would wait for the others, who may be waiting for the children it makes. MODE 1 first: task 0 and the header.
+void put(uint slot, uint i, uvec4 v) { Slots(pc.dst).v[8u + slot * 4u + i] = v; }
+void expand(uint bn, uint slot, vec3 org, vec3 scl)
+{
+	uint kid[8]; vec3 lo[8], hi[8]; uint nk = 0u;
+	if ((bn & INNER) == 0u) { kid[0] = bn; nk = 1u; } else { Bin b = pc.bins.v[bn & ~INNER]; kid[0] = b.kid0; kid[1] = b.kid1; nk = 2u; }
+	for (uint i = 0u; i < nk; i++) node_box(kid[i], lo[i], hi[i]);
+	while (nk < 8u) {	// open the largest inner child
+		int big = -1; float most = -1.0; for (uint i = 0u; i < nk; i++) if ((kid[i] & INNER) != 0u) { float a = area(lo[i], hi[i]); if (a > most) { most = a; big = int(i); } }
+		if (big < 0) break; Bin b = pc.bins.v[kid[big] & ~INNER]; kid[big] = b.kid0; kid[nk] = b.kid1; node_box(b.kid0, lo[big], hi[big]); node_box(b.kid1, lo[nk], hi[nk]); nk++;
+	}
+	vec3 l = lo[0], h = hi[0]; for (uint i = 1u; i < nk; i++) { l = min(l, lo[i]); h = max(h, hi[i]); }
+	uint of[8]; for (uint s = 0u; s < 8u; s++) of[s] = NONE;
+	uint left = (1u << nk) - 1u; while (left != 0u) {	// the child furthest towards a corner gets the slot that corner's rays visit last
+		float best = 1e38; uint bk = uint(findLSB(left)), bs = 8u; for (uint k = 0u; k < nk; k++) if ((left >> k & 1u) != 0u) { vec3 d = lo[k] + hi[k] - l - h; for (uint s = 0u; s < 8u; s++) if (of[s] == NONE) { float c = ((s & 1u) != 0u ? -d.x : d.x) + ((s & 2u) != 0u ? -d.y : d.y) + ((s & 4u) != 0u ? -d.z : d.z); if (c < best || bs == 8u) { best = c; bk = k; bs = s; } } }
+		of[bs] = bk; left &= ~(1u << bk);
+	}
+	ivec3 qb = ivec3(1 << 30), qt = ivec3(0), ql[8], qh[8]; uint im = 0u, vm = 0u, nl = 0u;
+	for (uint s = 0u; s < 8u; s++) if (of[s] != NONE) { uint k = of[s]; vm |= 1u << s; if ((kid[k] & INNER) != 0u) im |= 1u << s; else nl++; ql[s] = max(ivec3(floor((lo[k] - org) * scl - 0.125)), ivec3(0)); qh[s] = ivec3(ceil((hi[k] - org) * scl + 0.125)); qb = min(qb, ql[s]); qt = max(qt, qh[s]); }
+	uvec3 e = uvec3(0); for (int a = 0; a < 3; a++) while (((qt[a] - qb[a] + (1 << e[a]) - 1) >> e[a]) > 255) e[a]++;
+	uint first = atomicAdd(pc.work.slots, nk), w[12]; for (int i = 0; i < 12; i++) w[i] = i < 6 ? ~0u : 0u;
+	for (uint s = 0u; s < 8u; s++) if (of[s] != NONE) for (uint a = 0u; a < 3u; a++) { uint lq = uint(ql[s][a] - qb[a]) >> e[a], hq = uint(qh[s][a] - qb[a] + (1 << e[a]) - 1) >> e[a], sh = (s & 3u) * 8u, at = a * 2u + (s >> 2); w[at] = w[at] & ~(255u << sh) | lq << sh; w[6u + at] |= hq << sh; }
+	put(slot, 0u, uvec4(uint(qb.x) | uint(qb.y) << 16, uint(qb.z) | e.x << 16 | e.y << 20 | e.z << 24, first | im << 24, vm)); put(slot, 1u, uvec4(w[0], w[1], w[2], w[3])); put(slot, 2u, uvec4(w[4], w[5], w[6], w[7])); put(slot, 3u, uvec4(w[8], w[9], w[10], w[11]));
+	uint ni = nk - nl, task = ni != 0u ? atomicAdd(pc.work.tasks, ni) : 0u, at = first;
+	for (uint s = 0u; s < 8u; s++) if (of[s] != NONE) {
+		uint id = kid[of[s]], to = at++;
+		if ((id & INNER) != 0u) { pc.b.v[2u * task + 1u] = to; pc.b.v[2u * task] = id; task++; continue; }
+		uvec4 a = pc.leaf.v[id * 4u], b = pc.leaf.v[id * 4u + 1u], c = pc.leaf.v[id * 4u + 2u]; bool live = pc.leaf.v[id * 4u + 3u].x != 0u;
+		if (pc.kind == 0u) {
+			uint nan = live ? 0u : 0x7fc00000u;	// an inactive triangle is never met
+			put(to, 0u, uvec4(floatBitsToUint((uintBitsToFloat(a.xyz) - org) * scl) | nan, a.w)); put(to, 1u, uvec4(floatBitsToUint((uintBitsToFloat(b.xyz) - org) * scl) | nan, b.w)); put(to, 2u, uvec4(floatBitsToUint((uintBitsToFloat(c.xyz) - org) * scl) | nan, 0u)); put(to, 3u, uvec4(0u));
+		} else if (pc.kind == 1u) { put(to, 0u, uvec4(floatBitsToUint((uintBitsToFloat(a.xyz) - org) * scl), a.w)); put(to, 1u, uvec4(floatBitsToUint((uintBitsToFloat(b.xyz) - org) * scl), b.w)); put(to, 2u, uvec4(live ? 0u : 1u)); put(to, 3u, uvec4(0u)); }
+		else if (!live) { put(to, 0u, uvec4(0)); put(to, 1u, uvec4(0)); put(to, 2u, uvec4(0)); put(to, 3u, uvec4(0)); }	// mask 0
+		else {	// world -> grid of the bottom level
+			U32 v = U32(c.xy); uvec2 as = uvec2(v.v[14], v.v[15]); Slots bh = Slots(as); vec3 bo = uintBitsToFloat(bh.v[0].xyz), bs = uintBitsToFloat(bh.v[1].xyz);
+			mat3 m; vec3 t; for (int r = 0; r < 3; r++) { for (int q = 0; q < 3; q++) m[q][r] = uintBitsToFloat(v.v[r * 4 + q]); t[r] = uintBitsToFloat(v.v[r * 4 + 3]); }
+			mat3 inv = inverse(m); vec3 it = -(inv * t);
+			for (uint r = 0u; r < 3u; r++) put(to, r, floatBitsToUint(vec4(inv[0][r], inv[1][r], inv[2][r], it[r] - bo[r]) * bs[r]));
+			put(to, 3u, uvec4(as.x >> 6 | as.y << 26, v.v[12], v.v[13], a.w | (as.y >> 6 & 127u | (as.y >> 31 != 0u ? 128u : 0u) | as.y >> 6 & 128u) << 24));
+		}
+	}
+	if (nl != 0u) { memoryBarrierBuffer(); if (atomicAdd(pc.work.leaves, nl) + nl == pc.n) Slots(pc.dst).v[4].z = pc.work.slots; }	// all nodes are made by then
+}
+
+void main()
+{
+	uint me = gl_GlobalInvocationID.x; vec3 org, scl; grid(org, scl);
+	if (MODE == 1u) {
+		if (me != 0u) return; Slots h = Slots(pc.dst); bool none = pc.work.lo.x > pc.work.hi.x; vec3 lo = none ? vec3(0) : dec3(pc.work.lo);
+		h.v[0] = uvec4(floatBitsToUint(org), 0u); h.v[1] = uvec4(floatBitsToUint(scl), pc.kind); h.v[2] = uvec4(floatBitsToUint(lo), none ? 0u : pc.n); h.v[3] = uvec4(floatBitsToUint(corner()), 0u); h.v[4] = uvec4(pc.dst, 1u, 0u);	// 4: its own address and the slots in use, for shaders that get it through a descriptor
+		if (pc.n == 0u) { put(0u, 0u, uvec4(0)); put(0u, 1u, uvec4(~0u)); put(0u, 2u, uvec4(~0u, ~0u, 0u, 0u)); put(0u, 3u, uvec4(0)); return; }
+		pc.b.v[0] = pc.n > 1u ? (pc.work.inner - 1u) | INNER : 0u; pc.b.v[1] = 0u; pc.work.slots = 1u; pc.work.tasks = 1u; pc.work.leaves = 0u; pc.work.next = 0u; return;
+	}
+	uint mine = atomicAdd(pc.work.next, 1u);
+	for (uint spin = 0u; spin < SPIN; spin++) {
+		memoryBarrierBuffer(); if (pc.work.leaves >= pc.n) break;
+		if (mine >= pc.n) continue;
+		uint bn = pc.b.v[2u * mine], slot = pc.b.v[2u * mine + 1u]; if (bn == NONE || slot == NONE) continue;
+		expand(bn, slot, org, scl); spin = 0u; mine = atomicAdd(pc.work.next, 1u);
+	}
+}

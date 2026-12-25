@@ -60,7 +60,7 @@ void spv_buf_free(spv_buf *b);
 typedef struct {
 	spv_buf *repl;	/* per instruction, NULL entries keep the original */
 	char *drop;	/* per instruction: 1 = drop */
-	spv_buf globals, annots, caps;
+	spv_buf globals, annots, caps, early;	/* early: before the module's own types */
 	uint32_t iface[64]; int niface;
 } spv_edit;
 

@@ -232,6 +232,8 @@
 (allow vendor_init_202604 vendor_rm_feature_prop (file (read getattr map open)))
 (allow vendor_init_202604 vendor_rm_feature_prop (property_service (set)))
 (allow vendor_init_202604 vendor_dolby_prop (property_service (set)))
+; persist.vendor.xpvk.rt in vendor/build.prop
+(allow vendor_init_202604 vendor_xpeng_xpvk_prop (property_service (set)))
 (allow vendor_init_202604 vendor_jsonweb_default_prop (property_service (set)))
 (allow vendor_init_202604 vendor_jsonweb_default_prop (file (read getattr map open)))
 

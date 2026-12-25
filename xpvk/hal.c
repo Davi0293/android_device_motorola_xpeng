@@ -17,7 +17,7 @@
 
 xp_map g_devices, g_cmd_dev;
 static xp_map g_instances, g_pdevs;	/* VkInstance -> xp_instance, VkPhysicalDevice -> xp_instance */
-int g_log;
+int g_log, g_rt;	/* g_rt: ray tracing is offered (accel.c) */
 
 static void *real_so;
 static hwvulkan_device_t *real_dev;
@@ -190,6 +190,11 @@ static void fix_features(void *chain)
 		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT:
 			((VkPhysicalDeviceConditionalRenderingFeaturesEXT *)s)->inheritedConditionalRendering = VK_FALSE;	/* a6xx.c */
 			break;
+		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR: if (g_rt) {	/* accel.c */
+			VkPhysicalDeviceAccelerationStructureFeaturesKHR *f = (void *)s; f->accelerationStructure = f->descriptorBindingAccelerationStructureUpdateAfterBind = VK_TRUE;
+			f->accelerationStructureCaptureReplay = f->accelerationStructureIndirectBuild = f->accelerationStructureHostCommands = VK_FALSE;
+			} break;
+		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR: if (g_rt) ((VkPhysicalDeviceRayQueryFeaturesKHR *)s)->rayQuery = VK_TRUE; break;
 		default: break;
 		}
 	}
@@ -209,9 +214,10 @@ static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceProperties(VkPhysicalDevic
  * OpGroupNonUniformRotateKHR (plain and clustered) correctly, but leaves the ROTATE bits out of the supported
  * subgroup operations (measured 2026-12-16: 0xbf). */
 #define XP_ROTATE_OPS (VK_SUBGROUP_FEATURE_ROTATE_BIT_KHR | VK_SUBGROUP_FEATURE_ROTATE_CLUSTERED_BIT_KHR)
-static void fix_props(void *chain)
+static void fix_props(const VkPhysicalDeviceLimits *l, void *chain)
 {
 	for (VkBaseOutStructure *s = chain; s; s = s->pNext) {
+		if (g_rt && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR) xp_as_props((void *)s, l->maxPerStageDescriptorStorageBuffers, l->maxDescriptorSetStorageBuffers);
 		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES)
 			((VkPhysicalDeviceSubgroupProperties *)s)->supportedOperations |= XP_ROTATE_OPS;
 		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES)
@@ -243,7 +249,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceProperties2(VkPhysicalDevi
 	xp_instance *in = inst_of_pd(pd);
 	in->GetPhysicalDeviceProperties2(pd, p);
 	fix_limits(&p->properties.limits);
-	fix_props(p->pNext);
+	fix_props(&p->properties.limits, p->pNext);
 }
 
 /* shaderInt64: the driver reports it unsupported and refuses it at device creation, but the A660 compiler handles
@@ -294,6 +300,10 @@ static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceFormatProperties2(VkPhysic
 {
 	xp_instance *in = inst_of_pd(pd);
 	in->GetPhysicalDeviceFormatProperties2(pd, f, p);
+	if (g_rt && xp_as_vertex_format(f)) {
+		p->formatProperties.bufferFeatures |= VK_FORMAT_FEATURE_ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR;
+		for (VkBaseOutStructure *s = p->pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3) ((VkFormatProperties3 *)s)->bufferFeatures |= VK_FORMAT_FEATURE_2_ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR;
+	}
 #define CUT(T, S) case S: { \
 		T *l = (void *)s; T one = { S }; __typeof__(*l->pDrmFormatModifierProperties) e[32]; VkFormatProperties2 q = { VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, &one }; \
 		uint32_t cap = l->pDrmFormatModifierProperties ? l->drmFormatModifierCount : 0, k = 0; \
@@ -310,18 +320,28 @@ static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceFormatProperties2(VkPhysic
 #undef CUT
 }
 
-/* what a6xx.c supplies is hidden on a driver build it does not know */
+static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceFormatProperties(VkPhysicalDevice pd, VkFormat f, VkFormatProperties *p)
+{
+	inst_of_pd(pd)->GetPhysicalDeviceFormatProperties(pd, f, p);
+	if (g_rt && xp_as_vertex_format(f)) p->bufferFeatures |= VK_FORMAT_FEATURE_ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR;
+}
+
+/* what a6xx.c supplies is hidden on a driver build it does not know; ray tracing is added */
+static const VkExtensionProperties g_rt_ext[] = { { VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_ACCELERATION_STRUCTURE_SPEC_VERSION }, { VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_RAY_QUERY_SPEC_VERSION }, { VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_SPEC_VERSION } };
+#define NRT 3
+static int rt_ext(const char *n) { for (int i = 0; i < NRT; i++) if (!strcmp(n, g_rt_ext[i].extensionName)) return 1; return 0; }
 static VKAPI_ATTR VkResult VKAPI_CALL xp_EnumerateDeviceExtensionProperties(VkPhysicalDevice pd, const char *layer, uint32_t *n, VkExtensionProperties *p)
 {
 	xp_instance *in = inst_of_pd(pd);
-	if (xp_a6xx_ok || layer) return in->EnumerateDeviceExtensionProperties(pd, layer, n, p);
+	if ((xp_a6xx_ok && !g_rt) || layer) return in->EnumerateDeviceExtensionProperties(pd, layer, n, p);
 	uint32_t have = 0, k = 0;
 	VkResult r = in->EnumerateDeviceExtensionProperties(pd, NULL, &have, NULL);
-	VkExtensionProperties *all = r == VK_SUCCESS ? malloc((have + 1) * sizeof(*all)) : NULL;
+	VkExtensionProperties *all = r == VK_SUCCESS ? malloc((have + NRT + 1) * sizeof(*all)) : NULL;
 	if (!all) return r ? r : VK_ERROR_OUT_OF_HOST_MEMORY;
 	r = in->EnumerateDeviceExtensionProperties(pd, NULL, &have, all);
+	if (g_rt && r == VK_SUCCESS) { uint32_t m = 0; for (uint32_t i = 0; i < have; i++) if (!rt_ext(all[i].extensionName)) all[m++] = all[i]; for (int i = 0; i < NRT; i++) all[m++] = g_rt_ext[i]; have = m; }
 	for (uint32_t i = 0; r == VK_SUCCESS && i < have; i++) {
-		if (!strcmp(all[i].extensionName, VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_KHR_COPY_MEMORY_INDIRECT_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME)) continue;
+		if (!xp_a6xx_ok && (!strcmp(all[i].extensionName, VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_KHR_COPY_MEMORY_INDIRECT_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME) || !strcmp(all[i].extensionName, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME))) continue;
 		if (p && k == *n) { r = VK_INCOMPLETE; break; }
 		if (p) p[k] = all[i];
 		k++;
@@ -334,7 +354,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_EnumerateDeviceExtensionProperties(VkPh
 /* ---- device ---- */
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice dev, const char *name);
 
-static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *out)
+static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *out, int rt)
 {
 	xp_instance *in = inst_of_pd(pd);
 	/* What the wrapper needs from the driver: shaderInt8 for the 8-bit lowering, uniformBufferStandardLayout for the
@@ -359,10 +379,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 	for (VkBaseOutStructure *s = (void *)ci->pNext; s; s = s->pNext) {
 		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
 			VkPhysicalDeviceVulkan12Features *f = (void *)s;
-			have12 = 1; SET_ON(f->shaderInt8); SET_ON(f->uniformBufferStandardLayout);
+			have12 = 1; SET_ON(f->shaderInt8); SET_ON(f->uniformBufferStandardLayout); if (rt) SET_ON(f->shaderFloat16);	/* rt: the box test in half precision (as/rq.glsl) */
 			scalar = f->scalarBlockLayout; std_ubo = 1;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES && nrestore < 4) {
-			SET_ON(((VkPhysicalDeviceShaderFloat16Int8Features *)s)->shaderInt8);
+			SET_ON(((VkPhysicalDeviceShaderFloat16Int8Features *)s)->shaderInt8); if (rt) SET_ON(((VkPhysicalDeviceShaderFloat16Int8Features *)s)->shaderFloat16);
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES && nrestore < 4) {
 			SET_ON(((VkPhysicalDeviceUniformBufferStandardLayoutFeatures *)s)->uniformBufferStandardLayout); std_ubo = 1;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES && !have16) {
@@ -391,6 +411,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 			VkPhysicalDeviceFeatures *pf = &((VkPhysicalDeviceFeatures2 *)s)->features;
 			SET_ON(pf->pipelineStatisticsQuery);
 			if (unrestricted) SET_ON(pf->depthClamp);
+			if (rt) SET_ON(pf->shaderInt16);
 			if (bary || conservative) SET_ON(pf->geometryShader);
 			restore[nrestore] = &pf->shaderInt64; saved[nrestore++] = pf->shaderInt64; pf->shaderInt64 = VK_FALSE;
 		}
@@ -402,6 +423,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 	if (ci->pEnabledFeatures) { core = *ci->pEnabledFeatures; core.pipelineStatisticsQuery = VK_TRUE; core.shaderInt64 = VK_FALSE; c.pEnabledFeatures = &core; }
 	else if (!have_f2) { memset(&core, 0, sizeof(core)); core.pipelineStatisticsQuery = VK_TRUE; c.pEnabledFeatures = &core; }
 	if (unrestricted && c.pEnabledFeatures) core.depthClamp = VK_TRUE;
+	if (rt && c.pEnabledFeatures) core.shaderInt16 = VK_TRUE;
 	if ((bary || conservative) && c.pEnabledFeatures) core.geometryShader = VK_TRUE;
 	/* A Vulkan12Features struct may not be chained with the per-extension structs it covers. */
 	int has_ext_struct = 0;
@@ -417,7 +439,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 	VkPhysicalDeviceShaderFloat16Int8Features own_i8 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
 	VkPhysicalDeviceUniformBufferStandardLayoutFeatures own_ubo = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES };
 	if (!have12 && in->api >= VK_API_VERSION_1_2 && !has_ext_struct) {
-		own12.shaderInt8 = VK_TRUE; own12.uniformBufferStandardLayout = VK_TRUE;
+		own12.shaderInt8 = VK_TRUE; own12.shaderFloat16 = rt; own12.uniformBufferStandardLayout = VK_TRUE;
 		own12.pNext = (void *)c.pNext; c.pNext = &own12; std_ubo = 1;
 	} else if (!have12) {
 		int has_i8 = 0, has_ubo = 0;
@@ -425,7 +447,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 			has_i8 |= s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
 			has_ubo |= s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES;
 		}
-		if (!has_i8) { own_i8.shaderInt8 = VK_TRUE; own_i8.pNext = (void *)c.pNext; c.pNext = &own_i8; }
+		if (!has_i8) { own_i8.shaderInt8 = VK_TRUE; own_i8.shaderFloat16 = rt; own_i8.pNext = (void *)c.pNext; c.pNext = &own_i8; }
 		if (!has_ubo) { own_ubo.uniformBufferStandardLayout = VK_TRUE; own_ubo.pNext = (void *)c.pNext; c.pNext = &own_ubo; std_ubo = 1; }
 	}
 	/* The driver compiles length() of a storage buffer's array for descriptors that count 2-byte elements, but writes
@@ -500,20 +522,51 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const
 	for (uint32_t i = 0; d->mdraw && i < ci->enabledExtensionCount; i++) if (!strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_SHADER_OBJECT_EXTENSION_NAME)) d->mdraw = 0;	/* their code is not looked at */
 	d->vattr = vattr;
 	if (cond) xp_cond_device_init(d);
-	if (cmi && xp_cmi_device_init(d)) ALOGE("indirect copies are not available");
+	if ((cmi || rt) && xp_cmi_device_init(d)) ALOGE("indirect copies are not available");
 	if ((dbuf || heap) && xp_dbuf_device_init(d)) ALOGE("descriptor buffers are not available");
 	xp_map_put(&g_devices, (uint64_t)(uintptr_t)*out, d);
 	if (heap && xp_heap_device_init(d)) ALOGE("descriptor heaps are not available");
+	if (g_rt && xp_as_device_init(d, rt, xp_GetDeviceProcAddr)) ALOGE("ray tracing is not available");
 	pthread_mutex_lock(&g_dl_lock);
 	d->dnext = g_dlist; g_dlist = d; g_ndev++; dl_update();
 	pthread_mutex_unlock(&g_dl_lock);
 	return VK_SUCCESS;
 }
 
+/* Ray tracing is not for the driver to see: its extensions and features are taken out of the request, and what the
+ * builder's shaders need (a fixed subgroup size) is added. */
+static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *out)
+{
+	int rt = 0, ssc = 0; const char **names; VkDeviceCreateInfo c = *ci;
+	for (uint32_t i = 0; g_rt && i < ci->enabledExtensionCount; i++) rt |= !strcmp(ci->ppEnabledExtensionNames[i], VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+	if (!g_rt || !(names = malloc((ci->enabledExtensionCount + 1) * sizeof(*names)))) return create_device(pd, ci, a, out, 0);
+	c.ppEnabledExtensionNames = names; c.enabledExtensionCount = 0;
+	for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) if (!rt_ext(ci->ppEnabledExtensionNames[i])) { ssc |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME); names[c.enabledExtensionCount++] = ci->ppEnabledExtensionNames[i]; }
+	VkBaseOutStructure *cut[4], *before[4], *prev = NULL; int ncut = 0; VkBool32 *on = NULL, old[2] = { 0 };
+	for (VkBaseOutStructure *s = (void *)ci->pNext; s; s = s->pNext) {
+		if ((s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR || s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR) && ncut < 4) {
+			cut[ncut] = s; before[ncut++] = prev; if (prev) prev->pNext = s->pNext; else c.pNext = s->pNext;
+			continue;
+		}
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) on = &((VkPhysicalDeviceVulkan13Features *)s)->subgroupSizeControl;
+		else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES) on = &((VkPhysicalDeviceSubgroupSizeControlFeatures *)s)->subgroupSizeControl;
+		prev = s;
+	}
+	VkPhysicalDeviceSubgroupSizeControlFeatures own = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES, (void *)c.pNext, VK_TRUE, VK_TRUE };	/* computeFullSubgroups follows in both */
+	if (rt && on) { old[0] = on[0]; old[1] = on[1]; on[0] = on[1] = VK_TRUE; }
+	else if (rt) { c.pNext = &own; if (!ssc && inst_of_pd(pd)->api < VK_API_VERSION_1_3) names[c.enabledExtensionCount++] = VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME; }
+	VkResult r = create_device(pd, &c, a, out, rt);
+	if (rt && on) { on[0] = old[0]; on[1] = old[1]; }
+	while (ncut--) if (before[ncut]) before[ncut]->pNext = cut[ncut];
+	free(names);
+	return r;
+}
+
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyDevice(VkDevice dev, const VkAllocationCallbacks *a)
 {
 	xp_device *d = xp_map_get(&g_devices, (uint64_t)(uintptr_t)dev);
 	if (!d) return;
+	xp_as_device_destroy(d);
 	xp_heap_device_destroy(d);	/* uses hooks, which look the device up */
 	xp_map_del(&g_devices, (uint64_t)(uintptr_t)dev);
 	pthread_mutex_lock(&g_dl_lock);
@@ -553,6 +606,8 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice de
 	if (!strcmp(name, "vkDestroyDevice")) return (PFN_vkVoidFunction)xp_DestroyDevice;
 	xp_device *d = xp_dev_of(dev);
 	PFN_vkVoidFunction real = d ? d->GetDeviceProcAddr(dev, name) : NULL;
+	PFN_vkVoidFunction rw = d && xp_as_on(d) ? xp_as_proc(name, real) : NULL;
+	if (rw) return rw;
 	PFN_vkVoidFunction w = d && d->heap ? xp_heap_proc(name) : NULL;
 	if (!real && !w) return NULL;	/* do not expose what the driver does not have */
 	if (!w) w = xp_ext_device_proc(name);
@@ -584,7 +639,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateInstance(const VkInstanceCreateIn
 #define G(n) in->n = (PFN_vk##n)in->gipa(*out, "vk" #n);
 	G(DestroyInstance) G(CreateDevice) G(GetPhysicalDeviceProperties) G(GetPhysicalDeviceProperties2) G(GetPhysicalDeviceFeatures)
 	G(GetPhysicalDeviceFeatures2) G(GetPhysicalDeviceMemoryProperties) G(EnumerateDeviceExtensionProperties)
-	G(GetPhysicalDeviceMemoryProperties2) G(GetPhysicalDeviceFormatProperties2)
+	G(GetPhysicalDeviceMemoryProperties2) G(GetPhysicalDeviceFormatProperties) G(GetPhysicalDeviceFormatProperties2)
 #undef G
 	if (!in->GetPhysicalDeviceProperties2) in->GetPhysicalDeviceProperties2 = (PFN_vkGetPhysicalDeviceProperties2)in->gipa(*out, "vkGetPhysicalDeviceProperties2KHR");
 	if (!in->GetPhysicalDeviceFormatProperties2) in->GetPhysicalDeviceFormatProperties2 = (PFN_vkGetPhysicalDeviceFormatProperties2)in->gipa(*out, "vkGetPhysicalDeviceFormatProperties2KHR");
@@ -617,6 +672,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetInstanceProcAddr(VkInstanc
 		{ "vkGetPhysicalDeviceFeatures", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFeatures },
 		{ "vkGetPhysicalDeviceFeatures2", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFeatures2 },
 		{ "vkGetPhysicalDeviceFeatures2KHR", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFeatures2 },
+		{ "vkGetPhysicalDeviceFormatProperties", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFormatProperties },
 		{ "vkGetPhysicalDeviceFormatProperties2", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFormatProperties2 },
 		{ "vkGetPhysicalDeviceFormatProperties2KHR", (PFN_vkVoidFunction)xp_GetPhysicalDeviceFormatProperties2 },
 		{ "vkEnumerateDeviceExtensionProperties", (PFN_vkVoidFunction)xp_EnumerateDeviceExtensionProperties },
@@ -628,6 +684,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetInstanceProcAddr(VkInstanc
 	for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++)
 		if (!strcmp(name, tab[i].n)) return real || !inst ? tab[i].f : NULL;
 	if (inst && !real && (!strcmp(name, "vkGetPhysicalDeviceDescriptorSizeEXT") || !strcmp(name, "vkWriteSamplerDescriptorsEXT"))) return xp_heap_proc(name);	/* the driver lacks these */
+	if (inst && g_rt) { PFN_vkVoidFunction w = xp_as_proc(name, real); if (w) return w; }
 	if (inst && real) {
 		PFN_vkVoidFunction w = xp_heap_proc(name);
 		if (!w) w = xp_ext_instance_proc(name);
@@ -683,6 +740,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	if (r) return r;
 	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
 	g_log = property_get_bool("debug.vendor.xpvk.log", 0);
+	g_rt = xp_a6xx_ok && (property_get_bool("persist.vendor.xpvk.rt", 0) || property_get_bool("debug.vendor.xpvk.rt", 0));
 	xp_dev = *real_dev;
 	xp_dev.common.module = (struct hw_module_t *)mod;
 	xp_dev.common.close = xp_close;

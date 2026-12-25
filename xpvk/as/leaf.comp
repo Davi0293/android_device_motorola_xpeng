@@ -1,0 +1,65 @@
+#version 460
+#include "build.glsl"
+// Leaves from one geometry, and the bounds of everything. Instances: slot texels 0,1 = bounds (w: base and number), rest is made when the tree is written.
+uint word(uvec2 at) { return U32(at).v[0]; }
+uint half_at(uvec2 at) { return word(uvec2(at.x & ~3u, at.y)) >> ((at.x & 2u) * 8u) & 0xffffu; }	// 2-byte aligned
+uvec2 pair(uvec2 at, bool aligned) { if (aligned) return uvec2(word(at), word(add(at, 4u))); return uvec2(half_at(at) | half_at(add(at, 2u)) << 16, half_at(add(at, 4u))); }
+uint byte_at(uvec2 at) { return word(uvec2(at.x & ~3u, at.y)) >> ((at.x & 3u) * 8u) & 0xffu; }
+vec3 vertex(uint i)
+{
+	uvec2 p = add(pc.src, i * pc.stride); bool al = (p.x & 3u) == 0u; uvec2 h;
+	switch (pc.fmt) {
+	case 0u: { U32 v = U32(p); return uintBitsToFloat(uvec3(v.v[0], v.v[1], v.v[2])); }		// 32-bit floats
+	case 1u: { U32 v = U32(p); return vec3(uintBitsToFloat(uvec2(v.v[0], v.v[1])), 0); }
+	case 2u: h = pair(p, al); return vec3(unpackHalf2x16(h.x), unpackHalf2x16(h.y).x);
+	case 3u: h = pair(p, al); return vec3(unpackHalf2x16(h.x), 0);
+	case 4u: h = pair(p, al); return vec3(unpackSnorm2x16(h.x), unpackSnorm2x16(h.y).x);
+	case 5u: h = pair(p, al); return vec3(unpackSnorm2x16(h.x), 0);
+	case 6u: h = pair(p, al); return vec3(unpackUnorm2x16(h.x), unpackUnorm2x16(h.y).x);
+	case 7u: h = pair(p, al); return vec3(unpackUnorm2x16(h.x), 0);
+	case 8u: case 9u: case 10u: case 11u: {
+		uint w = byte_at(p) | byte_at(add(p, 1u)) << 8, z = (pc.fmt & 1u) == 0u ? byte_at(add(p, 2u)) << 16 : 0u;
+		return pc.fmt < 10u ? unpackSnorm4x8(w | z).xyz : unpackUnorm4x8(w | z).xyz;
+	}
+	default: { uint w = word(p); return vec3(uvec3(w, w >> 10, w >> 20) & 1023u) / 1023.0; }	// A2B10G10R10_UNORM
+	}
+}
+uint index(uint i)
+{
+	return pc.ifmt == 0u ? i : pc.ifmt == 2u ? U32(pc.idx).v[i] : pc.ifmt == 1u ? half_at(add(pc.idx, 2u * i)) : byte_at(add(pc.idx, i));
+}
+void main()
+{
+	uint i = gl_GlobalInvocationID.x; vec3 lo = vec3(uintBitsToFloat(0x7f800000u)), hi = -lo; bool live = i < pc.count;
+	if (live) {
+		uint at = (pc.first + i) * 4u;
+		if (pc.kind == 0u) {
+			vec3 v[3]; for (uint k = 0u; k < 3u; k++) v[k] = vertex(index(i * 3u + k) + pc.shift);
+			if (any(notEqual(pc.xf, uvec2(0)))) { Slots m = Slots(pc.xf); vec4 r0 = uintBitsToFloat(m.v[0]), r1 = uintBitsToFloat(m.v[1]), r2 = uintBitsToFloat(m.v[2]); for (uint k = 0u; k < 3u; k++) { vec4 p = vec4(v[k], 1); v[k] = vec3(dot(r0, p), dot(r1, p), dot(r2, p)); } }
+			live = !isnan(v[0].x + v[1].x + v[2].x);
+			if (live) { lo = min(min(v[0], v[1]), v[2]); hi = max(max(v[0], v[1]), v[2]); }
+			else v[0] = v[1] = v[2] = vec3(0);
+			pc.leaf.v[at] = uvec4(floatBitsToUint(v[0]), i); pc.leaf.v[at + 1u] = uvec4(floatBitsToUint(v[1]), pc.geom); pc.leaf.v[at + 2u] = uvec4(floatBitsToUint(v[2]), 0u);
+		} else if (pc.kind == 1u) {
+			U32 v = U32(add(pc.src, i * pc.stride)); vec3 a = uintBitsToFloat(uvec3(v.v[0], v.v[1], v.v[2])), b = uintBitsToFloat(uvec3(v.v[3], v.v[4], v.v[5]));
+			live = !isnan(a.x); if (live) { lo = a; hi = b; } else a = b = vec3(0);
+			pc.leaf.v[at] = uvec4(floatBitsToUint(a), i); pc.leaf.v[at + 1u] = uvec4(floatBitsToUint(b), pc.geom | 1u << 30); pc.leaf.v[at + 2u] = uvec4(0);
+		} else {
+			uvec2 p = add(pc.src, i * pc.stride); if (pc.stride == 8u) { U32 q = U32(p); p = uvec2(q.v[0], q.v[1]); }
+			U32 v = U32(p); uvec2 as = uvec2(v.v[14], v.v[15]); live = any(notEqual(as, uvec2(0))) && (v.v[12] >> 24) != 0u;
+			vec3 a = vec3(0), b = a;
+			if (live) {
+				U32 h = U32(as); vec3 l = uintBitsToFloat(uvec3(h.v[8], h.v[9], h.v[10])), u = uintBitsToFloat(uvec3(h.v[12], h.v[13], h.v[14]));
+				live = h.v[11] != 0u;	// an empty bottom level
+				for (int r = 0; r < 3; r++) { vec4 m = uintBitsToFloat(uvec4(v.v[r * 4], v.v[r * 4 + 1], v.v[r * 4 + 2], v.v[r * 4 + 3])); vec3 x = m.xyz * l, y = m.xyz * u, z = min(x, y), w = max(x, y); a[r] = m.w + z.x + z.y + z.z; b[r] = m.w + w.x + w.y + w.z; }
+				vec3 g = (abs(a) + abs(b)) * 3e-7; a -= g; b += g;	// rounding
+				live = live && !isnan(a.x + a.y + a.z + b.x + b.y + b.z);
+			}
+			if (live) { lo = a; hi = b; } else a = b = vec3(0);
+			pc.leaf.v[at] = uvec4(floatBitsToUint(a), i); pc.leaf.v[at + 1u] = uvec4(floatBitsToUint(b), 0u); pc.leaf.v[at + 2u] = uvec4(p, 0u, 0u);
+		}
+		pc.leaf.v[at + 3u].x = live ? 1u : 0u;
+	}
+	lo = subgroupMin(lo); hi = subgroupMax(hi);
+	if (subgroupElect()) { ivec3 l = ivec3(enc(lo.x), enc(lo.y), enc(lo.z)), h = ivec3(enc(hi.x), enc(hi.y), enc(hi.z)); atomicMin(pc.work.lo.x, l.x); atomicMin(pc.work.lo.y, l.y); atomicMin(pc.work.lo.z, l.z); atomicMax(pc.work.hi.x, h.x); atomicMax(pc.work.hi.y, h.y); atomicMax(pc.work.hi.z, h.z); }
+}
