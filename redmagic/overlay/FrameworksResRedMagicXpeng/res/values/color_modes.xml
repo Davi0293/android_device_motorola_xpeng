@@ -1,15 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
-    <!-- Display > Color mode: 256 Soft, 257 Colorful, 258 Standard. AOSPA's overlay allows only 0-3, so the choice had no effect. The
-         pack script adds exactly these three to the panel's color profile (rm12-color-profile.py). The first one is used for any other number. -->
+    <!-- Display > Color mode: 256 Soft, 257 Colorful, 258 Standard. Game Space > Show: 260 Car, 261 Shoot, 262 MOBA, 263 Auto,
+         264 Hunting mode. AOSPA's overlay allows only 0-3, so the choices had no effect. The pack script adds these to the panel's color
+         profile (rm12-color-profile.py). The first one is used for any other number. -->
     <integer-array name="config_availableColorModes">
         <item>258</item>
         <item>256</item>
         <item>257</item>
+        <item>260</item>
+        <item>261</item>
+        <item>262</item>
+        <item>263</item>
+        <item>264</item>
     </integer-array>
-    <!-- What an unknown number becomes; the index is the number. 270-272 are the three with Eye comfort on, the others are looks of
-         Game Space that the profile does not have. -->
+    <!-- What another number becomes; the index is the number. 270-272 are the three color modes with Eye comfort on. -->
     <integer-array name="config_mappedColorModes">
         <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
         <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
@@ -27,7 +32,7 @@
         <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
         <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
         <item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item>
-        <item>256</item><item>257</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>258</item><item>256</item><item>257</item>
+        <item>256</item><item>257</item><item>258</item><item>258</item><item>260</item><item>261</item><item>262</item><item>263</item><item>264</item><item>261</item><item>261</item><item>258</item><item>258</item><item>258</item><item>256</item><item>257</item>
         <item>258</item><item>258</item>
     </integer-array>
 </resources>
