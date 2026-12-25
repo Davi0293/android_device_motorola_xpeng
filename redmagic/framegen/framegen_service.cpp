@@ -44,6 +44,7 @@
 #include <thread>
 
 #include "engine.h"
+#include "fit.h"
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
@@ -51,6 +52,11 @@
 
 namespace vpp = aidl::vendor::qti::hardware::vpp;
 using framegen::Engine;
+using framegen::Beat;
+using framegen::Fit;
+using framegen::Plan;
+using framegen::Quality;
+using framegen::kMaxPictures;
 using framegen::Picture;
 using framegen::Size;
 using ndk::ScopedAStatus;
@@ -60,8 +66,7 @@ namespace {
 constexpr int kOk = 0, kError = 1;
 constexpr int kInput = 0, kOutput = 1;
 constexpr int kGenerated = 0x80;
-constexpr int kMaxGenerated = 3;
-constexpr double kMaxShown = 150;       // pictures per second; the screen does 144
+constexpr int kMaxLevel = 3;            // Game Space: 1 High, 2 Ultra
 constexpr double kMaxGapMs = 120;       // longer pause between two pictures: a loading screen, nothing to fill in
 constexpr int kFormatUbwc = 3;          // VppPortParam.format: compressed NV12, else plain NV12
 constexpr int kGrallocUbwc = 0x7fa30c06, kGrallocLinear = 0x7fa30c04;
@@ -73,11 +78,12 @@ double nowMs() {
 }
 
 // For tests: debug.framegen.off = 1 does not fit the pictures to the screen, 2 leaves the threads at normal priority, 3 both
-int testOff() {
+int number(const char* property) {
     char value[PROP_VALUE_MAX] = "";
-    __system_property_get("debug.framegen.off", value);
+    __system_property_get(property, value);
     return atoi(value);
 }
+int testOff() { return number("debug.framegen.off"); }
 
 // The threads that carry a game's pictures work in short bursts and have a few milliseconds for it. At normal priority a game
 // that fills all cores keeps them waiting for up to 7. SurfaceFlinger's threads have the same class for the same reason.
@@ -111,7 +117,6 @@ class Screen : public std::enable_shared_from_this<Screen> {
         std::thread([self = shared_from_this()] { self->run(); }).detach();
     }
     void stop() { running_ = false; }
-    struct Beat { double at = 0, period = 0; };         // ms; period 0: unknown
     Beat beat() {
         std::lock_guard l(lock_);
         return beat_;
@@ -164,63 +169,6 @@ class Screen : public std::enable_shared_from_this<Screen> {
     std::atomic<bool> running_ = true;
 };
 
-// How many pictures go out for one of the game's. A game never runs at exactly half the screen's rate: at 59.7 fps on 119.8 Hz
-// the pictures come later against the screen each time, and every 2.3 s one is missing. Then one more is generated for that
-// gap (steps of a third instead of a half), before anything is missing. Too many waiting ones only cost time: one less.
-class Fit {
-  public:
-    // base: what the level asks for; now: work starts; interval: between two of the game's pictures
-    int count(int base, double now, double interval, const Screen::Beat& beat) {
-        if (beat.period <= 0 || base < 2) return base;
-        beat_ = beat;
-        advance(now);
-        // Later than expected? Then keep more time in hand, for some seconds
-        const double sent = now + cost_;
-        if (expected_ > 0 && sent - expected_ < 50) margin_ = std::max(margin_, std::min(sent - expected_, beat.period * 0.8) + 1);
-        margin_ += (kMargin - margin_) / 512;
-        expected_ = sent + interval;
-        int waiting = waiting_;
-        double next = next_;
-        for (; next <= sent; next += beat.period) waiting -= waiting > 0;
-        const double spare = next + (waiting + base) * beat.period - expected_;   // from the next ones' arrival until they are needed
-        // Only small gaps: filling them for a game far below the level's rate made it slower still (43.7 -> 38.4 fps)
-        const double lacking = interval / beat.period - base;   // pictures per one of the game's
-        fill_ = lacking < (fill_ ? 0.45 : 0.35);
-        if (spare < margin_ && fill_) return more_++, base + 1;
-        if (spare > margin_ + beat.period * 2.25) return less_++, base - 1;
-        return base;
-    }
-    void sent(int count, double now, double took) {
-        if (beat_.period <= 0) return;
-        advance(now);
-        waiting_ += count;
-        cost_ += (took - cost_) / 16;
-    }
-    void forget() { expected_ = 0; }                    // a pause
-    std::string report() {
-        char s[160];
-        snprintf(s, sizeof(s), "%d more, %d less, %d missed, margin %.1f ms, screen %.3f ms at %.2f", more_, less_, missed_, margin_, beat_.period, beat_.at);
-        more_ = less_ = missed_ = 0;
-        return s;
-    }
-
-  private:
-    static constexpr double kMargin = 1.5;
-    // SurfaceFlinger takes a picture 1 ms after a refresh; ours need half of one to get there
-    static constexpr double kTakes = 0.5;
-    void advance(double now) {
-        if (std::abs(next_ - now) > 1000) next_ = now, waiting_ = 0;
-        // the refresh nearest to the one we were at, by the newest timing
-        next_ = beat_.at + kTakes + std::round((next_ - beat_.at - kTakes) / beat_.period) * beat_.period;
-        for (; next_ <= now; next_ += beat_.period) waiting_ > 0 ? waiting_-- : missed_++;
-    }
-
-    Screen::Beat beat_;
-    double next_ = 0, cost_ = 5, expected_ = 0, margin_ = kMargin;
-    int waiting_ = 0, more_ = 0, less_ = 0, missed_ = 0;
-    bool fill_ = true;
-};
-
 struct Buffer {
     vpp::VppBuffer info;                // without the handle
     ndk::ScopedFileDescriptor fd;
@@ -230,15 +178,17 @@ struct Buffer {
 
 // How fast the game may run. While pictures are generated, RedMagic holds a game at half or a third of the screen's rate, but
 // on chips it does not know always at 60. "High" (one generated) runs the screen at 120 Hz, which fits; "Ultra" (two) at
-// 144 Hz, which 60 does not fill evenly. So with "Ultra" we ask for 72 (every second picture is real), and for 48 when the
-// game does not get there. init passes the property on to SurfaceFlinger (init.xpeng.redmagic.rc); the last one to ask
-// wins there. RedMagic does not ask again when the player goes back to "High" in the game, so then we ask for its 60.
+// 144 Hz, where 72 is better (every second picture is real). When the game does not get there, there are two cases: it sits at a
+// limit of its own (30, 45, 60 in its settings), then it stays there and Fit fills the screen; or it is too heavy, then 48
+// is steadier. A rate the player chose (Settings.Global framegen_fps) goes before all that.
+// init passes the property on to SurfaceFlinger (init.xpeng.redmagic.rc); the last one to ask wins there. RedMagic does not
+// ask again when the player goes back to "High" in the game, so then we ask for its 60.
 class Pace {
   public:
     static constexpr int kFast = 72, kSlow = 48, kHigh = 60;
 
-    void picture(double now, bool ultra) {
-        if (!ultra) {
+    void picture(double now, bool ultra, int chosen) {
+        if (!ultra && !chosen) {
             if (cap_) ask(kHigh);
             cap_ = 0;
             return stop();
@@ -249,11 +199,18 @@ class Pace {
         const double fps = (count_ - 1) * 1000 / (now - second_);
         second_ = now;
         count_ = 1;
-        if (!cap_) return set(kFast, now);              // a second after the start: RedMagic has set its own
+        if (chosen) {
+            if (chosen != cap_) return set(chosen, now);
+            off_ = fps > chosen + 4 ? off_ + 1 : 0;     // RedMagic's own limit came after ours
+            if (off_ >= 2 && now - since_ > 1500) set(chosen, now);
+            return;
+        }
+        if (!cap_ || (cap_ != kFast && cap_ != kSlow)) return set(kFast, now);     // a second after the start: RedMagic has set its own
         if (now - since_ < 1500) return;                // the game follows within a few pictures
-        const bool off = cap_ == kFast ? fps < kFast - 3 : fps > kSlow + 4;
+        const bool own = cap_ == kFast && (std::abs(fps - 60) < 0.8 || std::abs(fps - 45) < 0.6 || std::abs(fps - 30) < 0.4);
+        const bool off = cap_ == kSlow ? fps > kSlow + 4 : fps < kFast - 3 && !own;
         off_ = off ? off_ + 1 : 0;
-        if (cap_ == kFast && !off && now - since_ > 30e3) wait_ = 60e3;
+        if (cap_ == kFast && !off && !own && now - since_ > 30e3) wait_ = 60e3;
         if (cap_ == kSlow && now > retry_) {
             set(kFast, now);
         } else if (cap_ == kFast && off_ >= 5) {
@@ -287,6 +244,49 @@ class Pace {
 
     int cap_ = 0, count_ = 0, off_ = 0;
     double first_ = 0, second_ = 0, since_ = 0, retry_ = 0, wait_ = 60e3;
+};
+
+// The game's performance mode decides how carefully motion is looked for: Rise and Diablo take the finer search, as long as the
+// GPU has room for it and the pictures are still ready in time. The game comes first: at full load every bit we use costs it
+// pictures, and at low clocks the finer search would show them 3 ms later.
+class Care {
+  public:
+    // Called twice a second. took: from a picture's arrival until the first one made with it is ready, ms
+    Quality choose(double took) {
+        char mode[PROP_VALUE_MAX] = "";
+        __system_property_get("vendor.xpeng.thermal_active", mode);
+        const bool high = !strcmp(mode, "gaming") || !strcmp(mode, "performance");
+        const Gpu gpu = read();
+        // The finer search takes 1.5 ms and a tenth of the GPU at its highest clock. A second and a half before anything changes
+        const bool fits = quality_ == Quality::kFine ? gpu.load < 0.95f && took < kLate + 1 : gpu.load < 0.80f && took + 1.5 / gpu.clock < kLate;
+        const Quality want = high && fits ? Quality::kFine : Quality::kNormal;
+        votes_ = want == quality_ ? 0 : votes_ + 1;
+        if (votes_ >= 3) {
+            quality_ = want;
+            votes_ = 0;
+            LOGI("%s search (mode %s, GPU load %.0f %%)", want == Quality::kFine ? "fine" : "normal", mode, gpu.load * 100);
+        }
+        const int test = ::number("debug.framegen.quality");      // 1 normal, 2 fine
+        return test ? Quality(test - 1) : quality_;
+    }
+
+  private:
+    static constexpr double kLate = 7;
+    struct Gpu { float load = 1, clock = 1; };          // both as parts of its highest clock
+    static Gpu read() {
+        static const std::string kgsl = "/sys/class/kgsl/kgsl-3d0/";
+        const float busy = number(kgsl + "gpu_busy_percentage"), clock = number(kgsl + "gpuclk"), max = number(kgsl + "max_gpuclk");
+        if (busy < 0 || clock <= 0 || max <= 0) return {};
+        return {busy / 100 * clock / max, clock / max};
+    }
+    static float number(const std::string& file) {
+        char text[32] = "";
+        ndk::ScopedFileDescriptor fd(open(file.c_str(), O_RDONLY | O_CLOEXEC));
+        return fd.get() >= 0 && ::read(fd.get(), text, sizeof(text) - 1) > 0 ? atof(text) : -1;
+    }
+
+    Quality quality_ = Quality::kNormal;
+    int votes_ = 0;
 };
 
 // Everything a session owns. The worker thread keeps it alive, so a hanging client cannot take it away under the GPU.
@@ -334,7 +334,7 @@ class Core : public std::enable_shared_from_this<Core> {
     }
     void setGenerated(int count) {
         std::lock_guard l(lock_);
-        wanted_ = std::clamp(count, 0, kMaxGenerated);
+        wanted_ = std::clamp(count, 0, kMaxLevel);
         if (wanted_) level_ = wanted_;
     }
     void queue(int port, Buffer buffer) {
@@ -413,28 +413,35 @@ class Core : public std::enable_shared_from_this<Core> {
     }
     int toGenerate() const {
         if (!generate_ || !havePrevious_ || inputs_.empty()) return 0;
-        return inputs_.front().arrived - previous_.arrived > kMaxGapMs ? 0 : std::min(generate_, fits_);
+        return inputs_.front().arrived - previous_.arrived > kMaxGapMs ? 0 : (test_ & 1) ? generate_ : usual_;
     }
 
     // The level Game Space asks for. After a change in the running game the session library still tells us the old one.
     void readLevel(double now) {
-        char value[PROP_VALUE_MAX] = "";
-        __system_property_get("vendor.gpp.gfrc.interp.rate", value);
-        const int level = atoi(value);
-        if (level > 0) level_ = std::min(level, kMaxGenerated);
+        const int level = number("vendor.gpp.gfrc.interp.rate");
+        if (level > 0) level_ = std::min(level, kMaxLevel);
+        // The player's choice is a setting: init reads it for us each time this property is set
+        if (now - asked_ > 5000) {
+            __system_property_set("vendor.xpeng.framegen.poll", "1");
+            asked_ = now;
+        }
+        chosen_ = number("debug.framegen.fps");
+        if (chosen_ < 24 || chosen_ > 120) chosen_ = 0;
+        engine_.setQuality(care_.choose(took_));
+        engine_.setInterval(interval_);
         levelRead_ = now;
         test_ = testOff();
     }
 
-    // How many generated pictures per real one still reach the screen: a game that runs at 120 by itself needs none
+    // How fast the game is, and how many generated pictures it takes per real one until the screen has one for every refresh. A
+    // game that is as fast as the screen needs none.
     void measure(double arrived) {
         const double gap = arrived - arrived_;
         arrived_ = arrived;
         if (gap > kMaxGapMs) return;
         interval_ += (gap - interval_) / 16;
-        const double fps = 1000 / std::max(interval_, 1.0);
-        while (fits_ > 0 && (fits_ + 1) * fps > kMaxShown * 1.07) fits_--;
-        while (fits_ < kMaxGenerated && (fits_ + 2) * fps <= kMaxShown) fits_++;
+        const double period = screen_->beat().period;
+        usual_ = period > 0 ? std::clamp(int(std::ceil(interval_ / period - 0.1)), 1, kMaxPictures) - 1 : generate_;
     }
 
     bool setSizes(const vpp::VppPortParam& in, const vpp::VppPortParam& out) {
@@ -509,38 +516,40 @@ class Core : public std::enable_shared_from_this<Core> {
 
     void process() {
         const double t = nowMs();
-        int n = std::min<int>(toGenerate(), int(outputs_.size()) - 1);
         Buffer in = std::move(inputs_.front());
+        const bool generate = toGenerate() > 0 && outputs_.size() > 1;
         inputs_.pop_front();
         if (++in_ % 64 == 0) dropOldPictures();
         measure(in.arrived);
         if (in.arrived - levelRead_ > 500) readLevel(in.arrived);
-        pace_.picture(in.arrived, generate_ > 1);
+        pace_.picture(in.arrived, generate_ > 1, generate_ ? chosen_ : 0);
         if (in_ == 8 && !(test_ & 2)) urgentClient(client_);
-        if (n > 0 && !(test_ & 1)) n = std::min({fit_.count(n + 1, t, interval_, screen_->beat()) - 1, kMaxGenerated, int(outputs_.size()) - 1});
-        else fit_.forget();
+        const int buffers = std::min(int(outputs_.size()), kMaxPictures);
+        fewest_ = std::min(fewest_, buffers);
+        Plan plan = !generate ? fit_.alone() : (test_ & 1) ? Fit::even(std::min(generate_ + 1, buffers)) : fit_.plan(t, interval_, screen_->beat(), buffers);
         Picture* b = picture(in, false);
-        Picture* a = n > 0 ? picture(previous_, false) : nullptr;
+        Picture* a = generate ? picture(previous_, false) : nullptr;
+        if (!a || !b) plan = Fit::even(1);
         // All pictures go to the GPU together, but each is sent as soon as it is ready
-        const int made = a && b ? n : 0;
-        GLsync ready[kMaxGenerated + 1] = {};
-        if (made) engine_.analyse(a, b);
-        for (int i = 0; i <= made; i++) {
+        const int count = plan.count;
+        GLsync ready[kMaxPictures] = {};
+        if (count > 1 || (count && plan.at[0] < 1)) engine_.analyse(a, b);
+        for (int i = 0; i < count; i++) {
             Picture* out = picture(outputs_[i], true);
             if (!b || !out) continue;
-            if (i < made) engine_.interpolate(a, b, float(i + 1) / float(made + 1), out);
+            if (plan.at[i] < 1) engine_.interpolate(a, b, plan.at[i], out);
             else engine_.show(b, out);
             ready[i] = engine_.mark();
         }
-        for (int i = 0; i <= made; i++) {
-            const bool good = ready[i] && engine_.finish(ready[i], 200);
-            const int64_t from = previous_.info.timestamp, to = in.info.timestamp;
-            if (i < made) send(in.info, from + (to - from) * (i + 1) / (made + 1), in.info.flags | kGenerated, good);
-            else send(in.info, to, in.info.flags, good);
-            made_ += good && i < made;
+        const int64_t from = previous_.info.timestamp, to = in.info.timestamp;
+        for (int i = 0; i < count; i++) {
+            const bool good = ready[i] && engine_.finish(ready[i], 200), own = plan.at[i] == 1;
+            send(in.info, own ? to : from + int64_t((to - from) * double(plan.at[i])), in.info.flags | (own ? 0 : kGenerated), good);
+            made_ += good && !own;
+            const double now = nowMs();
+            fit_.sent(now, now - t, i == 0);
+            if (i == 0) took_ += (now - t - took_) / 16;
         }
-
-        fit_.sent(made + 1, nowMs(), nowMs() - t);
 
         if (havePrevious_) done(kInput, previous_);
         havePrevious_ = false;
@@ -556,11 +565,12 @@ class Core : public std::enable_shared_from_this<Core> {
         longest_ = std::max(longest_, took);
         if (t - reported_ > 10000) {
             if (reported_ > 0)
-                LOGI("%.1f fps from the game, %.1f generated, %.1f ms per picture (longest %.1f); %s",
-                     shown_ * 1e3 / (t - reported_), made_ * 1e3 / (t - reported_), spent_ / shown_, longest_, fit_.report().c_str());
+                LOGI("%.1f fps from the game, %.1f generated, %.1f ms per picture (longest %.1f), %d buffers; %s",
+                     shown_ * 1e3 / (t - reported_), made_ * 1e3 / (t - reported_), spent_ / shown_, longest_, fewest_, fit_.report().c_str());
             reported_ = t;
             shown_ = made_ = 0;
             spent_ = longest_ = 0;
+            fewest_ = kMaxPictures;
         }
     }
 
@@ -586,11 +596,12 @@ class Core : public std::enable_shared_from_this<Core> {
     std::map<ino_t, Known> pictures_[2];                // input, output
     int64_t in_ = 0;                                    // pictures from the game so far
     Pace pace_;
-    double levelRead_ = 0;
-    int fits_ = kMaxGenerated;
+    double levelRead_ = 0, asked_ = 0;
+    int usual_ = 1, chosen_ = 0;                        // generated pictures per real one; rate the player chose
+    Care care_;
     double arrived_ = 0, interval_ = 1000 / 60.0;       // of the game's pictures, ms
-    int shown_ = 0, made_ = 0;
-    double reported_ = 0, spent_ = 0, longest_ = 0;
+    int shown_ = 0, made_ = 0, fewest_ = kMaxPictures;
+    double reported_ = 0, spent_ = 0, longest_ = 0, took_ = 0;
 };
 
 class Session : public vpp::BnVpp {

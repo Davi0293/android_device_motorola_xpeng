@@ -27,12 +27,20 @@ struct Picture {
     Size size;
 };
 
+// kFine looks for motion at twice the detail: thin things and small print are better, for not quite twice the GPU time
+enum class Quality { kNormal, kFine };
+
 class Engine {
   public:
     ~Engine();
     bool init();
     // Sizes of the game's pictures and of the pictures to show, and their gralloc formats (NV12, plain or compressed)
     bool configure(Size in, Size out, int inFormat, int outFormat);
+    // Any time; the next picture starts without the last one's motion
+    void setQuality(Quality quality);
+    // Between two of the game's pictures. In between a slow game's, more is generated and stays longer: poor ones give way to the
+    // game's own sooner, and text is held harder
+    void setInterval(double ms);
     // The display expects limited range pictures; the default writes them as they come
     void limitRange(bool on);
     // Where the input's colours were taken in each 2x2 pixels: at the first pixel, or (default) averaged over all
@@ -57,15 +65,19 @@ class Engine {
     // Mean luma difference of the last two pictures with and without motion, for tests
     void error(float* moved, float* still, float* rough);
 
-    static constexpr int kLevels = 4;
+    static constexpr int kMaxLevels = 5;
 
   private:
     struct Tex { GLuint id = 0; Size size; };
-    Tex makeTex(Size size, GLenum format, GLenum filter);
+    Tex makeTex(Size size, GLenum format, GLenum filter, int levels = 1);
+    Tex view(const Tex& of, int level);
     void freeTex(Tex& tex);
+    void makeLevels();
     void setConstants();
+    float smoothness(int level) const;
+    float limit() const;
     void drawTo(GLuint fbo, Size size);
-    void pyramid(Picture* picture, Tex (&levels)[kLevels]);
+    void pyramid(Picture* picture, Tex (&levels)[kMaxLevels]);
     void upscale(Picture* out);
     GLuint program(const char* vertex, const char* fragment, const char* compute);
 
@@ -74,15 +86,18 @@ class Engine {
     EGLSurface surface_ = EGL_NO_SURFACE;
     Size in_, out_;
     AHardwareBuffer* layout_[2] = {};              // input, output
-    GLuint vao_ = 0, stats_ = 0;
-    GLuint luma_ = 0, half_ = 0, search_ = 0, vote_ = 0, dense_ = 0, warpYuv_ = 0, warpTex_ = 0, copyYuv_ = 0, copyTex_ = 0, sgsr_ = 0;
-    int useLast_ = -1, first_ = -1, finest_ = -1, timeYuv_ = -1, timeTex_ = -1;
-    Tex pyr_[2][kLevels], motion_[kLevels], voted_[2], denseMv_, scaled_;
+    GLuint vao_ = 0, stats_ = 0, camera_ = 0;
+    GLuint luma_ = 0, aim_ = 0, first_ = 0, search_ = 0, vote_ = 0, dense_ = 0;
+    GLuint warpYuv_ = 0, warpTex_ = 0, copyYuv_ = 0, copyTex_ = 0, sgsr_ = 0;
+    int useLast_ = -1, finest_ = -1, taps_ = -1, smoothness_ = -1, step_ = -1, timeDense_ = -1, timeYuv_ = -1, timeTex_ = -1;     // uniforms
+    Quality quality_ = Quality::kNormal;
+    int levels_ = 0;
+    Tex pyr_[2][kMaxLevels], motion_[kMaxLevels], voted_[2], denseMv_, scaled_;
     std::vector<std::pair<GLuint, GLuint>> fbos_;  // texture -> framebuffer
     GLuint fboFor(GLuint texture);
     Picture* newest_ = nullptr;                    // the picture pyr_[newestIdx_] belongs to
     int newestIdx_ = 0, votedIdx_ = 0;
-    bool haveLast_ = false, coloursAtFirstPixel_ = false;
+    bool haveLast_ = false, coloursAtFirstPixel_ = false, slow_ = false;
 };
 
 }  // namespace framegen

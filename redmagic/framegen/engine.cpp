@@ -30,12 +30,15 @@ namespace framegen {
 namespace {
 
 constexpr int kCloneHandle = 3;  // AHARDWAREBUFFER_CREATE_FROM_HANDLE_METHOD_CLONE
-constexpr float kSmoothness = 0.004f;
+constexpr float kSmoothness = 0.002f;
+// The camera's turn for the shaders. Lens: distance of the picture plane in picture heights, 55 degrees from top to bottom
+constexpr struct { float turn[4], lens, share; unsigned best[2], done, unused[3]; } kNoTurn = {{}, 0.96f, 0, {~0u, ~0u}, 0, {}};
 
 EGLImageKHR (*createImage)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
 EGLBoolean (*destroyImage)(EGLDisplay, EGLImageKHR);
 EGLClientBuffer (*clientBuffer)(const AHardwareBuffer*);
 void (*imageTexture)(GLenum, GLeglImageOES);
+PFNGLTEXTUREVIEWOESPROC textureView;
 
 GLuint compile(GLenum type, const char* source) {
     GLuint s = glCreateShader(type);
@@ -58,9 +61,9 @@ void bind(int unit, GLuint texture, GLenum target = GL_TEXTURE_2D) {
 
 int at(GLuint program, const char* name) { return glGetUniformLocation(program, name); }
 
-// Motion is searched at a quarter of 2460x1080 at most: more would cost the game more than anyone can see
-Size levelSize(Size s, int level) {
-    const float by = std::max(4.f, std::max(s.w, s.h) / 615.f);
+// Motion is searched at a quarter of 2460x1080 at most, or at half of it with kFine
+Size levelSize(Size s, int level, bool fine) {
+    const float by = std::max(4.f, std::max(s.w, s.h) / 615.f) / (fine ? 2 : 1);
     return {std::max(8, int(s.w / by) >> level), std::max(8, int(s.h / by) >> level)};
 }
 Size cells(Size s) { return {(s.w + 3) / 4, (s.h + 3) / 4}; }
@@ -116,26 +119,32 @@ bool Engine::init() {
     destroyImage = reinterpret_cast<decltype(destroyImage)>(proc("eglDestroyImageKHR"));
     clientBuffer = reinterpret_cast<decltype(clientBuffer)>(proc("eglGetNativeClientBufferANDROID"));
     imageTexture = reinterpret_cast<decltype(imageTexture)>(proc("glEGLImageTargetTexture2DOES"));
-    if (!createImage || !destroyImage || !clientBuffer || !imageTexture) return false;
+    textureView = reinterpret_cast<decltype(textureView)>(proc("glTextureViewOES"));
+    if (!createImage || !destroyImage || !clientBuffer || !imageTexture || !textureView) return false;
 
     glGenVertexArrays(1, &vao_);
     glBindVertexArray(vao_);
     glDisable(GL_DITHER);
     glGenBuffers(1, &stats_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, stats_);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 16, nullptr, GL_DYNAMIC_COPY);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 20, nullptr, GL_DYNAMIC_COPY);
+    glGenBuffers(1, &camera_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, camera_);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof kNoTurn, &kNoTurn, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, stats_);
     luma_ = program(kVert, kLuma, nullptr);
-    half_ = program(kVert, kHalf, nullptr);
     search_ = program(nullptr, nullptr, kSearch);
+    first_ = program(nullptr, nullptr, kFirst);
     vote_ = program(nullptr, nullptr, kVote);
-    dense_ = program(kVert, kDense, nullptr);
+    aim_ = program(nullptr, nullptr, kAim);
+    dense_ = program(kDenseVert, kDense, nullptr);
     warpYuv_ = program(kWarpVert, kWarpYuv, nullptr);
     warpTex_ = program(kWarpVert, kWarpTex, nullptr);
     copyYuv_ = program(kVert, kCopyYuv, nullptr);
     copyTex_ = program(kVert, kCopyTex, nullptr);
     sgsr_ = program(kVert, kSgsrYuv, nullptr);
     limitRange(false);
-    return luma_ && half_ && search_ && vote_ && dense_ && warpYuv_ && warpTex_ && copyYuv_ && copyTex_ && sgsr_;
+    return luma_ && search_ && first_ && aim_ && vote_ && dense_ && warpYuv_ && warpTex_ && copyYuv_ && copyTex_ && sgsr_;
 }
 
 void Engine::limitRange(bool on) {
@@ -146,15 +155,30 @@ void Engine::limitRange(bool on) {
     }
 }
 
-Engine::Tex Engine::makeTex(Size size, GLenum format, GLenum filter) {
-    Tex t{0, size};
-    glGenTextures(1, &t.id);
-    bind(0, t.id);
-    glTexStorage2D(GL_TEXTURE_2D, 1, format, size.w, size.h);
+namespace {
+void sampling(GLenum filter) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+}  // namespace
+
+Engine::Tex Engine::makeTex(Size size, GLenum format, GLenum filter, int levels) {
+    Tex t{0, size};
+    glGenTextures(1, &t.id);
+    bind(0, t.id);
+    glTexStorage2D(GL_TEXTURE_2D, levels, format, size.w, size.h);
+    sampling(filter);
+    return t;
+}
+
+Engine::Tex Engine::view(const Tex& of, int level) {
+    Tex t{0, {of.size.w >> level, of.size.h >> level}};
+    glGenTextures(1, &t.id);
+    textureView(t.id, GL_TEXTURE_2D, of.id, GL_R8, level, 1, 0, 1);
+    bind(0, t.id);
+    sampling(GL_LINEAR);
     return t;
 }
 
@@ -180,25 +204,12 @@ GLuint Engine::fboFor(GLuint texture) {
 }
 
 bool Engine::configure(Size in, Size out, int inFormat, int outFormat) {
-    for (auto& p : pyr_) for (Tex& t : p) freeTex(t);
-    for (Tex& t : motion_) freeTex(t);
-    for (Tex& t : voted_) freeTex(t);
-    freeTex(denseMv_);
     freeTex(scaled_);
     for (auto& b : layout_) {
         if (b) AHardwareBuffer_release(b);
         b = nullptr;
     }
     in_ = in; out_ = out;
-    newest_ = nullptr;
-    haveLast_ = false;
-    for (int l = 0; l < kLevels; l++) {
-        Size s = levelSize(in, l);
-        for (auto& p : pyr_) p[l] = makeTex(s, GL_R8, GL_LINEAR);
-        motion_[l] = makeTex(cells(s), GL_RGBA16F, GL_NEAREST);
-    }
-    for (Tex& t : voted_) t = makeTex(cells(levelSize(in, 0)), GL_RGBA16F, GL_NEAREST);
-    denseMv_ = makeTex(levelSize(in, 0), GL_RGBA16F, GL_LINEAR);
     if (!(in == out)) scaled_ = makeTex(in, GL_RGBA8, GL_LINEAR);
     for (int i = 0; i < 2; i++) {
         Size s = i ? out : in;
@@ -210,23 +221,77 @@ bool Engine::configure(Size in, Size out, int inFormat, int outFormat) {
             return false;
         }
     }
-    setConstants();
+    makeLevels();
     return glGetError() == GL_NO_ERROR;
+}
+
+void Engine::setQuality(Quality quality) {
+    if (quality == quality_) return;
+    quality_ = quality;
+    if (in_.w) makeLevels();
+}
+
+// The cost of a vector that differs from its neighbours, per pixel of the level. On kFine's additional level the same per pixel
+// of the picture as on the next one
+float Engine::smoothness(int level) const { return quality_ == Quality::kFine && !level ? kSmoothness / 2 : kSmoothness; }
+
+// How poor pictures in between may get. Measured (normal / fine): the camera whipped around at 60 fps up to 0.05 / 0.04, there they
+// are still 4 dB closer to the truth than a repeated picture and only one refresh long. At 30 to 48 fps that is 2 dB, a quarter
+// of the picture is wrong and stays for up to four refreshes: better the game's own. Cuts: from 0.103 / 0.074.
+float Engine::limit() const {
+    const bool fine = quality_ == Quality::kFine;
+    return slow_ ? (fine ? 0.026f : 0.032f) : fine ? 0.066f : 0.085f;
+}
+
+void Engine::setInterval(double ms) {
+    const bool slow = ms > (slow_ ? 18.5 : 19.5);
+    if (slow == slow_) return;
+    slow_ = slow;
+    for (GLuint p : {warpYuv_, warpTex_}) {
+        glUseProgram(p);
+        glUniform1f(at(p, "limit"), limit());
+        glUniform1f(at(p, "slow"), slow_);
+    }
+}
+
+void Engine::makeLevels() {
+    for (auto& p : pyr_) for (Tex& t : p) freeTex(t);
+    for (Tex& t : motion_) freeTex(t);
+    for (Tex& t : voted_) freeTex(t);
+    freeTex(denseMv_);
+    newest_ = nullptr;
+    haveLast_ = false;
+    const bool fine = quality_ == Quality::kFine;
+    levels_ = fine ? kMaxLevels : kMaxLevels - 1;
+    for (int l = 0; l < levels_; l++) {
+        const Size s = levelSize(in_, l, fine);
+        // Mipmaps of one texture: the driver makes them in one call. Every level is used through a texture of its own
+        for (auto& p : pyr_) p[l] = l ? view(p[0], l) : makeTex(s, GL_R8, GL_LINEAR, levels_);
+        motion_[l] = makeTex(cells(s), GL_RGBA16F, GL_NEAREST);
+    }
+    for (Tex& t : voted_) t = makeTex(cells(levelSize(in_, 0, fine)), GL_RGBA16F, GL_NEAREST);
+    denseMv_ = makeTex(levelSize(in_, 0, false), GL_RGBA16F, GL_LINEAR);
+    setConstants();
 }
 
 // What only depends on the sizes. Set once: the driver's work for every pass is most of what we cost the CPU
 void Engine::setConstants() {
-    for (GLuint p : {search_, vote_, dense_, warpYuv_, warpTex_, copyYuv_}) {
+    for (GLuint p : {search_, first_, aim_, vote_, dense_, warpYuv_, warpTex_, copyYuv_}) {
         glUseProgram(p);
         glUniform2f(at(p, "full"), in_.w, in_.h);
-        glUniform1f(at(p, "smoothness"), kSmoothness);      // a program without it ignores this
+        glUniform1f(at(p, "smoothness"), smoothness(p == vote_ ? 0 : levels_ - 1));
+        glUniform1f(at(p, "limit"), limit());         // a program without one of these ignores it
+        glUniform1f(at(p, "slow"), slow_);
     }
-    const Size level = levelSize(in_, 0);
+    const Size level = pyr_[0][0].size;
     glUseProgram(luma_);
     glUniform2f(at(luma_, "px"), 0.25f / level.w, 0.25f / level.h);
     useLast_ = at(search_, "useLast");
-    first_ = at(search_, "first");
     finest_ = at(search_, "finest");
+    taps_ = at(search_, "taps");
+    smoothness_ = at(search_, "smoothness");
+    step_ = at(aim_, "step_");
+    timeDense_ = at(dense_, "t");
     timeYuv_ = at(warpYuv_, "t");
     timeTex_ = at(warpTex_, "t");
     glUseProgram(sgsr_);
@@ -303,15 +368,12 @@ void Engine::drawTo(GLuint fbo, Size size) {
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
-void Engine::pyramid(Picture* picture, Tex (&levels)[kLevels]) {
+void Engine::pyramid(Picture* picture, Tex (&levels)[kMaxLevels]) {
     glUseProgram(luma_);
     bind(0, picture->texture, GL_TEXTURE_EXTERNAL_OES);
     drawTo(fboFor(levels[0].id), levels[0].size);
-    glUseProgram(half_);
-    for (int l = 1; l < kLevels; l++) {
-        bind(0, levels[l - 1].id);
-        drawTo(fboFor(levels[l].id), levels[l].size);
-    }
+    bind(0, levels[0].id);
+    glGenerateMipmap(GL_TEXTURE_2D);
 }
 
 void Engine::analyse(Picture* a, Picture* b) {
@@ -319,44 +381,67 @@ void Engine::analyse(Picture* a, Picture* b) {
         pyramid(a, pyr_[newestIdx_]);
         haveLast_ = false;
     }
-    Tex(&older)[kLevels] = pyr_[newestIdx_];
+    Tex(&older)[kMaxLevels] = pyr_[newestIdx_];
     newestIdx_ ^= 1;
-    Tex(&newer)[kLevels] = pyr_[newestIdx_];
+    Tex(&newer)[kMaxLevels] = pyr_[newestIdx_];
     pyramid(b, newer);
     newest_ = b;
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+
+    const auto pictures = [&](int l) {
+        bind(0, older[l].id);
+        bind(1, newer[l].id);
+    };
+    glUseProgram(aim_);
+    for (int i = 0; i < 2; i++) {
+        glUniform1i(step_, i);
+        pictures(levels_ - 1 - i);
+        glDispatchCompute(i ? 64 : 377, 1, 1);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    }
 
     const Tex& last = voted_[votedIdx_];
     votedIdx_ ^= 1;
     const Tex& voted = voted_[votedIdx_];
+    const auto result = [](const Tex& t) { glBindImageTexture(0, t.id, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F); };
+    glUseProgram(first_);
+    pictures(levels_ - 1);
+    result(motion_[levels_ - 1]);
+    glDispatchCompute(motion_[levels_ - 1].size.w, motion_[levels_ - 1].size.h, 1);
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
     glUseProgram(search_);
     glUniform1i(useLast_, haveLast_);
+    glUniform1f(finest_, 0.25f);
+    glUniform1i(taps_, 16);
     bind(3, last.id);
-    for (int l = kLevels - 1; l >= 0; l--) {
-        bind(0, older[l].id);
-        bind(1, newer[l].id);
-        bind(2, motion_[std::min(l + 1, kLevels - 1)].id);
-        if (l == kLevels - 1) glUniform1i(first_, 1);
-        else if (l == kLevels - 2) glUniform1i(first_, 0);
-        if (l == kLevels - 1 || !l) glUniform1f(finest_, l ? 0.25f : 0.0625f);
-        glBindImageTexture(0, motion_[l].id, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    for (int l = levels_ - 2; l >= 0; l--) {
+        pictures(l);
+        bind(2, motion_[l + 1].id);
+        result(motion_[l]);
+        glUniform1f(smoothness_, smoothness(l));
+        if (!l) {
+            glUniform1f(finest_, 0.0625f);
+            glUniform1i(taps_, 8);
+        }
         glDispatchCompute((motion_[l].size.w + 7) / 8, (motion_[l].size.h + 7) / 8, 1);
-        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | (l ? 0 : GL_SHADER_STORAGE_BARRIER_BIT));
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
     }
     glUseProgram(vote_);
-    bind(0, older[0].id);
-    bind(1, newer[0].id);
     bind(2, motion_[0].id);
-    glBindImageTexture(0, voted.id, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    result(voted);
     glDispatchCompute((voted.size.w + 7) / 8, (voted.size.h + 7) / 8, 1);
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
     haveLast_ = true;
-
-    glUseProgram(dense_);
-    bind(2, voted.id);
-    drawTo(fboFor(denseMv_.id), denseMv_.size);
 }
 
 void Engine::interpolate(Picture* a, Picture* b, float t, Picture* out) {
+    glUseProgram(dense_);
+    glUniform1f(timeDense_, t);
+    bind(0, pyr_[newestIdx_ ^ 1][0].id);
+    bind(1, pyr_[newestIdx_][0].id);
+    bind(2, voted_[votedIdx_].id);
+    drawTo(fboFor(denseMv_.id), denseMv_.size);
+
     const bool same = in_ == out_;
     GLuint p = same ? warpYuv_ : warpTex_;
     glUseProgram(p);

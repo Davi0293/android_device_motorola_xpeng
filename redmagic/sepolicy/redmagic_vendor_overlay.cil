@@ -112,6 +112,13 @@
 (allow vendor_vppservice graphics_device_202604 (chr_file (getattr open read write ioctl)))
 ; debug.framegen.off, for tests
 (allow vendor_vppservice debug_prop_202604 (file (getattr map open read)))
+; The performance mode and how busy the GPU is decide how much work it puts into a picture
+(allow vendor_vppservice vendor_xpeng_thermal_prop (file (getattr map open read)))
+(allow vendor_vppservice sysfs_202604 (dir (search)))
+(allow vendor_vppservice vendor_sysfs_kgsl (dir (search)))
+(allow vendor_vppservice vendor_sysfs_kgsl (lnk_file (getattr read)))
+(allow vendor_vppservice vendor_sysfs_kgsl (file (getattr open read)))
+(allow vendor_vppservice vendor_sysfs_kgsl_gpuclk (file (getattr open read)))
 ; vendor.gpp.*_max_res in vendor.prop
 (allow vendor_init_202604 vendor_sys_gpp_prop (property_service (set)))
 ; The game list is mounted over /system/etc/gpp_app_list
@@ -1328,3 +1335,7 @@
 (allow priv_app_202604 adsprpcd_file (lnk_file (getattr read)))
 ; FastRPC only looks for a debug file there
 (dontaudit priv_app_202604 adsprpcd_file (dir (watch)))
+
+; Android 17's low memory killer looks up the GPU memory of each app
+(allow lmkd_202604 vendor_sysfs_kgsl_proc (dir (search)))
+(allow lmkd_202604 vendor_sysfs_kgsl_proc (file (getattr open read)))

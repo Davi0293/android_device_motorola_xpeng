@@ -770,6 +770,10 @@ vendor.gpp.Frc1x_Ais2x_max_res=1480*650
 vendor.gpp.Frc2x_Ais2x_max_res=1480*650
 # RedMagic's own switch: Game Space offers both for every game, not only for the ones in gpp_app_list
 vendor.gpp.allgame.enable=1
+# RedMagic's library throws generated pictures away while more than this many wait for the screen (it has 3 and 2 built in). At 30
+# fps on 144 Hz five go out for each of the game's: every second one had a gap. How many wait is up to our service (fit.h)
+vendor.gpp.max_sf_pending_buffercnt=6
+vendor.gpp.max_internal_pending_buffercnt=6
 
 # Always-on display brightness: write it to the driver. RedMagic's way through SurfaceFlinger needs Qualcomm's display
 # extension, which doesn't start here, and SurfaceFlinger then crashes on a null pointer (zte_feature_disp=false above)

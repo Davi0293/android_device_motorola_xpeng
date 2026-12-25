@@ -10,6 +10,40 @@
 
 namespace framegen {
 
+// Where the camera's turn (axis and angle of half a step) takes the thing at uv after s half steps: 1 = in the newer picture
+#define FRAMEGEN_CAMERA R"(
+const float WHIP = 0.06, STIFF = 3.0;     // a turn of more than 7 degrees a picture: neighbouring vectors stick together more
+vec2 turned(vec2 uv, float s, vec4 rot, float f, vec2 wide) {
+    vec3 d = vec3((uv - 0.5) * wide, f), v = rot.xyz * s;
+    float q = dot(v, v);
+    vec3 c = cross(v, d);
+    d += c * (1.0 - q / 6.0) + cross(v, c) * (0.5 - q / 24.0);
+    return d.xy * (f / d.z) / wide + 0.5;
+}
+)"
+
+// How badly the half vector h (level pixels) fits around "centre": 8 or 16 bilinear taps, chequered. "bend": while the camera
+// turns, things move on curves, so the way back to A is a bit shorter or longer than the way on to B.
+// What leaves the picture is in one of the two only. Such a motion is judged next to the edge, where both show it ("back"); a bit
+// worse than others, or text at the edge would follow the scenery beside it.
+#define FRAMEGEN_COST R"(
+const vec2 at16[16] = vec2[16](vec2(-4.8, -4.8), vec2(1.6, -4.8), vec2(-1.6, -1.6), vec2(4.8, -1.6), vec2(-4.8, 1.6), vec2(1.6, 1.6),
+                               vec2(-1.6, 4.8), vec2(4.8, 4.8), vec2(-1.6, -4.8), vec2(4.8, -4.8), vec2(-4.8, -1.6), vec2(1.6, -1.6),
+                               vec2(-1.6, 1.6), vec2(4.8, 1.6), vec2(-4.8, 4.8), vec2(1.6, 4.8));
+vec2 inv, centre; float bend;
+float cost(vec2 h) {
+    mediump float s = 0.0;
+    vec2 a = (centre - h * (1.0 - bend)) * inv, b = (centre + h * (1.0 + bend)) * inv, lo = min(centre, 4.8) * inv, hi = max(centre * inv, 1.0 - 4.8 * inv);
+    vec2 back = clamp(a, lo, hi) - a + clamp(b, lo, hi) - b;
+    float far = back == vec2(0.0) ? 0.0 : 0.01;
+    a += back; b += back;
+    for (int i = 0; i < 8; i++) s += abs(textureLod(A, a + at16[i] * inv, 0.0).r - textureLod(B, b + at16[i] * inv, 0.0).r);
+    if (taps == 8) return s * 0.125 + far;
+    for (int i = 8; i < 16; i++) s += abs(textureLod(A, a + at16[i] * inv, 0.0).r - textureLod(B, b + at16[i] * inv, 0.0).r);
+    return s * 0.0625 + far;
+}
+)"
+
 inline constexpr const char* kVert = R"(#version 320 es
 out highp vec2 uv;
 void main() {
@@ -18,7 +52,7 @@ void main() {
     gl_Position = vec4(p, 0.0, 1.0);
 })";
 
-// Finest luma level (1/4 size): four bilinear taps average 4x4 pixels
+// Finest luma level (1/4 or 1/2 size): four bilinear taps average all of its pixels
 inline constexpr const char* kLuma = R"(#version 320 es
 #extension GL_EXT_YUV_target : require
 #extension GL_OES_EGL_image_external_essl3 : require
@@ -32,104 +66,168 @@ void main() {
                      texture(src, uv + px * vec2(-1.0, 1.0)).r + texture(src, uv + px * vec2(1.0, 1.0)).r));
 })";
 
-inline constexpr const char* kHalf = R"(#version 320 es
-precision mediump float;
-in highp vec2 uv;
-uniform sampler2D src;
-out vec4 o;
-void main() { o = texture(src, uv); })";
-
-// One search level. Cells are 4x4 pixels of the level, compared over 8x8 pixels (8 bilinear taps, chequered).
-inline constexpr const char* kSearch = R"(#version 320 es
-layout(local_size_x = 8, local_size_y = 8) in;
-precision highp float;
-precision highp int;
+// Finds how the camera turned, before anything else, by trying turns on the whole picture: step 0, 29 x 13 turns on the smallest
+// level; step 1, 8 x 8 finer ones around the best on the next one. A workgroup tries one turn, its threads share the points. The
+// last one to finish stores the result.
+inline constexpr const char* kAim = "#version 320 es\nprecision highp float;\nprecision highp int;\n" FRAMEGEN_CAMERA R"(
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) coherent buffer Camera { vec4 rot; float f; float share; uint best[2]; uint done; };
 uniform mediump sampler2D A, B;
-uniform highp sampler2D P, T;   // coarser level, last frame's result
-uniform vec2 full;              // picture size
-uniform int first;
-uniform int useLast;
-uniform float finest;           // last step of the refinement, level pixels
+uniform vec2 full;
+uniform int step_;
+shared uint sum, all;
+vec2 coarse(uint i) { return (vec2(int(i) % 29, int(i) / 29) - vec2(14.0, 6.0)) * 0.0226; }        // up to 36 degrees a picture
+vec2 fine(uint i) { return (vec2(int(i) % 8, int(i) / 8) - 3.5) * 0.0064; }
+void main() {
+    uint me = gl_LocalInvocationIndex, try_ = gl_WorkGroupID.x;
+    vec2 aim = step_ == 0 ? coarse(try_) : coarse(best[0] & 1023u) + fine(try_), wide = vec2(full.x / full.y, 1.0);
+    vec4 v = vec4(aim.y, aim.x, 0.0, 0.0);
+    if (me == 0u) { sum = 0u; all = 0u; }
+    memoryBarrierShared(); barrier();
+    float s = 0.0, n = 0.0;
+    for (uint i = me; i < 576u; i += 64u) {
+        vec2 uv = (vec2(i % 36u, i / 36u) + 0.5) / vec2(36.0, 16.0), a = turned(uv, -1.0, v, f, wide), b = turned(uv, 1.0, v, f, wide);
+        if (any(greaterThan(abs(vec4(a, b) - 0.5), vec4(0.5)))) continue;
+        // What does not change (HUD, the character in the middle, sky) has no say
+        float w = min(abs(textureLod(A, uv, 0.0).r - textureLod(B, uv, 0.0).r), 0.1);
+        s += w * min(abs(textureLod(A, a, 0.0).r - textureLod(B, b, 0.0).r), 0.12); n += w;
+    }
+    atomicAdd(sum, uint(s * 1048576.0)); atomicAdd(all, uint(n * 1048576.0));
+    memoryBarrierShared(); barrier();
+    if (me != 0u) return;
+    float score = float(sum) / max(float(all), 1048576.0) + 0.05 * min(length(aim), length(aim - rot.yx) + 0.02);      // no turn, or one like the last
+    if (step_ == 0 && try_ == 188u) share = score;                       // no turn at all
+    atomicMin(best[step_], (uint(score * 4000000.0) << 10) | try_);
+    memoryBarrierBuffer();
+    if (step_ == 0) return;
+    uint before = atomicAdd(done, 1u);            // on its own: in one line with step_, the driver counted in step 0 as well
+    if (before != 63u) return;
+    // Only a turn that explains the picture much better than none
+    aim = coarse(best[0] & 1023u) + fine(best[1] & 1023u);
+    rot = float(best[1] >> 10) / 4000000.0 < 0.85 * share ? vec4(aim.y, aim.x, 0.0, 0.0) : vec4(0.0);
+    best[0] = 0xffffffffu; best[1] = 0xffffffffu; done = 0u;
+})";
+
+// The smallest level: every vector up to 4 of its pixels. A workgroup does one cell, its threads share the vectors.
+inline constexpr const char* kFirst = "#version 320 es\nprecision highp float;\nprecision highp int;\n" FRAMEGEN_CAMERA R"(
+layout(local_size_x = 64) in;
+layout(std430, binding = 2) readonly buffer Camera { vec4 rot; float f; };
+uniform mediump sampler2D A, B;
+uniform vec2 full;                  // picture size
 uniform float smoothness;
 layout(rgba16f, binding = 0) writeonly uniform highp image2D M;
-layout(std430, binding = 1) writeonly buffer Stats { uint moved; uint still; uint cells; uint rough; };
-vec2 inv, scale, centre;
-const vec2 at8[8] = vec2[8](vec2(-3, -3), vec2(1, -3), vec2(-1, -1), vec2(3, -1), vec2(-3, 1), vec2(1, 1), vec2(-1, 3), vec2(3, 3));
-float cost(vec2 h) {            // h in level pixels
-    mediump float s = 0.0;
-    for (int i = 0; i < 8; i++) {
-        vec2 p = (centre + at8[i]) * inv;
-        s += abs(textureLod(A, p - h * inv, 0.0).r - textureLod(B, p + h * inv, 0.0).r);
+layout(std430, binding = 1) buffer Stats { uint moved; uint still; uint cells; uint rough; float before; };
+shared uint best;
+const int taps = 16;
+)" FRAMEGEN_COST R"(
+void main() {
+    uint me = gl_LocalInvocationIndex;
+    ivec2 c = ivec2(gl_WorkGroupID.xy);
+    if (me == 0u) {
+        best = 0xffffffffu;
+        if (c == ivec2(0)) {            // for kVote; the last picture's value for the decision in kWarpVert
+            before = float(moved) / 4096.0 * float(rough) / 256.0 / float(max(cells * cells, 1u));
+            moved = 0u; still = 0u; cells = 0u; rough = 0u;
+        }
     }
-    return s * (1.0 / 8.0);
-}
+    memoryBarrierShared(); barrier();
+    vec2 size = vec2(textureSize(A, 0));
+    inv = 1.0 / size; centre = vec2(c) * 4.0 + 2.0; bend = 0.0;
+    // A fast turn: everything moves along its line, how far depends on the distance only
+    if (length(rot) > WHIP) {
+        vec2 middle = centre * inv, wide = vec2(full.x / full.y, 1.0), turn = (turned(middle, 1.0, rot, f, wide) - turned(middle, -1.0, rot, f, wide)) * 0.5 * size;
+        bend = dot((middle - 0.5) * wide, vec2(rot.y, -rot.x) / f);
+        float s = float(me) / 48.0, score = cost(turn * s) + 0.01 * abs(s - 1.0);
+        atomicMin(best, (uint(score * 1048576.0) << 10) | me);
+        memoryBarrierShared(); barrier();
+        if (me == 0u) imageStore(M, c, vec4(turn * (float(best & 1023u) / 48.0) * full / size, float(best >> 10) / 1048576.0, 0.0));
+        return;
+    }
+    for (uint k = me; k < 81u; k += 64u) {
+        vec2 h = vec2(k % 9u, k / 9u) - 4.0;
+        float score = cost(h) + (h == vec2(0.0) ? 0.0 : 0.002 + smoothness * length(h));       // standing still wins a tie
+        atomicMin(best, (uint(score * 1048576.0) << 10) | k);
+    }
+    memoryBarrierShared(); barrier();
+    if (me != 0u) return;
+    vec2 h = vec2((best & 1023u) % 9u, (best & 1023u) / 9u) - 4.0;
+    imageStore(M, c, vec4(h * full / size, float(best >> 10) / 1048576.0, 0.0));
+})";
+
+// The other levels. Cells are 4x4 pixels of the level. Tried are the vectors around it on the coarser level, the way the camera's
+// turn takes things there (nearer ones go further: the camera circles around the character), and last time's result.
+inline constexpr const char* kSearch = "#version 320 es\nprecision highp float;\nprecision highp int;\n" FRAMEGEN_CAMERA R"(
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 2) readonly buffer Camera { vec4 rot; float f; };
+uniform mediump sampler2D A, B;
+uniform highp sampler2D P, T;       // coarser level, last time's result
+uniform vec2 full;
+uniform int useLast;
+uniform float finest;               // last step of the refinement, level pixels; the finest level is the one below 0.1
+uniform float smoothness;
+uniform int taps;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D M;
+)" FRAMEGEN_COST R"(
 void main() {
     ivec2 c = ivec2(gl_GlobalInvocationID.xy), grid = imageSize(M);
     if (c.x >= grid.x || c.y >= grid.y) return;
-    if (first == 1 && c == ivec2(0)) { moved = 0u; still = 0u; cells = 0u; rough = 0u; }    // for kVote
-    vec2 size = vec2(textureSize(A, 0));
-    inv = 1.0 / size; scale = size / full; centre = vec2(c) * 4.0 + 2.0;
+    vec2 size = vec2(textureSize(A, 0)), scale = size / full, wide = vec2(full.x / full.y, 1.0);
+    inv = 1.0 / size; centre = vec2(c) * 4.0 + 2.0; bend = dot((centre * inv - 0.5) * wide, vec2(rot.y, -rot.x) / f);
+    bool whip = length(rot) > WHIP;
+    float stiff = whip ? smoothness * STIFF : smoothness;
     vec2 best = vec2(0.0);
     float bestCost = cost(best) - 0.002;             // standing still wins a tie
-    if (first == 1) {
-        for (int y = -8; y <= 8; y++) for (int x = -8; x <= 8; x++) {
-            vec2 h = vec2(x, y) * 0.5;
-            float s = cost(h) + smoothness * length(h);
+    vec2 u = (vec2(c) + 0.5) / vec2(grid), pp = 1.0 / vec2(textureSize(P, 0));
+    const vec2 at[9] = vec2[9](vec2(0), vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1), vec2(-1), vec2(1), vec2(-1, 1), vec2(1, -1));
+    vec2 mid = textureLod(P, u, 0.0).xy * scale;
+    for (int i = 0; i < 9; i++) {
+        vec2 h = textureLod(P, u + at[i] * pp, 0.0).xy * scale;
+        if (i > 0 && (h == mid || h == best)) continue;
+        float s = cost(h) + stiff * length(h - mid);
+        if (s < bestCost) { bestCost = s; best = h; }
+    }
+    if (finest > 0.1 && rot != vec4(0.0)) {
+        vec2 middle = centre * inv, turn = (turned(middle, 1.0, rot, f, wide) - turned(middle, -1.0, rot, f, wide)) * 0.625 * size;
+        float n = min(ceil(length(turn)), 32.0);
+        for (float i = 1.0; i <= n; i += 1.0) {
+            vec2 h = turn * (i / n);
+            float s = cost(h) + (whip ? stiff * length(h - mid) : smoothness * min(length(h - mid), 2.0));
             if (s < bestCost) { bestCost = s; best = h; }
         }
-    } else {
-        vec2 u = (vec2(c) + 0.5) / vec2(grid), pp = 1.0 / vec2(textureSize(P, 0));
-        const vec2 at[9] = vec2[9](vec2(0), vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1), vec2(-1), vec2(1), vec2(-1, 1), vec2(1, -1));
-        vec2 mid = textureLod(P, u, 0.0).xy * scale;
-        for (int i = 0; i < 9; i++) {
-            vec2 h = textureLod(P, u + at[i] * pp, 0.0).xy * scale;
-            if (i > 0 && (h == mid || h == best)) continue;
-            float s = cost(h) + smoothness * length(h - mid);
+    }
+    if (useLast == 1) {
+        vec2 h = textureLod(T, u, 0.0).xy * scale;
+        float s = cost(h) + stiff * length(h - mid);
+        if (s < bestCost) { bestCost = s; best = h; }
+    }
+    for (float r = 0.5; r >= finest && bestCost > 0.003; r *= 0.5) {
+        vec2 o = best;
+        for (int i = 1; i < 5; i++) {
+            vec2 h = o + at[i] * r;
+            float s = cost(h) + stiff * length(h - mid);
             if (s < bestCost) { bestCost = s; best = h; }
-        }
-        if (useLast == 1) {
-            vec2 h = textureLod(T, u, 0.0).xy * scale;
-            float s = cost(h) + smoothness * length(h - mid);
-            if (s < bestCost) { bestCost = s; best = h; }
-        }
-        for (float r = 0.5; r >= finest && bestCost > 0.003; r *= 0.5) {
-            vec2 o = best;
-            for (int i = 1; i < 5; i++) {
-                vec2 h = o + at[i] * r;
-                float s = cost(h) + smoothness * length(h - mid);
-                if (s < bestCost) { bestCost = s; best = h; }
-            }
         }
     }
     imageStore(M, c, vec4(best / scale, bestCost, 0.0));
 })";
 
 // Takes the neighbour's vector that fits both the picture and the other neighbours; also sums the error for the cut check
-inline constexpr const char* kVote = R"(#version 320 es
+inline constexpr const char* kVote = "#version 320 es\nprecision highp float;\nprecision highp int;\n" FRAMEGEN_CAMERA R"(
 layout(local_size_x = 8, local_size_y = 8) in;
-precision highp float;
-precision highp int;
+layout(std430, binding = 2) readonly buffer Camera { vec4 rot; float f; };
 uniform mediump sampler2D A, B;
 uniform highp sampler2D P;
 uniform vec2 full;
 uniform float smoothness;
 layout(rgba16f, binding = 0) writeonly uniform highp image2D M;
-layout(std430, binding = 1) coherent buffer Stats { uint moved; uint still; uint cells; uint rough; };
-vec2 inv, centre;
-const vec2 at8[8] = vec2[8](vec2(-3, -3), vec2(1, -3), vec2(-1, -1), vec2(3, -1), vec2(-3, 1), vec2(1, 1), vec2(-1, 3), vec2(3, 3));
-float cost(vec2 h) {            // h in level pixels
-    mediump float s = 0.0;
-    for (int i = 0; i < 8; i++) {
-        vec2 p = (centre + at8[i]) * inv;
-        s += abs(textureLod(A, p - h * inv, 0.0).r - textureLod(B, p + h * inv, 0.0).r);
-    }
-    return s * (1.0 / 8.0);
-}
+layout(std430, binding = 1) coherent buffer Stats { uint moved; uint still; uint cells; uint rough; float before; };
+const int taps = 16;
+)" FRAMEGEN_COST R"(
 void main() {
     ivec2 c = ivec2(gl_GlobalInvocationID.xy), grid = imageSize(M);
     if (c.x >= grid.x || c.y >= grid.y) return;
     vec2 size = vec2(textureSize(A, 0)), scale = size / full;
-    inv = 1.0 / size; centre = vec2(c) * 4.0 + 2.0;
+    inv = 1.0 / size; centre = vec2(c) * 4.0 + 2.0; bend = dot((centre * inv - 0.5) * vec2(full.x / full.y, 1.0), vec2(rot.y, -rot.x) / f);
     vec2 v[9];
     for (int i = 0; i < 9; i++)
         v[i] = texelFetch(P, clamp(c + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), grid - 1), 0).xy * scale;
@@ -139,7 +237,7 @@ void main() {
         float far = 0.0;
         for (int j = 0; j < 9; j++) far += min(length(v[i] - v[j]), 4.0);
         if (i == 4) apart = far / 8.0;
-        float k = cost(v[i]), s = k + smoothness * far;
+        float k = cost(v[i]), s = k + smoothness * (length(rot) > WHIP ? STIFF : 1.0) * far;
         if (s < bestScore) { bestScore = s; best = v[i]; bestCost = k; }
     }
     imageStore(M, c, vec4(best / scale, bestCost, 0.0));
@@ -147,48 +245,84 @@ void main() {
     atomicAdd(rough, uint(apart * 256.0));
 })";
 
-// One vector per 4x4 pixels: the best of the surrounding cells and "not moving", so edges and HUD elements stay sharp
+// One vector per pixel of the finest level, for the time t: the best of the surrounding cells and "not moving", so edges and HUD
+// elements stay sharp. The third value is the contrast that both pictures have right here, the fourth says whether that is something
+// that does not move (text and buttons, see kWarp).
+inline constexpr const char* kDenseVert = R"(#version 320 es
+layout(std430, binding = 2) readonly buffer Camera { vec4 rot; float f; };
+out highp vec2 uv;
+flat out highp vec2 kappa;
+void main() {
+    vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+    uv = p * 0.5 + 0.5; kappa = vec2(rot.y, -rot.x) / f;
+    gl_Position = vec4(p, 0.0, 1.0);
+})";
 inline constexpr const char* kDense = R"(#version 320 es
 precision highp float;
 precision highp int;
 in highp vec2 uv;
 uniform mediump sampler2D A, B;
 uniform highp sampler2D P;
+flat in highp vec2 kappa;
 uniform vec2 full;
+uniform float t;
 out highp vec4 o;
 void main() {
-    vec2 size = vec2(textureSize(A, 0)), inv = 1.0 / size, scale = inv * size / full;   // full pixels -> uv
+    vec2 size = vec2(textureSize(A, 0)), inv = 1.0 / size, scale = 1.0 / full;   // full pixels -> uv
+    float bend = dot((uv - 0.5) * vec2(full.x / full.y, 1.0), kappa), toA = 2.0 * t * (1.0 - 2.0 * (1.0 - t) * bend), toB = 2.0 * (1.0 - t) * (1.0 + 2.0 * t * bend);
     vec2 g = vec2(textureSize(P, 0)), p = uv * g - 0.5; ivec2 i = ivec2(floor(p)), m = ivec2(g) - 1; vec2 f = p - vec2(i);
-    vec2 v[5]; v[4] = vec2(0.0);
+    vec2 v[9]; v[4] = vec2(0.0);
     for (int k = 0; k < 4; k++) v[k] = texelFetch(P, clamp(i + ivec2(k & 1, k >> 1), ivec2(0), m), 0).xy;
     bool agree = all(lessThan(max(max(abs(v[1] - v[0]), abs(v[2] - v[0])), abs(v[3] - v[0])), vec2(1.5)));
     if (agree) v[3] = mix(mix(v[0], v[1], f.x), mix(v[2], v[3], f.x), f.y);
     vec2 best = vec2(0.0); float bestCost = 1e9;
+    mediump vec2 y, lo = vec2(1.0), hi = vec2(0.0);
     const vec2 tap[5] = vec2[5](vec2(0), vec2(-1.3, -0.5), vec2(0.5, -1.3), vec2(1.3, 0.5), vec2(-0.5, 1.3));
-    for (int k = agree ? 3 : 0; k < 5; k++) {
-        vec2 h = v[k] * scale, d = abs(f - vec2(k & 1, k >> 1));
+    // At other times than halfway, things are not where their cell is: look for them further away
+    int last = 5;
+    if (abs(t - 0.5) > 0.05) for (int k = 0; k < 4; k++) {
+        const vec2 way[4] = vec2[4](vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1));
+        v[last++] = texelFetch(P, clamp(ivec2(floor(uv * g + way[k] * 3.0)), ivec2(0), m), 0).xy;
+    }
+    float still = 1.0;
+    vec2 lowest = min(uv, 1.5 * inv), highest = max(uv, 1.0 - 1.5 * inv);
+    for (int k = agree ? 3 : 0; k < last; k++) {
+        vec2 h = v[k] * scale, d = k < 4 ? abs(f - vec2(k & 1, k >> 1)) : vec2(0.5), a = uv - h * toA, b = uv + h * toB;
+        vec2 back = clamp(a, lowest, highest) - a + clamp(b, lowest, highest) - b;     // as in cost()
+        a += back; b += back;
         mediump float s = 0.0;
         for (int j = 0; j < 5; j++) {
-            vec2 q = uv + tap[j] * inv, pa = q - h, pb = q + h;
-            s += abs(textureLod(A, pa, 0.0).r - textureLod(B, pb, 0.0).r);
+            vec2 pa = a + tap[j] * inv, pb = b + tap[j] * inv;
+            y = vec2(textureLod(A, pa, 0.0).r, textureLod(B, pb, 0.0).r);
+            s += abs(y.x - y.y);
+            if (k == 4) { lo = min(lo, y); hi = max(hi, y); }
         }
-        s = s * 0.2 + (k < 4 && !agree ? 0.004 * (d.x + d.y) : 0.0);
+        if (k == 4) still = s * 0.2;
+        s = s * 0.2 + (k > 4 ? 0.006 : k < 4 && !agree ? 0.004 * (d.x + d.y) : 0.0);
         if (s < bestCost) { bestCost = s; best = v[k]; }
     }
-    o = vec4(best, bestCost, 0.0);
+    hi -= lo;
+    // Something still with contrast, like text: the difference is small against the contrast
+    float both = min(hi.x, hi.y);
+    o = vec4(best, both, smoothstep(0.04, 0.10, both - 1.5 * still));
 })";
 
 inline constexpr const char* kWarpVert = R"(#version 320 es
-layout(std430, binding = 1) readonly buffer Stats { uint moved; uint still; uint cells; uint rough; };
+layout(std430, binding = 1) readonly buffer Stats { uint moved; uint still; uint cells; uint rough; float before; };
+layout(std430, binding = 2) readonly buffer Camera { vec4 rot; float f; };
 out highp vec2 uv;
 flat out mediump int cut;
+flat out highp vec2 kappa;
+uniform float limit;
 void main() {
+    kappa = vec2(rot.y, -rot.x) / f;
     vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
     uv = p * 0.5 + 0.5;
     gl_Position = vec4(p, 0.0, 1.0);
-    // Measured: moving scenes left <= 0.011, chaos <= 0.63; cuts left >= 0.034, chaos >= 1.58
-    float n = float(max(cells, 1u)), left = float(moved) / (n * 4096.0), chaos = float(rough) / (n * 256.0);
-    cut = left > 0.10 || (left > 0.02 && chaos > 1.1) ? 1 : 0;
+    // How badly the vectors fit times how mixed they are. Above the limit the pictures in between would be in shreds: a camera
+    // whipped around too fast, or a cut. Once above it, it takes a good bit less to go on, or it would go back and forth.
+    float n = float(max(cells, 1u)), left = float(moved) / (n * 4096.0), poor = left * float(rough) / (n * 256.0);
+    cut = left > 0.10 || poor > limit || (before > limit && poor > 0.7 * limit) ? 1 : 0;
 })";
 
 // The GPU stores the colour of 2x2 pixels from the first one, but it belongs in their middle: at() reads it from there
@@ -202,32 +336,34 @@ void main() {
     "#version 320 es\n#extension GL_EXT_YUV_target : require\n"                                              \
     "#extension GL_OES_EGL_image_external_essl3 : require\n"                                                 \
     "precision highp float;\nin highp vec2 uv;\nuniform mediump __samplerExternal2DY2YEXT A, B;\n"           \
-    "uniform highp sampler2D V;\nuniform vec2 full;\nuniform float t;\n"                                     \
-    "flat in mediump int cut;\n"                                                                            \
+    "uniform highp sampler2D V;\nuniform vec2 full;\nuniform float t, slow;\n"                                     \
+    "flat in mediump int cut;\nflat in highp vec2 kappa;\n"                                                  \
     OUT(o) R"(
-const vec2 ring[8] = vec2[8](vec2(-2, -2), vec2(2, -2), vec2(-2, 2), vec2(2, 2), vec2(-4, 0), vec2(4, 0), vec2(0, -4), vec2(0, 4));
 void main() {
     if (cut == 1) { show(t < 0.5 ? at(A, uv) : at(B, uv)); return; }
-    vec2 h = textureLod(V, uv, 0.0).xy * 2.0 / full, pa = uv - h * t, pb = uv + h * (1.0 - t);
-    mediump vec3 a = at(A, pa), b = at(B, pb), m = mix(a, b, t);
+    vec4 v = textureLod(V, uv, 0.0);
+    vec2 h = v.xy * 2.0 / full;
+    float bend = 2.0 * dot((uv - 0.5) * vec2(full.x / full.y, 1.0), kappa);
+    vec2 pa = uv - h * t * (1.0 - (1.0 - t) * bend), pb = uv + h * (1.0 - t) * (1.0 + t * bend);
+    mediump vec3 a = at(A, pa), b = at(B, pb);
+    // What is outside of one picture comes from the other. Text that is there does not come along
+    bool noA = pa != clamp(pa, 0.0, 1.0), noB = pb != clamp(pb, 0.0, 1.0);
+    if (noA != noB) a = b = mix(noA ? b : a, mix(at(A, uv), at(B, uv), t), textureLod(V, noA ? pb : pa, 0.0).w);
+    mediump vec3 m = mix(a, b, t);
     // The rest reads the same place in both pictures as well. Most pixels do not need that: nothing moves here, or the two
-    // sides agree and the brightness alone says that this is no text.
-    mediump float la = texture(A, uv).r, lb = texture(B, uv).r;
-    if (h == vec2(0.0) || (abs(a.r - b.r) <= 0.03 && abs(la - lb) >= 0.012)) { show(m); return; }
+    // sides agree and there is no contrast that text would have.
+    if (h == vec2(0.0) || (abs(a.r - b.r) <= 0.03 && v.z <= 0.03 && v.w == 0.0)) { show(m); return; }
     mediump vec3 a0 = at(A, uv), b0 = at(B, uv), c = mix(a0, b0, t), med = max(min(a, b), min(max(a, b), c));
     m = mix(m, med, smoothstep(0.03, 0.10, abs(a.r - b.r)));
     // Text and buttons drawn over the scene do not move with it: the same pixel in both pictures, next to the same edge.
     // (Without an edge it may just as well be the background that a small moving thing passes over.)
     mediump vec3 d = abs(a0 - b0);
     mediump float still = 1.0 - smoothstep(0.004, 0.012, max(d.r, max(d.g, d.b)));
-    if (still > 0.0) {
-        mediump float edge = 0.0;
-        for (int i = 0; i < 8; i++) {
-            vec2 q = uv + vec2(ring[i]) / full;
-            edge = max(edge, min(abs(texture(A, q).r - a0.r), abs(texture(B, q).r - b0.r)));
-        }
-        m = mix(m, c, still * smoothstep(0.04, 0.10, edge));
-    }
+    still *= smoothstep(0.03, 0.08, v.z);
+    // And everything around such an edge, or letters over a moving scene fall apart. In fast games only where the two sides
+    // disagree: there a wrong guess would show more than the letters do.
+    still = max(still, v.w * max(slow, smoothstep(0.02, 0.06, abs(a.r - b.r))));
+    m = mix(m, c, still);
     show(m);
 })"
 inline constexpr const char* kWarpYuv = FRAMEGEN_WARP(FRAMEGEN_OUT_YUV);
