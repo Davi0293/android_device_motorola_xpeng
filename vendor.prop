@@ -356,7 +356,7 @@ ro.config.message=1Bounce.ogg
 ro.config.message_2=2Ding_Dong.ogg
 ro.vendor.config.ringtone_2=2Red_Magic_Mile_Piano.ogg
 ro.vendor.config.notification_sound_2=Universe.ogg
-ro.vendor.product.ztename=REDMAGIC 12 Pro
+ro.vendor.product.ztename=moto g200 5G
 ro.vendor.dolby.dax.version=DAX3_3.14.1.14.r1
 
 # Display & refresh rate (xpeng Tianma NT36672E IPS LCD, 60/90/120/144 Hz)

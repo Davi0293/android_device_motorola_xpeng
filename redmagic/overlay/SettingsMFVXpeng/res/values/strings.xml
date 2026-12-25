@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The page only offers power off (xml/scheduled_power_on_off_pref.xml), so it is named like that part. The other
+         languages use the app's own translations. -->
+    <string name="scheduled_powerOnOff_title">Scheduled power off</string>
+
+    <!-- Same text as in the app, only here so that the page layout can refer to them. -->
+    <string name="power_off_time">Power off time</string>
+    <string name="power_on_time">Power on time</string>
+    <string name="repeat_settings_title">Repeat</string>
+    <string name="scheduled_power_off_category_title">Scheduled power off</string>
+    <string name="scheduled_power_on_category_title">Scheduled power on</string>
+</resources>

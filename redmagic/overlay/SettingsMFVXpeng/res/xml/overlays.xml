@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Needed because the page layout refers to attributes and strings: only with this list does Android replace this
+     overlay's own ids in it with the app's. Every resource of the overlay has to be listed.
+     card_redmagic_12_foreground is the About phone banner. The build makes it from the app's picture (tools/rm12-banner). -->
+<overlay>
+    <item target="attr/allowDividerAbove" value="@attr/allowDividerAbove" />
+    <item target="attr/allowDividerBelow" value="@attr/allowDividerBelow" />
+    <item target="attr/controller" value="@attr/controller" />
+    <item target="attr/isPreferenceVisible" value="@attr/isPreferenceVisible" />
+    <item target="attr/searchable" value="@attr/searchable" />
+    <item target="drawable/card_redmagic_12_foreground" value="@drawable/card_redmagic_12_foreground" />
+    <item target="string/power_off_time" value="@string/power_off_time" />
+    <item target="string/power_on_time" value="@string/power_on_time" />
+    <item target="string/repeat_settings_title" value="@string/repeat_settings_title" />
+    <item target="string/scheduled_powerOnOff_title" value="@string/scheduled_powerOnOff_title" />
+    <item target="string/scheduled_power_off_category_title" value="@string/scheduled_power_off_category_title" />
+    <item target="string/scheduled_power_on_category_title" value="@string/scheduled_power_on_category_title" />
+    <item target="xml/scheduled_power_on_off_pref" value="@xml/scheduled_power_on_off_pref" />
+</overlay>

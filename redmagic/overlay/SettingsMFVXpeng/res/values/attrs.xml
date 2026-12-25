@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Attributes of the app, matched in xml/overlays.xml. Keep them in alphabetical order, like the app's ids. -->
+    <attr name="allowDividerAbove" format="boolean" />
+    <attr name="allowDividerBelow" format="boolean" />
+    <attr name="controller" format="string" />
+    <attr name="isPreferenceVisible" format="boolean" />
+    <attr name="searchable" format="boolean" />
+</resources>

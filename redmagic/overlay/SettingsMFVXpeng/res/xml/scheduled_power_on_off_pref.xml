@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copy of the app's page with the power on part hidden: Motorola's bootloader shuts the phone down again when the clock
+     wakes it, unless it is a phone for China. The entries have to stay, the page writes to the switch without a check. -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:settings="http://schemas.android.com/apk/res-auto"
+    android:key="scheduled_power_onoff_page"
+    android:title="@string/scheduled_powerOnOff_title">
+    <PreferenceCategory
+        settings:allowDividerAbove="true"
+        settings:allowDividerBelow="false"
+        settings:isPreferenceVisible="false">
+        <com.zte.mifavor.androidx.preference.SwitchPreferenceZTE
+            android:key="scheduled_power_on_key"
+            android:persistent="false"
+            android:title="@string/scheduled_power_on_category_title"
+            settings:isPreferenceVisible="false"
+            settings:searchable="false" />
+        <com.zte.mifavor.androidx.preference.PreferenceZTEX
+            android:key="scheduled_power_on_time"
+            android:title="@string/power_on_time"
+            settings:controller="com.zte.settings.powercontrol.TimePowerOnPreferenceController"
+            settings:isPreferenceVisible="false"
+            settings:searchable="false" />
+        <com.zte.mifavor.androidx.preference.PreferenceZTEX
+            android:key="scheduled_power_on_repeat"
+            android:title="@string/repeat_settings_title"
+            settings:controller="com.zte.settings.powercontrol.RepeatPowerOnPreferenceController"
+            settings:isPreferenceVisible="false"
+            settings:searchable="false" />
+    </PreferenceCategory>
+    <!-- allowDividerBelow is true in the app. False is what the first group of a page has, or the end of a card shows above it. -->
+    <PreferenceCategory
+        settings:allowDividerAbove="true"
+        settings:allowDividerBelow="false">
+        <com.zte.mifavor.androidx.preference.SwitchPreferenceZTE
+            android:key="scheduled_power_off_key"
+            android:persistent="false"
+            android:title="@string/scheduled_power_off_category_title" />
+        <com.zte.mifavor.androidx.preference.PreferenceZTEX
+            android:key="scheduled_power_off_time"
+            android:title="@string/power_off_time"
+            settings:controller="com.zte.settings.powercontrol.TimePowerOffPreferenceController"
+            settings:searchable="false" />
+        <com.zte.mifavor.androidx.preference.PreferenceZTEX
+            android:key="scheduled_power_off_repeat"
+            android:title="@string/repeat_settings_title"
+            settings:controller="com.zte.settings.powercontrol.RepeatPowerOffPreferenceController"
+            settings:searchable="false" />
+    </PreferenceCategory>
+    <PreferenceCategory
+        settings:allowDividerAbove="false"
+        settings:allowDividerBelow="true" />
+</PreferenceScreen>
