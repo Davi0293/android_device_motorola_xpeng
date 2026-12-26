@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Where the GPU's time goes in an app, for debug.vendor.xpvk.prof=1 only (hal.c; read when the app loads Vulkan): the first device
-// that uses ray tracing, or with debug.vendor.xpvk.prof_all=1 the first of any kind. Every render pass,
+// that uses ray tracing, or with debug.vendor.xpvk.prof_all=1 the first of any kind that does not draw Android's menus. Every render pass,
 // dispatch and acceleration structure build gets a time stamp before and after; every 3 seconds the log has the time per frame of
 // each, the longest first. Pipelines with ray queries are logged with the driver's own statistics (registers, scratch memory).
 // A tool: one device per app, nothing is ever freed, vkGetInstanceProcAddr's functions are not seen.

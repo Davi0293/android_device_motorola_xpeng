@@ -123,7 +123,7 @@ typedef struct xp_instance {
 	PFN_vkGetPhysicalDeviceMemoryProperties2 GetPhysicalDeviceMemoryProperties2;
 	PFN_vkGetPhysicalDeviceFormatProperties GetPhysicalDeviceFormatProperties;
 	PFN_vkGetPhysicalDeviceFormatProperties2 GetPhysicalDeviceFormatProperties2;
-	uint32_t api;
+	uint32_t api; int hwui;
 } xp_instance;
 
 extern xp_map g_devices;	/* VkDevice -> xp_device */

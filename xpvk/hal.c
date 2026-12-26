@@ -17,6 +17,7 @@
 
 xp_map g_devices, g_cmd_dev;
 static xp_map g_instances, g_pdevs;	/* VkInstance -> xp_instance, VkPhysicalDevice -> xp_instance */
+static int g_rawf;	/* tests: see is_raw */
 int g_log, g_rt, g_prof;	/* g_rt: ray tracing is offered (accel.c); g_prof: measure the app (prof.c), 1: only devices with ray tracing (an app's menus have their own), 2: any */
 
 static void *real_so;
@@ -420,7 +421,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	VkPhysicalDeviceFeatures core;
 	int have_f2 = 0;
 	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) have_f2 |= s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-	if (ci->pEnabledFeatures) { core = *ci->pEnabledFeatures; core.pipelineStatisticsQuery = VK_TRUE; core.shaderInt64 = VK_FALSE; c.pEnabledFeatures = &core; }
+	if (ci->pEnabledFeatures) { core = *ci->pEnabledFeatures; if (!(g_rawf & 4)) { core.pipelineStatisticsQuery = VK_TRUE; core.shaderInt64 = VK_FALSE; } c.pEnabledFeatures = &core; }
 	else if (!have_f2) { memset(&core, 0, sizeof(core)); core.pipelineStatisticsQuery = VK_TRUE; c.pEnabledFeatures = &core; }
 	if (unrestricted && c.pEnabledFeatures) core.depthClamp = VK_TRUE;
 	if (rt && c.pEnabledFeatures) core.shaderInt16 = VK_TRUE;
@@ -438,7 +439,8 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 			has_ext_struct = 1;
 	VkPhysicalDeviceShaderFloat16Int8Features own_i8 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
 	VkPhysicalDeviceUniformBufferStandardLayoutFeatures own_ubo = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES };
-	if (!have12 && in->api >= VK_API_VERSION_1_2 && !has_ext_struct) {
+	if (g_rawf & 2) ;
+	else if (!have12 && in->api >= VK_API_VERSION_1_2 && !has_ext_struct) {
 		own12.shaderInt8 = VK_TRUE; own12.shaderFloat16 = rt; own12.uniformBufferStandardLayout = VK_TRUE;
 		own12.pNext = (void *)c.pNext; c.pNext = &own12; std_ubo = 1;
 	} else if (!have12) {
@@ -454,7 +456,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	 * such descriptors only for devices with storageBuffer16BitAccess: half the length for all other apps (probe len,
 	 * 2026-12-24, with any configuration). So it is always on. */
 	VkPhysicalDevice16BitStorageFeatures own16 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, NULL, VK_TRUE };
-	if (!have16) { own16.pNext = (void *)c.pNext; c.pNext = &own16; }
+	if (!have16 && !(g_rawf & 1)) { own16.pNext = (void *)c.pNext; c.pNext = &own16; }
 	/* depthClampZeroOne is served with depth clipping control (ext.c: xp_zero_one_rs): add VK_EXT_depth_clip_enable */
 	const char **exts = NULL;
 	VkPhysicalDeviceDepthClipEnableFeaturesEXT own_clip = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT, NULL, VK_TRUE };
@@ -537,7 +539,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	xp_map_put(&g_devices, (uint64_t)(uintptr_t)*out, d);
 	if (heap && xp_heap_device_init(d)) ALOGE("descriptor heaps are not available");
 	if (g_rt && xp_as_device_init(d, rt, xp_GetDeviceProcAddr)) ALOGE("ray tracing is not available");
-	if (g_prof > !rt) { VkPhysicalDeviceProperties p; in->GetPhysicalDeviceProperties(pd, &p); xp_prof_device_init(d, gdpa, p.limits.timestampPeriod, pep); }
+	if (g_prof > !rt && !in->hwui) { VkPhysicalDeviceProperties p; in->GetPhysicalDeviceProperties(pd, &p); xp_prof_device_init(d, gdpa, p.limits.timestampPeriod, pep); }
 	pthread_mutex_lock(&g_dl_lock);
 	d->dnext = g_dlist; g_dlist = d; g_ndev++; dl_update();
 	pthread_mutex_unlock(&g_dl_lock);
@@ -613,6 +615,17 @@ static int hook_unneeded(const xp_device *d, const char *n)
 	return 0;
 }
 
+/* Which part of this library breaks an app? debug.vendor.xpvk.raw, raw1, raw2: functions that go straight to the driver ("CmdUpdateBuffer,CmdPush*").
+ * debug.vendor.xpvk.rawf: features left as the app asked for them, 1 16-bit storage, 2 int8 and the standard uniform layout, 4 int64 and statistics. */
+static char g_raw[3][PROPERTY_VALUE_MAX];
+static int is_raw(const char *n)
+{
+	n += 2;
+	for (int i = 0; i < 3; i++) for (const char *p = g_raw[i]; *p; p += *p == ',') {
+		size_t k = strcspn(p, ","); if (k && (p[k - 1] == '*' ? !strncmp(p, n, k - 1) : strlen(n) == k && !strncmp(p, n, k))) return 1; p += k;
+	}
+	return 0;
+}
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice dev, const char *name);
 static PFN_vkVoidFunction device_proc(VkDevice dev, const char *name)
 {
@@ -620,6 +633,7 @@ static PFN_vkVoidFunction device_proc(VkDevice dev, const char *name)
 	if (!strcmp(name, "vkDestroyDevice")) return (PFN_vkVoidFunction)xp_DestroyDevice;
 	xp_device *d = xp_dev_of(dev);
 	PFN_vkVoidFunction real = d ? d->GetDeviceProcAddr(dev, name) : NULL;
+	if (__builtin_expect(g_raw[0][0], 0) && is_raw(name)) return real;
 	PFN_vkVoidFunction rw = d && xp_as_on(d) ? xp_as_proc(name, real) : NULL;
 	if (rw) return rw;
 	PFN_vkVoidFunction w = d && d->heap ? xp_heap_proc(name) : NULL;
@@ -654,6 +668,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateInstance(const VkInstanceCreateIn
 	if (r != VK_SUCCESS) return r;
 	xp_instance *in = calloc(1, sizeof(*in));
 	in->inst = *out; in->gipa = real_dev->GetInstanceProcAddr;
+	in->hwui = ci->pApplicationInfo && ci->pApplicationInfo->pEngineName && !strcmp(ci->pApplicationInfo->pEngineName, "android framework");	/* menus: Android draws them with Vulkan, in the app's process */
 	in->api = ci->pApplicationInfo && ci->pApplicationInfo->apiVersion ? ci->pApplicationInfo->apiVersion : VK_API_VERSION_1_0;
 #define G(n) in->n = (PFN_vk##n)in->gipa(*out, "vk" #n);
 	G(DestroyInstance) G(CreateDevice) G(GetPhysicalDeviceProperties) G(GetPhysicalDeviceProperties2) G(GetPhysicalDeviceFeatures)
@@ -759,6 +774,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	if (r) return r;
 	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
 	g_log = property_get_bool("debug.vendor.xpvk.log", 0); g_prof = property_get_bool("debug.vendor.xpvk.prof", 0);
+	property_get("debug.vendor.xpvk.raw", g_raw[0], ""); property_get("debug.vendor.xpvk.raw1", g_raw[1], ""); property_get("debug.vendor.xpvk.raw2", g_raw[2], ""); g_rawf = property_get_int32("debug.vendor.xpvk.rawf", 0);
 	g_rt = xp_a6xx_ok && (property_get_bool("persist.vendor.xpvk.rt", 0) || property_get_bool("debug.vendor.xpvk.rt", 0));
 	if (g_rt && property_get_bool("debug.vendor.xpvk.rt_empty", 0)) g_rt |= 2;
 	if (g_rt && property_get_bool("debug.vendor.xpvk.rt_far", 0)) g_rt |= 4;	/* always through addresses */
