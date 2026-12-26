@@ -1063,9 +1063,25 @@ VkResult xp_create_pipelines(xp_device *d, VkPipelineCache cache, uint32_t n, co
 	return r;
 }
 
+/* logic operations on sRGB targets (lr.c, xp_srgb_only): the colour passes through unchanged. A copy of the pipelines without them, or NULL: none is concerned */
+static VkGraphicsPipelineCreateInfo *plain_srgb(uint32_t n, const VkGraphicsPipelineCreateInfo *ci)
+{
+	struct fix { VkPipelineColorBlendStateCreateInfo b; VkPipelineColorBlendAttachmentState a[8]; } *f = NULL; VkGraphicsPipelineCreateInfo *c = NULL;
+	for (uint32_t i = 0; i < n; i++) {
+		const VkPipelineColorBlendStateCreateInfo *b = ci[i].pColorBlendState; if (!b || !b->logicOpEnable || b->attachmentCount > 8 || !b->pAttachments) continue;
+		int hit = 0; if (ci[i].renderPass) hit = xp_rp_srgb(ci[i].renderPass, ci[i].subpass);
+		else for (const VkBaseInStructure *s = ci[i].pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) { const VkPipelineRenderingCreateInfo *r = (const void *)s; hit = xp_srgb_only(r->colorAttachmentCount, r->pColorAttachmentFormats); }
+		if (!hit) continue;
+		if (!c) { if (!(c = malloc(n * (sizeof *c + sizeof *f)))) return NULL; memcpy(c, ci, n * sizeof *c); f = (void *)(c + n); }
+		f[i].b = *b; memcpy(f[i].a, b->pAttachments, b->attachmentCount * sizeof *b->pAttachments); for (uint32_t k = 0; k < b->attachmentCount; k++) f[i].a[k].blendEnable = VK_FALSE;
+		f[i].b.logicOpEnable = VK_FALSE; f[i].b.pAttachments = f[i].a; c[i].pColorBlendState = &f[i].b;
+	}
+	return c;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
-	xp_device *d = xp_dev_of(dev);
+	xp_device *d = xp_dev_of(dev); VkGraphicsPipelineCreateInfo *own = d->logicop ? plain_srgb(n, ci) : NULL; if (own) ci = own;
 	VkResult r = d->gpl && xp_gpl_wanted(n, ci) ? xp_gpl_create(d, cache, n, ci, a, out) : xp_create_pipelines(d, cache_or(d, cache, n), n, ci, a, out);
 	if (d->keep) xp_keep_made(d);
 	for (uint32_t i = 0; d->dbuf && r >= 0 && i < n; i++) {
@@ -1073,6 +1089,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 		for (const VkBaseInStructure *s = ci[i].pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) f |= ((const VkPipelineCreateFlags2CreateInfo *)s)->flags;
 		if ((f & VK_PIPELINE_CREATE_2_DESCRIPTOR_BUFFER_BIT_EXT) && !(f & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR) && xp_a6xx_reads_pass(out[i])) atomic_store(&d->untiled, 1);
 	}
+	free(own);
 	return r;
 }
 

@@ -157,9 +157,11 @@ xp_device *xp_dev_of_cmd(VkCommandBuffer h)
 }
 
 /* ---- physical device reporting ---- */
+static int g_logicop = 1, g_wide;	/* see xp_GetPhysicalDeviceFeatures */
 static void fix_limits(VkPhysicalDeviceLimits *l)
 {
 	if (l->maxBoundDescriptorSets < XP_MAX_SETS) l->maxBoundDescriptorSets = XP_MAX_SETS;
+	if (g_wide) { l->lineWidthRange[1] = 127.5f; l->lineWidthGranularity = 0.5f; }
 	if (l->maxPushConstantsSize < XP_MAX_PUSH) l->maxPushConstantsSize = XP_MAX_PUSH;
 }
 
@@ -274,18 +276,22 @@ static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceProperties2(VkPhysicalDevi
  * push constants, compute and fragment stages (vkexttest shader_int64, 768 ops + 4096 pixels against the CPU,
  * 2026-12-16). It is reported here and taken out of the device request. 64-bit atomics stay off: the compiler
  * accepts them but emits nothing (the buffer is never written). */
+/* logicOp: reported as missing, yet the driver programs it as Turnip does (RB_MRT_CONTROL.ROP_ENABLE and ROP_CODE, BLEND_READS_DEST for the operations that need it, none on float
+ * targets). Only sRGB targets need a hand (virt.c, plain_srgb). debug.vendor.xpvk.logicop=0: as the driver says.
+ * wideLines: the width gets into GRAS_SU_CNTL.LINEHALFWIDTH (0.5 steps, up to 127.5), but Turnip does not offer it on the A6xx, and nobody has looked at the lines yet:
+ * only with debug.vendor.xpvk.widelines=1. */
 static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceFeatures(VkPhysicalDevice pd, VkPhysicalDeviceFeatures *f)
 {
 	xp_instance *in = inst_of_pd(pd);
 	in->GetPhysicalDeviceFeatures(pd, f);
-	f->shaderInt64 = VK_TRUE;
+	f->shaderInt64 = VK_TRUE; f->logicOp |= g_logicop; f->wideLines |= g_wide;
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceFeatures2(VkPhysicalDevice pd, VkPhysicalDeviceFeatures2 *f)
 {
 	xp_instance *in = inst_of_pd(pd);
 	in->GetPhysicalDeviceFeatures2(pd, f);
-	f->features.shaderInt64 = VK_TRUE;
+	f->features.shaderInt64 = VK_TRUE; f->features.logicOp |= g_logicop; f->features.wideLines |= g_wide;
 	fix_features(f->pNext);
 }
 
@@ -400,7 +406,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	 * push-constant buffer (std430 offsets). Both are supported natively; add them to the app's chain. */
 	VkDeviceCreateInfo c = *ci;
 	VkPhysicalDeviceVulkan12Features own12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
-	int norobust = robust_by_copy(in, pd, ci); if (norobust && g_log) xp_log("robustBufferAccess is off: the app switched on everything there is");
+	int logicop = 0, norobust = robust_by_copy(in, pd, ci); if (norobust && g_log) xp_log("robustBufferAccess is off: the app switched on everything there is");
 	int have12 = 0, have16 = 0, scalar = 0, std_ubo = 0, zero_one = 0, vattr = 0, dbuf = 0, heap = 0;
 	VkPhysicalDeviceDepthClipEnableFeaturesEXT *clip_f = NULL;
 	/* the app's structs are switched on for the driver call and restored afterwards */
@@ -461,7 +467,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 			if (unrestricted) SET_ON(pf->depthClamp);
 			if (rt) SET_ON(pf->shaderInt16);
 			if (bary || conservative) SET_ON(pf->geometryShader);
-			restore[nrestore] = &pf->shaderInt64; saved[nrestore++] = pf->shaderInt64; pf->shaderInt64 = VK_FALSE;
+			SET_TO(pf->shaderInt64, VK_FALSE); if (g_logicop) { logicop = pf->logicOp; SET_TO(pf->logicOp, VK_FALSE); } if (g_wide) SET_TO(pf->wideLines, VK_FALSE);
 			if (norobust) { restore[nrestore] = &pf->robustBufferAccess; saved[nrestore++] = VK_TRUE; pf->robustBufferAccess = VK_FALSE; }
 		}
 	}
@@ -470,7 +476,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	VkPhysicalDeviceFeatures core;
 	int have_f2 = 0;
 	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) have_f2 |= s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-	if (ci->pEnabledFeatures) { core = *ci->pEnabledFeatures; if (!(g_rawf & 4)) { core.pipelineStatisticsQuery = VK_TRUE; core.shaderInt64 = VK_FALSE; } c.pEnabledFeatures = &core; }
+	if (ci->pEnabledFeatures) { core = *ci->pEnabledFeatures; if (!(g_rawf & 4)) { core.pipelineStatisticsQuery = VK_TRUE; core.shaderInt64 = VK_FALSE; } if (g_logicop) { logicop = core.logicOp; core.logicOp = VK_FALSE; } if (g_wide) core.wideLines = VK_FALSE; c.pEnabledFeatures = &core; }
 	else if (!have_f2) { memset(&core, 0, sizeof(core)); core.pipelineStatisticsQuery = VK_TRUE; c.pEnabledFeatures = &core; }
 	if (norobust && c.pEnabledFeatures) core.robustBufferAccess = VK_FALSE;
 	if (unrestricted && c.pEnabledFeatures) core.depthClamp = VK_TRUE;
@@ -563,7 +569,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	in->GetPhysicalDeviceMemoryProperties(pd, &d->memprops);
 	VkPhysicalDeviceProperties pp; in->GetPhysicalDeviceProperties(pd, &pp);
 	d->ubo_align = pp.limits.minUniformBufferOffsetAlignment ? pp.limits.minUniformBufferOffsetAlignment : 256;
-	d->std_ubo_layout = std_ubo; d->scalar_layout = scalar; d->zero_one = zero_one; d->unrestricted = unrestricted; d->bary = bary; d->conservative = conservative;
+	d->std_ubo_layout = std_ubo; d->scalar_layout = scalar; d->zero_one = zero_one; d->unrestricted = unrestricted; d->bary = bary; d->conservative = conservative; d->logicop = logicop;
 	if (!d->CmdSetViewportWithCount) d->CmdSetViewportWithCount = (PFN_vkCmdSetViewportWithCount)gdpa(*out, "vkCmdSetViewportWithCountEXT");
 	pthread_mutex_init(&d->lock, NULL);
 	xp_virt_device_init(d);
@@ -844,6 +850,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	g_keepstore = property_get_bool("debug.vendor.xpvk.keepstore", 0);	/* to compare: read-only depth is stored as the app says */
 	xp_keep_on = property_get_bool("debug.vendor.xpvk.keep", 1);
 	g_norobust = property_get_bool("debug.vendor.xpvk.norobust", 1);
+	g_logicop = property_get_bool("debug.vendor.xpvk.logicop", 1); g_wide = property_get_bool("debug.vendor.xpvk.widelines", 0);
 	g_twodev = property_get_bool("debug.vendor.xpvk.twodev", 1);
 	xp_small = property_get_bool("debug.vendor.xpvk.small", 1);
 	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1);

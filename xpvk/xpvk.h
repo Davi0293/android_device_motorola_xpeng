@@ -89,6 +89,7 @@ typedef struct xp_device {
 	PFN_vkCmdNextSubpass cCmdNextSubpass; PFN_vkCmdNextSubpass2 cCmdNextSubpass2; PFN_vkCmdEndRendering cCmdEndRendering;
 	PFN_vkCmdEndRenderPass cCmdEndRenderPass; PFN_vkCmdEndRenderPass2 cCmdEndRenderPass2;
 	struct xp_keep *keep;	/* keep.c: compiled pipelines go to a file */
+	int logicop;	/* the app enabled logic operations */
 	int nolist;	/* tile.c: the app has no way to list the formats of an image */
 	int local_read;	/* the app enabled dynamicRenderingLocalRead (lr.c) */
 	int passes;	/* the app enabled dynamicRendering: its renderings run as render passes (lr.c) */
@@ -187,6 +188,8 @@ void xp_tile_gone(VkImage i);
 void xp_tile_view(const VkImageViewCreateInfo *ci);
 const VkImageCreateInfo *xp_tile_image(const xp_device *d, const VkImageCreateInfo *ci, xp_tile_own *o);	/* what to create instead, or ci itself */
 PFN_vkVoidFunction xp_tile_proc(const char *name);
+int xp_srgb_only(uint32_t n, const VkFormat *f);	/* lr.c: targets that logic operations do not apply to although the driver would */
+int xp_rp_srgb(VkRenderPass rp, uint32_t subpass);
 /* keep.c: compiled pipelines stay on disk */
 extern int xp_keep_on;
 int xp_app_file(char *p, size_t n, const char *name);	/* path of a file in the app's code_cache; 0: no app */
