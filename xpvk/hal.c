@@ -875,20 +875,37 @@ static int load_real(void)
 	return 0;
 }
 
+static pthread_mutex_t g_open_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_open_refs, g_maps_inited;
+
 static int xp_close(struct hw_device_t *dev)
 {
 	(void)dev;
-	if (real_dev && real_dev->common.close) real_dev->common.close(&real_dev->common);
-	real_dev = NULL;
+	pthread_mutex_lock(&g_open_lock);
+	if (g_open_refs > 0 && --g_open_refs == 0) {
+		if (real_dev && real_dev->common.close) real_dev->common.close(&real_dev->common);
+		real_dev = NULL;
+	}
+	pthread_mutex_unlock(&g_open_lock);
 	return 0;
 }
 
 static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_device_t **out)
 {
 	if (strcmp(id, HWVULKAN_DEVICE_0)) return -ENOENT;
+	pthread_mutex_lock(&g_open_lock);
+	if (g_open_refs > 0) {
+		g_open_refs++;
+		*out = &xp_dev.common;
+		pthread_mutex_unlock(&g_open_lock);
+		return 0;
+	}
 	int r = load_real();
-	if (r) return r;
-	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
+	if (r) { pthread_mutex_unlock(&g_open_lock); return r; }
+	if (!g_maps_inited) {
+		xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
+		g_maps_inited = 1;
+	}
 	g_keepstore = property_get_bool("debug.vendor.xpvk.keepstore", 0);	/* to compare: read-only depth is stored as the app says */
 	xp_keep_on = property_get_bool("debug.vendor.xpvk.keep", 1);
 	g_norobust = property_get_bool("debug.vendor.xpvk.norobust", 1);
@@ -912,7 +929,9 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 		xp_dev.CreateInstance = xp_CreateInstance;
 		xp_dev.GetInstanceProcAddr = xp_GetInstanceProcAddr;
 	} else ALOGI("disabled by persist.vendor.xpvk.disable: real driver entry points");
+	g_open_refs = 1;
 	*out = &xp_dev.common;
+	pthread_mutex_unlock(&g_open_lock);
 	return 0;
 }
 
