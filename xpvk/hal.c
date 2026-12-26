@@ -505,6 +505,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	if (!d->DestroySamplerYcbcrConversion) d->DestroySamplerYcbcrConversion = (PFN_vkDestroySamplerYcbcrConversion)gdpa(*out, "vkDestroySamplerYcbcrConversionKHR");
 	if (!d->CmdBeginRendering) d->CmdBeginRendering = (PFN_vkCmdBeginRendering)gdpa(*out, "vkCmdBeginRenderingKHR");
 	if (!d->CmdEndRendering) d->CmdEndRendering = (PFN_vkCmdEndRendering)gdpa(*out, "vkCmdEndRenderingKHR");
+	if (!d->GetDeviceImageMemoryRequirements) d->GetDeviceImageMemoryRequirements = (PFN_vkGetDeviceImageMemoryRequirements)gdpa(*out, "vkGetDeviceImageMemoryRequirementsKHR");
 	if (!d->CreateRenderPass2) d->CreateRenderPass2 = (PFN_vkCreateRenderPass2)gdpa(*out, "vkCreateRenderPass2KHR");
 	if (!d->CmdBeginRenderPass2) d->CmdBeginRenderPass2 = (PFN_vkCmdBeginRenderPass2)gdpa(*out, "vkCmdBeginRenderPass2KHR");
 	if (!d->CmdNextSubpass2) d->CmdNextSubpass2 = (PFN_vkCmdNextSubpass2)gdpa(*out, "vkCmdNextSubpass2KHR");
@@ -615,7 +616,7 @@ static int hook_unneeded(const xp_device *d, const char *n)
 	    !strcmp(n, "vkDestroyImage") || (!strcmp(n, "vkCreateImageView") && !d->degamma) || !strcmp(n, "vkDestroyImageView"))
 		return !d->local_read && !d->passes;
 	if (!strncmp(n, "vkCmdDrawMulti", 14)) return !d->mdraw;
-	if (!strcmp(n, "vkCreateImage")) return !d->local_read && !d->passes && !d->compctl && !d->ilock && !d->floop;
+	if (!strcmp(n, "vkCreateImage")) return !xp_tile_on && !d->local_read && !d->passes && !d->compctl && !d->ilock && !d->floop;
 	if (!strcmp(n, "vkCreateQueryPool") || !strcmp(n, "vkDestroyQueryPool") || !strcmp(n, "vkCmdBeginQueryIndexedEXT") || !strcmp(n, "vkCmdEndQueryIndexedEXT"))
 		return !d->ext_pgq;
 	return 0;
@@ -646,6 +647,7 @@ static PFN_vkVoidFunction device_proc(VkDevice dev, const char *name)
 	if (!real && !w) return NULL;	/* do not expose what the driver does not have */
 	if (!w) w = xp_ext_device_proc(name);
 	if (!w) w = xp_lr_proc(name);
+	if (!w) w = xp_tile_proc(name);
 	if (!w) w = xp_virt_proc(name);
 	if (!w) w = xp_sets_proc(name);
 	if (!w && d->dbuf) w = xp_dbuf_proc(name);
@@ -787,6 +789,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
 	g_keepstore = property_get_bool("debug.vendor.xpvk.keepstore", 0);	/* to compare: read-only depth is stored as the app says */
 	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1);
+	xp_tile_on = !!property_get_bool("debug.vendor.xpvk.alias", 1);
 	g_log = property_get_bool("debug.vendor.xpvk.log", 0); g_prof = property_get_bool("debug.vendor.xpvk.prof", 0);
 	property_get("debug.vendor.xpvk.raw", g_raw[0], ""); property_get("debug.vendor.xpvk.raw1", g_raw[1], ""); property_get("debug.vendor.xpvk.raw2", g_raw[2], ""); g_rawf = property_get_int32("debug.vendor.xpvk.rawf", 0);
 	g_rt = xp_a6xx_ok && (property_get_bool("persist.vendor.xpvk.rt", 0) || property_get_bool("debug.vendor.xpvk.rt", 0));

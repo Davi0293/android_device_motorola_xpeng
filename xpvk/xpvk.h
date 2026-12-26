@@ -49,7 +49,7 @@ void *xp_map_del(xp_map *m, uint64_t k);
 	X(BindBufferMemory) X(CmdPipelineBarrier) X(CmdUpdateBuffer) X(CmdCopyBuffer) X(CmdDispatch) X(CmdDispatchIndirect) X(CreateBufferView) X(DestroyBufferView) X(MapMemory) X(GetDeviceProcAddr) X(CreateQueryPool) X(DestroyQueryPool) X(CmdBeginQuery) X(CmdEndQuery) X(CmdResetQueryPool)
 #define XP_DEVICE_FUNCS_OPT(X) \
 	X(CmdPushDescriptorSet) X(CmdPushDescriptorSetWithTemplate) X(GetDeviceBufferMemoryRequirements) \
-	X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT) X(GetDescriptorSetLayoutSupport) \
+	X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT) X(GetDescriptorSetLayoutSupport) X(GetDeviceImageMemoryRequirements) \
 	X(CmdBeginRendering) X(CmdEndRendering) X(CmdBeginRenderPass) X(CmdEndRenderPass) X(CreateRenderPass2) X(DestroyRenderPass) \
 	X(CreateFramebuffer) X(DestroyFramebuffer) X(CreateImage) X(DestroyImage) X(CreateImageView) X(DestroyImageView) \
 	X(CmdSetRenderingAttachmentLocations) X(CmdSetRenderingInputAttachmentIndices) X(CmdSetColorWriteEnableEXT) X(CreatePipelineCache) X(DestroyPipelineCache) \
@@ -165,6 +165,12 @@ void xp_lr_device_init(xp_device *d, const VkDeviceCreateInfo *ci);
 void xp_lr_device_destroy(xp_device *d);
 /* 1 if the SPIR-V module declares subpass-data images (input attachments) */
 int xp_spv_reads_subpass(const uint32_t *code, size_t nwords);
+
+/* tile.c: images kept out of the linear layout */
+typedef struct { VkImageCreateInfo ci; } xp_tile_own;
+extern int xp_tile_on;	/* 1: VK_IMAGE_CREATE_ALIAS_BIT */
+const VkImageCreateInfo *xp_tile_image(const VkImageCreateInfo *ci, xp_tile_own *o);	/* what to create instead, or ci itself */
+PFN_vkVoidFunction xp_tile_proc(const char *name);
 
 /* yuv.c: VK_QCOM_ycbcr_degamma */
 PFN_vkVoidFunction xp_yuv_proc(const char *name);
