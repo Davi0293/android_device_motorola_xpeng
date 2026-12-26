@@ -75,6 +75,7 @@ uint32_t spv_const_u32(spv_mod *m, spv_edit *e, uint32_t v);
 
 /* Passes. Each returns 1 if it changed the module (out/outn set, malloc'd), 0 if nothing to do, <0 on error. */
 int xpvk_lower_8bit(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_atomic64(const uint32_t *code, size_t nwords, uint64_t locks, uint32_t **out, size_t *outn);	/* spv_at64.c */
 int xpvk_lower_small(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_coord(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);

@@ -230,6 +230,7 @@ uint32_t xpvk_caps(const uint32_t *code, size_t n)
 		case 4449: case 4450: r |= XPC_8BIT | XPC_SMALL; break;	/* UniformAndStorageBuffer8BitAccess, StoragePushConstant8 */
 		case 4434: case 4435: case 4436: r |= XPC_SMALL; break;	/* UniformAndStorageBuffer16BitAccess, StoragePushConstant16, StorageInputOutput16 */
 		case 11: r |= XPC_INT64; break;	/* Int64 */
+		case 12: r |= XPC_AT64; break;	/* Int64Atomics */
 		case 4427: r |= XPC_DRAWPARAMS; break;	/* DrawParameters: nothing to repair, see xpvk_reads_draw_index */
 		case 5629: r |= XPC_EXPECT; break;	/* ExpectAssumeKHR */
 		case 4472: r |= XPC_RAYQUERY; break;	/* RayQueryKHR */

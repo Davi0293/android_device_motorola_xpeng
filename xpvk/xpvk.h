@@ -65,6 +65,7 @@ typedef struct xp_device {
 #undef X
 	VkPhysicalDeviceMemoryProperties memprops;
 	VkDeviceSize ubo_align;
+	VkBuffer at64_buf; VkDeviceMemory at64_mem; uint64_t at64;	/* the locks of 64-bit atomics and their address (spv_at64.c) */
 	int std_ubo_layout;	/* uniformBufferStandardLayout enabled (needed by the push-constant buffer) */
 	int scalar_layout;	/* scalarBlockLayout enabled by the app */
 	atomic_int virt;	/* a virtual pipeline layout exists: command-buffer tracking is on */
@@ -252,6 +253,7 @@ int xpvk_conservative(const uint32_t *vs, size_t vsn, const char *vs_entry, cons
 		      const float *viewport, float extra, int prov_last, int change_fs, int early, int cull, int *clip, uint32_t **gs_out, size_t *gs_outn, uint32_t **fs_out, size_t *fs_outn);
 
 /* a6xx.c: conditional rendering and primitive order, through the driver's own objects */
+extern int xp_at64;	/* spv_at64.c is on: 64-bit atomics */
 extern int xp_small;	/* spv_small.c is on: 8 and 16-bit uniforms, push constants, stage interfaces */
 extern int xp_matorder;	/* spv_mat.c is on */
 extern int xp_a6xx_ok;	/* the driver is the build whose offsets are known */
@@ -372,6 +374,7 @@ void xp_virt_device_destroy(xp_device *d);
 /* spv passes */
 #include "spv_caps.h"
 int xpvk_vattr(const uint32_t *code, size_t nwords, uint64_t have, uint32_t **out, size_t *outn);
+int xpvk_atomic64(const uint32_t *code, size_t nwords, uint64_t locks, uint32_t **out, size_t *outn);	/* spv_at64.c */
 int xpvk_lower_small(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_lower_8bit(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
