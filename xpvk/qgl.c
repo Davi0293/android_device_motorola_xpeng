@@ -1,5 +1,6 @@
-// Driver settings for tests: debug.vendor.xpvk.qgl (and qgl1) = "0x788644e5=2,0x..." are read by the driver as if they were at the start of its
-// qgl_config.txt. debug.vendor.xpvk.driver_app limits it to processes with that text in their name. Without the property nothing is touched.
+// Driver settings for tests: debug.vendor.xpvk.qgl (and qgl1) = "0x788644e5=2,0x..." are read by the driver as if they were at the end of its
+// qgl_config.txt, so they also win over a line that is already there. debug.vendor.xpvk.driver_app limits it to processes with that text in their name. Without the property nothing is touched.
+// debug.vendor.xpvk.trace="SEC:N": N submits to the GPU, SEC seconds after the first, go to Android/data/APP/files/xpvk/trace.txt, if the image has hw/xpvk.trace.so (tools/xpvk-test/cmdtrace.c).
 // The driver's own fopen is redirected in its import table; the numbers come from tools/adreno-setting-hash.py.
 #define _GNU_SOURCE
 #define LOG_TAG "xpvk"
@@ -11,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "xpvk.h"
 
@@ -20,14 +22,23 @@ static FILE *qgl_fopen(const char *path, const char *mode)
 {
 	FILE *f = fopen(path, mode); size_t n = strlen(path), k = strlen("qgl_config.txt");
 	if (!f || n < k || strcmp(path + n - k, "qgl_config.txt")) return f;
-	size_t cap = strlen(g_extra) + (1 << 16), len = strlen(g_extra); char *b = malloc(cap); if (!b) return f;
-	memcpy(b, g_extra, len); len += fread(b + len, 1, cap - len, f);
+	size_t x = strlen(g_extra), cap = x + (1 << 16), len; char *b = malloc(cap + 1); if (!b) return f;
+	len = fread(b, 1, cap - x, f); b[len++] = '\n'; memcpy(b + len, g_extra, x); len += x;	/* at the end: the last line for a setting counts */
 	int fd = memfd_create("qgl_config", MFD_CLOEXEC); FILE *m = fd < 0 ? NULL : fdopen(fd, "w+"); if (!m) { free(b); rewind(f); return f; }	/* a real file: the driver asks for its size */
 	fwrite(b, 1, len, m); fflush(m); rewind(m); free(b); fclose(f); ALOGI("driver settings added: %s", g_extra); return m;
 }
 
+static void trace_init(void)
+{
+	char v[PROPERTY_VALUE_MAX], app[200] = "", n[300]; int sec = 0, cnt = 0; property_get("debug.vendor.xpvk.trace", v, ""); if (sscanf(v, "%d:%d", &sec, &cnt) != 2 || cnt < 1) return;
+	FILE *f = fopen("/proc/self/cmdline", "r"); if (f) { if (!fgets(app, sizeof app, f)) app[0] = 0; fclose(f); }
+	void *h = dlopen("xpvk.trace.so", RTLD_NOW); void (*go)(const char *, int, int) = h ? (void (*)(const char *, int, int))dlsym(h, "xp_trace") : NULL; if (!go || !app[0]) { ALOGE("trace: %s", h ? "no xp_trace" : dlerror()); return; }
+	snprintf(n, sizeof n, "/sdcard/Android/data/%s/files/xpvk", app); mkdir(n, 0770); strcat(n, "/trace.txt"); go(n, sec, cnt); ALOGI("trace: %d submits after %d s to %s", cnt, sec, n);
+}
+
 void xp_qgl_init(void *base)
 {
+	trace_init();
 	char a[PROPERTY_VALUE_MAX], b[PROPERTY_VALUE_MAX]; property_get("debug.vendor.xpvk.qgl", a, ""); property_get("debug.vendor.xpvk.qgl1", b, "");
 	if (!a[0] && !b[0]) return;
 	snprintf(g_extra, sizeof g_extra, "%s%s%s\n", a, a[0] && b[0] ? "," : "", b); for (char *p = g_extra; *p; p++) if (*p == ',') *p = '\n';
