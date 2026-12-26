@@ -75,6 +75,10 @@ typedef struct { _Atomic(uintptr_t) key; xp_device *_Atomic dev; } kc_ent;
 static kc_ent g_kc_cmd[XP_KC], g_kc_dev[XP_KC];
 static atomic_int g_kc_off;
 static pthread_mutex_t g_kc_lock = PTHREAD_MUTEX_INITIALIZER;
+/* The first two of g_kc_cmd once more, for the hot hooks to compare in line. Nearly every game has two devices: its own
+ * and the one Android draws the app's menus with, in the same process. debug.vendor.xpvk.twodev=0: not used */
+xp_two g_xp_two[2] __attribute__((aligned(64)));
+static int g_twodev = 1;
 
 static inline xp_device *kc_get(kc_ent *t, uintptr_t k)
 {
@@ -89,16 +93,23 @@ static void kc_put(kc_ent *t, uintptr_t k, xp_device *d)
 	int slot = -1;
 	for (int i = 0; i < XP_KC; i++) {
 		uintptr_t ki = atomic_load(&t[i].key);
-		if (ki == k) { if (atomic_load(&t[i].dev) != d) atomic_store(&g_kc_off, 1); slot = -2; break; }
+		if (ki == k) {
+			if (atomic_load(&t[i].dev) != d) { atomic_store(&g_kc_off, 1); for (int j = 0; j < 2; j++) atomic_store(&g_xp_two[j].key, 0); }
+			slot = -2; break;
+		}
 		if (!ki && slot == -1) slot = i;
 	}
 	if (slot >= 0) { atomic_store_explicit(&t[slot].dev, d, memory_order_relaxed); atomic_store_explicit(&t[slot].key, k, memory_order_release); }
+	if (t == g_kc_cmd && slot >= 0 && slot < 2 && g_twodev && !atomic_load(&g_kc_off)) {
+		atomic_store_explicit(&g_xp_two[slot].dev, d, memory_order_relaxed); atomic_store_explicit(&g_xp_two[slot].key, k, memory_order_release);
+	}
 	pthread_mutex_unlock(&g_kc_lock);
 }
 
 static void kc_drop(xp_device *d)
 {
 	pthread_mutex_lock(&g_kc_lock);
+	for (int i = 0; i < 2; i++) if (atomic_load(&g_xp_two[i].dev) == d) { atomic_store(&g_xp_two[i].key, 0); atomic_store(&g_xp_two[i].dev, NULL); }
 	for (int i = 0; i < XP_KC; i++) {
 		if (atomic_load(&g_kc_cmd[i].dev) == d) { atomic_store(&g_kc_cmd[i].key, 0); atomic_store(&g_kc_cmd[i].dev, NULL); }
 		if (atomic_load(&g_kc_dev[i].dev) == d) { atomic_store(&g_kc_dev[i].key, 0); atomic_store(&g_kc_dev[i].dev, NULL); }
@@ -106,7 +117,7 @@ static void kc_drop(xp_device *d)
 	pthread_mutex_unlock(&g_kc_lock);
 }
 
-/* The device when exactly one exists (nearly every app): every handle then belongs to it, so the hot command hooks find
+/* The device when exactly one exists: every handle then belongs to it, so the hot command hooks find
  * it with a single load. Changed under g_dl_lock before a second device's handles reach the app and before a destroyed
  * device is freed. */
 _Atomic(xp_device *) g_xp_one;
@@ -789,6 +800,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	if (r) return r;
 	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
 	g_keepstore = property_get_bool("debug.vendor.xpvk.keepstore", 0);	/* to compare: read-only depth is stored as the app says */
+	g_twodev = property_get_bool("debug.vendor.xpvk.twodev", 1);
 	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1);
 	int fmts = property_get_int32("debug.vendor.xpvk.fmtlist", 2); xp_tile_on = !!property_get_bool("debug.vendor.xpvk.alias", 1) | (fmts > 1 ? 6 : fmts == 1 ? 2 : 0);
 	g_log = property_get_bool("debug.vendor.xpvk.log", 0); g_prof = property_get_bool("debug.vendor.xpvk.prof", 0);

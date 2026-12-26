@@ -137,6 +137,16 @@ xp_device *xp_dev_of(VkDevice d);
 xp_device *xp_dev_of_cmd(VkCommandBuffer c);
 /* hal.c: the device when exactly one exists, else NULL (the per-draw hooks' fast path) */
 extern _Atomic(xp_device *) g_xp_one __attribute__((visibility("hidden")));
+/* ... and with two devices the loader's word of each one's command buffers. key 0: none (a word is never 0) */
+typedef struct { _Atomic(uintptr_t) key; xp_device *_Atomic dev; } xp_two;
+extern xp_two g_xp_two[2] __attribute__((visibility("hidden")));
+static inline xp_device *xp_dev_hot(VkCommandBuffer c)
+{
+	xp_device *d = atomic_load_explicit(&g_xp_one, memory_order_acquire); if (__builtin_expect(!!d, 1)) return d;
+	uintptr_t k = *(const uintptr_t *)c;
+	for (int i = 0; i < 2; i++) if (atomic_load_explicit(&g_xp_two[i].key, memory_order_acquire) == k) return atomic_load_explicit(&g_xp_two[i].dev, memory_order_relaxed);
+	return NULL;
+}
 void xp_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 xp_instance *xp_inst_of_pd(VkPhysicalDevice pd);

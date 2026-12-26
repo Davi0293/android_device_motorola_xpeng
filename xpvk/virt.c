@@ -1754,10 +1754,10 @@ static __attribute__((noinline)) void push_desc_tmpl_slow(VkCommandBuffer c, VkD
 }
 
 /* ---- the per-draw hooks ----
- * Fast path: with one device (g_xp_one) and nothing of the device's needing command-buffer tracking, straight to the
+ * Fast path: with one or two devices (xp_dev_hot) and nothing of the device's needing command-buffer tracking, straight to the
  * driver. These compile to a few loads and a tail branch with no stack frame; anything else goes to the *_slow
  * functions above, which do the full lookup. */
-#define XP_FAST(cond) xp_device *d = atomic_load_explicit(&g_xp_one, memory_order_acquire); \
+#define XP_FAST(cond) xp_device *d = xp_dev_hot(c); \
 	if (__builtin_expect(d && !atomic_load_explicit(&d->virt, memory_order_relaxed) && (cond), 1))
 
 static VKAPI_ATTR void VKAPI_CALL xp_CmdBindDescriptorSets(VkCommandBuffer c, VkPipelineBindPoint bp, VkPipelineLayout layout, uint32_t first, uint32_t n,
