@@ -5,9 +5,11 @@
 // - Adding, subtracting and the bit operations whose result nobody reads, in storage buffers and buffers by address: two 32-bit atomics (the carry of the lower half goes into
 //   the upper one). No lock, no loop. Only if the shader has no other kind of 64-bit atomic there, since a lock does not keep these out.
 // - Everything else reads, computes and writes under a lock picked by the place in memory: one of 4096 words in a buffer of the device (its address is a constant in the shader),
-//   for shared memory one of 64 words in shared memory. Lanes of a wave that lose try again. The loop goes on until all lanes of the wave are through: with an end per lane
-//   863.1 moves the locked part behind the loop, where the GPU has whoever got the lock wait for the lanes that want it. TURNS ends it in any case: nothing here can hang the GPU.
-// - Minimum, maximum, and, or: where the value read shows that nothing would change, that is all (depth buffers in compute shaders mostly lose).
+//   for shared memory one of 64 words in shared memory. A volatile load checks the lock before the compare-exchange; when all active lanes want the same lock, one elected lane
+//   acquires it once and runs the wave's lanes in turn under it (otherwise all try in parallel on turn 0, one per wave on retries), avoiding UCHE atomic saturation across SPs.
+//   The loop goes on until all lanes of the wave are through: with an end per lane 863.1 moves the locked part behind the loop, where the GPU has whoever got the lock wait for
+//   the lanes that want it. TURNS ends it in any case: nothing here can hang the GPU.
+// - Minimum, maximum, and, or, and relaxed-unequal compare-exchange: where the value read shows nothing would change, that is all (and no-op writes inside the lock are skipped).
 // Helper pixels do nothing. A pointer that is not an access chain of a variable or an address is left alone.
 #include "spv.h"
 #include <stdlib.h>
@@ -146,28 +148,64 @@ static void rewrite(C *c, int i, uint32_t p, uint32_t t)
 			uint32_t base = op2(c, b, SpvOpBitwiseOr, u, op1(c, b, SpvOpUConvert, u, k32(c, c->locks_lo)), op2(c, b, SpvOpShiftLeftLogical, u, op1(c, b, SpvOpUConvert, u, k32(c, c->locks_hi)), k32(c, 32)));
 			spv_emitv(b, OP_ConvertUToPtr, 3, c->ptr_lock, lk, op2(c, b, SpvOpIAdd, u, base, op1(c, b, SpvOpUConvert, u, hash)));
 		}
-		uint32_t head = id(c), body = id(c), try_ = id(c), take = 0, crit = id(c), lost = id(c), seen = 0, skip = id(c), cont = id(c), merge = id(c), out = id(c), from = entry, snap = 0;
+		uint32_t head = id(c), body = id(c), try_ = id(c), take = 0, peek = id(c), cas = id(c), nope = id(c), lost = id(c), crit_in = id(c), bhead = id(c), bbody = id(c), btry = id(c), crit = id(c), bsin = id(c), bskip = id(c), bcont = id(c), bmerge = id(c), unlock = id(c), crit_out = id(c), after = id(c), seen = 0, skip = id(c), cont = id(c), merge = id(c), out = id(c), from = entry, snap = 0;
 #define LOAD(r) do { if (al) spv_emitv(b, SpvOpLoad, 5, t, r, q, vol, 8); else spv_emitv(b, SpvOpLoad, 4, t, r, q, vol); } while (0)
-		uint32_t less = op == OP_AtomicSMin ? OP_SLessThan : op == OP_AtomicUMin ? OP_ULessThan : op == OP_AtomicSMax ? OP_SGreaterThan : op == OP_AtomicUMax ? OP_UGreaterThan : 0; int look = less || op == OP_AtomicAnd64 || op == OP_AtomicOr64;
+		uint32_t less = op == OP_AtomicSMin ? OP_SLessThan : op == OP_AtomicUMin ? OP_ULessThan : op == OP_AtomicSMax ? OP_SGreaterThan : op == OP_AtomicUMax ? OP_UGreaterThan : 0, usem = 0;
+		int cas_look = op == OP_AtomicCompareExchange && spv_const_value(c->m, s->w[6], &usem) && !(usem & 0x1a), look = less || op == OP_AtomicAnd64 || op == OP_AtomicOr64 || cas_look;
 		if (c->helper) { uint32_t hp = op1(c, b, SpvOpLoad, c->bool_, c->helper), go = id(c); spv_emitv(b, OP_SelectionMerge, 2, out, 0); spv_emitv(b, OP_BranchConditional, 3, hp, out, go); spv_emitv(b, SpvOpLabel, 1, go); from = go; }
 		uint32_t n = id(c), n1 = id(c), done = id(c), done1 = id(c), was = id(c), res = id(c), got = id(c), old = id(c), scope = sc == SC_Workgroup ? k32(c, 2) : c->scope, mem = k32(c, (sc == SC_Workgroup ? 0x108 : 0x48) | (c->vmm ? 0x6000 : 0));	/* AcquireRelease and the memory: shared, or buffers */
 		spv_emitv(b, OP_Branch, 1, head); spv_emitv(b, SpvOpLabel, 1, head); spv_emitv(b, OP_Phi, 6, c->u32, n, c->k0, from, n1, cont); spv_emitv(b, OP_Phi, 6, c->bool_, done, c->no, from, done1, cont); spv_emitv(b, OP_Phi, 6, t, was, zero, from, res, cont);
 		spv_emitv(b, OP_LoopMerge, 3, merge, cont, 0); spv_emitv(b, OP_Branch, 1, body); spv_emitv(b, SpvOpLabel, 1, body); spv_emitv(b, OP_SelectionMerge, 2, skip, 0); spv_emitv(b, OP_BranchConditional, 3, done, skip, try_); spv_emitv(b, SpvOpLabel, 1, try_);
 		if (look) {	/* without the lock: is there anything to do? In every turn, since others change it meanwhile: of n lanes with random values about ln n write */
-			snap = id(c); take = id(c); seen = id(c); LOAD(snap); uint32_t some = less ? op2(c, b, less, c->bool_, val, snap) : op2(c, b, OP_INotEqual, c->bool_, op2(c, b, op == OP_AtomicOr64 ? SpvOpBitwiseOr : SpvOpBitwiseAnd, t, snap, val), snap);
+			snap = id(c); take = id(c); seen = id(c); LOAD(snap);
+			uint32_t some = less ? op2(c, b, less, c->bool_, val, snap) : cas_look ? op2(c, b, OP_IEqual, c->bool_, snap, cmp) : op2(c, b, OP_INotEqual, c->bool_, op2(c, b, op == OP_AtomicOr64 ? SpvOpBitwiseOr : SpvOpBitwiseAnd, t, snap, val), snap);
 			spv_emitv(b, OP_SelectionMerge, 2, seen, 0); spv_emitv(b, OP_BranchConditional, 3, some, take, seen); spv_emitv(b, SpvOpLabel, 1, take);
 		}
-		spv_emitv(b, OP_AtomicCompareExchange, 8, c->u32, got, lk, scope, c->k0, c->k0, c->k1, c->k0); uint32_t mine = op2(c, b, OP_IEqual, c->bool_, got, c->k0); spv_emitv(b, OP_SelectionMerge, 2, lost, 0); spv_emitv(b, OP_BranchConditional, 3, mine, crit, lost);
-		spv_emitv(b, SpvOpLabel, 1, crit); spv_emitv(b, OP_MemoryBarrier, 2, scope, mem); LOAD(old);
-		uint32_t nv = val, y;
-		if (less || op == OP_AtomicCompareExchange) { y = less ? op2(c, b, less, c->bool_, val, old) : op2(c, b, OP_IEqual, c->bool_, old, cmp); nv = id(c); spv_emitv(b, OP_Select, 5, t, nv, y, val, old); }
-		else if (op == OP_AtomicIAdd || op == OP_AtomicIIncrement) nv = op2(c, b, SpvOpIAdd, t, old, val);
-		else if (op == OP_AtomicISub || op == OP_AtomicIDecrement) nv = op2(c, b, OP_ISub, t, old, val);
-		else if (op >= OP_AtomicAnd64) nv = op2(c, b, op == OP_AtomicAnd64 ? SpvOpBitwiseAnd : op == OP_AtomicOr64 ? SpvOpBitwiseOr : OP_BitwiseXor, t, old, val);
-		if (op != OP_AtomicLoad) { if (al) spv_emitv(b, SpvOpStore, 4, q, nv, vol, 8); else spv_emitv(b, SpvOpStore, 3, q, nv, vol); }
-		spv_emitv(b, OP_MemoryBarrier, 2, scope, mem); spv_emitv(b, OP_AtomicStore, 4, lk, scope, c->k0, c->k0); spv_emitv(b, OP_Branch, 1, lost);
-		uint32_t r1 = id(c), d1 = mine, at = lost; spv_emitv(b, SpvOpLabel, 1, lost); spv_emitv(b, OP_Phi, 6, t, r1, old, crit, zero, look ? take : try_);
-		if (look) { uint32_t r2 = id(c); d1 = id(c); at = seen; spv_emitv(b, OP_Branch, 1, seen); spv_emitv(b, SpvOpLabel, 1, seen); spv_emitv(b, OP_Phi, 6, t, r2, r1, lost, snap, try_); spv_emitv(b, OP_Phi, 6, c->bool_, d1, mine, lost, c->yes, try_); r1 = r2; }
+		uint32_t same = op2(c, b, 336 /* GroupNonUniformAllEqual */, c->bool_, k32(c, 3), hash);
+		uint32_t el = id(c); spv_emitv(b, 333 /* GroupNonUniformElect */, 3, c->bool_, el, k32(c, 3));
+		uint32_t go_try = op2(c, b, 166 /* LogicalOr */, c->bool_, el, op2(c, b, 167 /* LogicalAnd */, c->bool_, op2(c, b, OP_IEqual, c->bool_, n, c->k0), op1(c, b, 168 /* LogicalNot */, c->bool_, same)));
+		spv_emitv(b, OP_SelectionMerge, 2, lost, 0); spv_emitv(b, OP_BranchConditional, 3, go_try, peek, lost);
+		spv_emitv(b, SpvOpLabel, 1, peek);
+		uint32_t lv = id(c), lvol = (sc == SC_Workgroup ? 1 : 3) | (c->vmm ? 0x20 : 0);
+		if (sc == SC_Workgroup) spv_emitv(b, SpvOpLoad, 4, c->u32, lv, lk, lvol); else spv_emitv(b, SpvOpLoad, 5, c->u32, lv, lk, lvol, 4);
+		uint32_t free = op2(c, b, OP_IEqual, c->bool_, lv, c->k0); spv_emitv(b, OP_SelectionMerge, 2, nope, 0); spv_emitv(b, OP_BranchConditional, 3, free, cas, nope);
+		spv_emitv(b, SpvOpLabel, 1, cas);
+		spv_emitv(b, OP_AtomicCompareExchange, 8, c->u32, got, lk, scope, c->k0, c->k0, c->k1, c->k0); uint32_t mine = op2(c, b, OP_IEqual, c->bool_, got, c->k0); spv_emitv(b, OP_Branch, 1, nope);
+		uint32_t m_peek = id(c), m_lost = id(c); spv_emitv(b, SpvOpLabel, 1, nope); spv_emitv(b, OP_Phi, 6, c->bool_, m_peek, mine, cas, c->no, peek); spv_emitv(b, OP_Branch, 1, lost);
+		spv_emitv(b, SpvOpLabel, 1, lost); spv_emitv(b, OP_Phi, 6, c->bool_, m_lost, m_peek, nope, c->no, look ? take : try_);
+		uint32_t batch = op2(c, b, 167 /* LogicalAnd */, c->bool_, same, op2(c, b, 335 /* GroupNonUniformAny */, c->bool_, k32(c, 3), m_lost));
+		uint32_t enter = op2(c, b, 166 /* LogicalOr */, c->bool_, m_lost, batch);
+		spv_emitv(b, OP_SelectionMerge, 2, after, 0); spv_emitv(b, OP_BranchConditional, 3, enter, crit_in, after);
+		spv_emitv(b, SpvOpLabel, 1, crit_in); spv_emitv(b, OP_MemoryBarrier, 2, scope, mem); spv_emitv(b, OP_Branch, 1, bhead);
+		uint32_t bdone = id(c), bdone1 = id(c), bres = id(c), bres1 = id(c), br_in = id(c), bd_in = id(c);
+		spv_emitv(b, SpvOpLabel, 1, bhead); spv_emitv(b, OP_Phi, 6, c->bool_, bdone, c->no, crit_in, bdone1, bcont); spv_emitv(b, OP_Phi, 6, t, bres, zero, crit_in, bres1, bcont);
+		spv_emitv(b, OP_LoopMerge, 3, bmerge, bcont, 0); spv_emitv(b, OP_Branch, 1, bbody); spv_emitv(b, SpvOpLabel, 1, bbody); spv_emitv(b, OP_SelectionMerge, 2, bskip, 0); spv_emitv(b, OP_BranchConditional, 3, bdone, bskip, btry);
+		spv_emitv(b, SpvOpLabel, 1, btry);
+		uint32_t bel = id(c); spv_emitv(b, 333 /* GroupNonUniformElect */, 3, c->bool_, bel, k32(c, 3));
+		uint32_t turn = op2(c, b, 166 /* LogicalOr */, c->bool_, op1(c, b, 168 /* LogicalNot */, c->bool_, batch), bel);
+		spv_emitv(b, OP_SelectionMerge, 2, bsin, 0); spv_emitv(b, OP_BranchConditional, 3, turn, crit, bsin);
+		spv_emitv(b, SpvOpLabel, 1, crit); LOAD(old);
+		uint32_t nv = val, y, crit_end = crit;
+		if (less || op == OP_AtomicCompareExchange) {
+			y = less ? op2(c, b, less, c->bool_, val, old) : op2(c, b, OP_IEqual, c->bool_, old, cmp);
+			uint32_t dost = id(c), nost = id(c); spv_emitv(b, OP_SelectionMerge, 2, nost, 0); spv_emitv(b, OP_BranchConditional, 3, y, dost, nost);
+			spv_emitv(b, SpvOpLabel, 1, dost); if (al) spv_emitv(b, SpvOpStore, 4, q, val, vol, 8); else spv_emitv(b, SpvOpStore, 3, q, val, vol); spv_emitv(b, OP_MemoryBarrier, 2, scope, mem); spv_emitv(b, OP_Branch, 1, nost);
+			spv_emitv(b, SpvOpLabel, 1, nost); crit_end = nost;
+		} else {
+			if (op == OP_AtomicIAdd || op == OP_AtomicIIncrement) nv = op2(c, b, SpvOpIAdd, t, old, val);
+			else if (op == OP_AtomicISub || op == OP_AtomicIDecrement) nv = op2(c, b, OP_ISub, t, old, val);
+			else if (op >= OP_AtomicAnd64) nv = op2(c, b, op == OP_AtomicAnd64 ? SpvOpBitwiseAnd : op == OP_AtomicOr64 ? SpvOpBitwiseOr : OP_BitwiseXor, t, old, val);
+			if (op != OP_AtomicLoad) { if (al) spv_emitv(b, SpvOpStore, 4, q, nv, vol, 8); else spv_emitv(b, SpvOpStore, 3, q, nv, vol); spv_emitv(b, OP_MemoryBarrier, 2, scope, mem); }
+		}
+		spv_emitv(b, OP_Branch, 1, bsin);
+		spv_emitv(b, SpvOpLabel, 1, bsin); spv_emitv(b, OP_Phi, 6, t, br_in, old, crit_end, zero, btry); spv_emitv(b, OP_Phi, 6, c->bool_, bd_in, c->yes, crit_end, c->no, btry); spv_emitv(b, OP_Branch, 1, bskip);
+		spv_emitv(b, SpvOpLabel, 1, bskip); spv_emitv(b, OP_Phi, 6, t, bres1, br_in, bsin, bres, bbody); spv_emitv(b, OP_Phi, 6, c->bool_, bdone1, bd_in, bsin, c->yes, bbody); spv_emitv(b, OP_Branch, 1, bcont);
+		spv_emitv(b, SpvOpLabel, 1, bcont); uint32_t ball = op2(c, b, 334 /* GroupNonUniformAll */, c->bool_, k32(c, 3), bdone1); spv_emitv(b, OP_BranchConditional, 3, ball, bmerge, bhead);
+		spv_emitv(b, SpvOpLabel, 1, bmerge); spv_emitv(b, OP_MemoryBarrier, 2, scope, mem); spv_emitv(b, OP_SelectionMerge, 2, crit_out, 0); spv_emitv(b, OP_BranchConditional, 3, m_lost, unlock, crit_out);
+		spv_emitv(b, SpvOpLabel, 1, unlock); spv_emitv(b, OP_AtomicStore, 4, lk, scope, c->k0, c->k0); spv_emitv(b, OP_Branch, 1, crit_out);
+		spv_emitv(b, SpvOpLabel, 1, crit_out); spv_emitv(b, OP_Branch, 1, after);
+		uint32_t r1 = id(c), d1 = id(c), at = after; spv_emitv(b, SpvOpLabel, 1, after); spv_emitv(b, OP_Phi, 6, t, r1, bres1, crit_out, zero, lost); spv_emitv(b, OP_Phi, 6, c->bool_, d1, c->yes, crit_out, c->no, lost);
+		if (look) { uint32_t r2 = id(c), d2 = id(c); at = seen; spv_emitv(b, OP_Branch, 1, seen); spv_emitv(b, SpvOpLabel, 1, seen); spv_emitv(b, OP_Phi, 6, t, r2, r1, after, snap, try_); spv_emitv(b, OP_Phi, 6, c->bool_, d2, d1, after, c->yes, try_); r1 = r2; d1 = d2; }
 		spv_emitv(b, OP_Branch, 1, skip); spv_emitv(b, SpvOpLabel, 1, skip); spv_emitv(b, OP_Phi, 6, t, res, r1, at, was, body); spv_emitv(b, OP_Phi, 6, c->bool_, done1, d1, at, c->yes, body);
 		spv_emitv(b, OP_Branch, 1, cont); spv_emitv(b, SpvOpLabel, 1, cont); spv_emitv(b, SpvOpIAdd, 4, c->u32, n1, n, c->k1);
 		uint32_t all = op2(c, b, 334 /* GroupNonUniformAll */, c->bool_, k32(c, 3), done1), stop = op2(c, b, 166 /* LogicalOr */, c->bool_, all, op2(c, b, 174 /* UGreaterThanEqual */, c->bool_, n1, k32(c, TURNS)));
@@ -195,7 +233,9 @@ int xpvk_atomic64(const uint32_t *code, size_t nwords, uint64_t locks, uint32_t 
 	}
 	c.u32 = spv_type_int(&m, &e, 32, 0); c.u64 = spv_type_int(&m, &e, 64, 0); c.bool_ = find(&c, SpvOpTypeBool, 2, 0, 0); c.k0 = k32(&c, 0); c.k1 = k32(&c, 1); c.vmm = model >= 0 && m.ins[model].w[2] == 3; c.scope = c.vmm ? k32(&c, 5) : c.k1;	/* the Vulkan memory model wants its own scope and words */
 	if (wg || !c.split) {
-		int vote = 0; for (int i = 0; i < m.first_type; i++) vote |= SPV_OP(m.ins[i]) == SpvOpCapability && m.ins[i].w[1] == 62; if (!vote) spv_emitv(&e.caps, SpvOpCapability, 1, 62);	/* GroupNonUniformVote */
+		int gbasic = 0, vote = 0; for (int i = 0; i < m.first_type; i++) if (SPV_OP(m.ins[i]) == SpvOpCapability) { gbasic |= m.ins[i].w[1] == 61; vote |= m.ins[i].w[1] == 62; }
+		if (!gbasic) spv_emitv(&e.caps, SpvOpCapability, 1, 61);	/* GroupNonUniform */
+		if (!vote) spv_emitv(&e.caps, SpvOpCapability, 1, 62);	/* GroupNonUniformVote */
 		if (m.hdr[1] < 0x00010300) m.hdr[1] = 0x00010300; c.yes = id(&c); c.no = id(&c); spv_emitv(&e.globals, 41 /* ConstantTrue */, 2, c.bool_, c.yes); spv_emitv(&e.globals, 42, 2, c.bool_, c.no);
 	}
 	if (buf && !c.split) {
@@ -205,9 +245,9 @@ int xpvk_atomic64(const uint32_t *code, size_t nwords, uint64_t locks, uint32_t 
 			if (model >= 0) spv_emitv(&e.repl[model], OP_MemoryModel, 2, 5348, m.ins[model].w[2]);
 		}
 	}
-	if (wg) { uint32_t a = id(&c), n64 = k32(&c, LOCAL); spv_emitv(&e.globals, SpvOpTypeArray, 3, a, c.u32, n64); uint32_t pa = ptr(&c, SC_Workgroup, a), z = find(&c, OP_ConstantNull, 3, a, 0); c.wg = id(&c); spv_emitv(&e.globals, SpvOpVariable, 4, pa, c.wg, SC_Workgroup, z); c.ptr_wg = ptr(&c, SC_Workgroup, c.u32); if (m.hdr[1] >= 0x00010400) e.iface[e.niface++] = c.wg; }
+	if (wg) { uint32_t a = id(&c), n64 = k32(&c, LOCAL); spv_emitv(&e.globals, SpvOpTypeArray, 3, a, c.u32, n64); uint32_t pa = ptr(&c, SC_Workgroup, a), z = find(&c, OP_ConstantNull, 3, a, 0); c.wg = id(&c); spv_emitv(&e.globals, SpvOpVariable, 4, pa, c.wg, SC_Workgroup, z); c.ptr_wg = ptr(&c, SC_Workgroup, c.u32); if (m.hdr[1] >= 0x00010400 && e.niface < 64) e.iface[e.niface++] = c.wg; }
 	if (c.frag && buf && !c.split) for (int i = 0; i < m.first_type; i++) { const spv_inst *s = &m.ins[i]; if (SPV_OP(*s) == SpvOpDecorate && SPV_WC(*s) == 4 && s->w[2] == 11 && s->w[3] == 23) c.helper = s->w[1]; }
-	if (c.frag && buf && !c.split && !c.helper) { c.ptr_helper = ptr(&c, SC_Input, c.bool_); c.helper = id(&c); spv_emitv(&e.globals, SpvOpVariable, 3, c.ptr_helper, c.helper, SC_Input); spv_emitv(&e.annots, SpvOpDecorate, 3, c.helper, 11, 23 /* HelperInvocation */); e.iface[e.niface++] = c.helper; }
+	if (c.frag && buf && !c.split && !c.helper) { c.ptr_helper = ptr(&c, SC_Input, c.bool_); c.helper = id(&c); spv_emitv(&e.globals, SpvOpVariable, 3, c.ptr_helper, c.helper, SC_Input); spv_emitv(&e.annots, SpvOpDecorate, 3, c.helper, 11, 23 /* HelperInvocation */); if (e.niface < 64) e.iface[e.niface++] = c.helper; }
 	for (int i = m.first_fn; i < m.nins && !c.bad; i++) if (atomic64(&c, &m.ins[i], &p, &t) && spv_def(&m, p)) rewrite(&c, i, p, t);
 	if (!c.bad) { int z = m.nins - 1; spv_emit(&e.repl[z], SPV_OP(m.ins[z]), (int)SPV_WC(m.ins[z]) - 1, m.ins[z].w + 1); spv_buf *b = &e.repl[z]; b->w = realloc(b->w, (b->n + c.fn.n) * 4); memcpy(b->w + b->n, c.fn.w, c.fn.n * 4); b->n = b->cap = b->n + c.fn.n; spv_write(&m, &e, out, outn); r = 1; }
 end:
