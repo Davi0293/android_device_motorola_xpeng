@@ -321,6 +321,7 @@ void xp_dyn_forget(void *p);
 void xp_update_sets(xp_device *d, uint32_t nw, const VkWriteDescriptorSet *w, uint32_t nc, const VkCopyDescriptorSet *c);
 void xp_bind_dynamic(xp_device *d, VkCommandBuffer c, VkPipelineBindPoint bp, VkPipelineLayout layout, uint32_t first, uint32_t n, const VkDescriptorSet *sets, uint32_t ndyn, const uint32_t *dyn);
 PFN_vkVoidFunction xp_sets_proc(const char *name);
+VkDescriptorSet *xp_a6xx_bound_sets(VkCommandBuffer c, int bp);	/* a6xx.c */
 void xp_virt_device_init(xp_device *d);
 void xp_virt_device_destroy(xp_device *d);
 

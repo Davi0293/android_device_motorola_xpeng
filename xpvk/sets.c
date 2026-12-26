@@ -6,6 +6,11 @@
 // - Dynamic offsets: the driver copies the set to the command buffer's memory, then reads the address back from there to
 //   add the offset (200 ns per bind). Here the copy is made with the offset already in it, and bound like a set without
 //   dynamic buffers. Sets with dynamic storage buffers stay with the driver.
+//   Input attachments: at the end of a render pass the driver writes where they were (tile memory) into the sets its
+//   draws used. For each draw it noted the handle and the CPU address of the set. If that address is not the set's own it
+//   is taken for such a copy and written to; if it is, the set is changed instead. So the copy's address has to be given,
+//   and the handle noted has to stay the app's: our object is another set's by then. (3DMark Wild Life, 2026-12-25: a set
+//   with both, no light in every frame whose offset was not 0.)
 // - vkCmdUpdateBuffer: the driver makes a GPU buffer for every call (three ioctls and a mapping, 8 us). Here the data
 //   goes to the command buffer's scratch memory and is copied from there.
 // The offsets are those of one driver build (xp_a6xx_ok), as in pushd.c.
@@ -74,6 +79,7 @@ void xp_bind_dynamic(xp_device *d, VkCommandBuffer c, VkPipelineBindPoint bp, Vk
 		if (AT(s, SET_BYTES, uint64_t) > 16384 || !AT(s, SET_SHADOW, void *)) goto native;
 	}
 	if (p != ndyn) goto native;
+	VkDescriptorSet *bound = xp_a6xx_bound_sets(c, bp); if (!bound) goto native;
 	void **st = xp_cb_dyn(c);
 	if (!st || (!*st && !(*st = calloc(1, sizeof(dyn_cmd))))) goto native;
 	p = 0;
@@ -95,10 +101,11 @@ void xp_bind_dynamic(xp_device *d, VkCommandBuffer c, VkPipelineBindPoint bp, Vk
 		}
 		dyn_cmd *x = *st; char *obj = x->s[bp][first + i].obj;
 		if (x->s[bp][first + i].src != sets[i]) { memcpy(obj, s, SET_OBJ); x->s[bp][first + i].src = sets[i]; }
-		AT(obj, SET_GPU, uint64_t) = addr;
+		AT(obj, SET_CPU, void *) = map; AT(obj, SET_GPU, uint64_t) = addr;
 		h[i] = (VkDescriptorSet)(uintptr_t)obj;
 	}
 	d->CmdBindDescriptorSets(c, bp, layout, first, n, h, 0, NULL);
+	for (uint32_t i = 0; i < n; i++) if (h[i] != sets[i]) bound[first + i] = sets[i];
 	return;
 native:
 	d->CmdBindDescriptorSets(c, bp, layout, first, n, sets, ndyn, dyn);

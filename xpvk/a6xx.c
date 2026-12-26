@@ -18,6 +18,7 @@
 
 enum { DRV_STREAM = 0x174940, DRV_RESERVE = 0x1746e0, DRV_BUFFER_ADDR = 0x1def90,	/* functions */
 	CB_INNER = 0x8, CB_STREAMS = 0xd58,	/* VkCommandBuffer -> its object -> packet streams */
+	CB_SETS = 0x498, CB_VT_BIND = 0x1b0, DRV_BIND_SETS = 0x2891d0,	/* -> the bound sets, graphics then compute; the function that binds them */
 	CB_PASS = 0x590, PASS_FLAGS = 0x9c, PASS_DIRECT = 8,	/* -> the pass being recorded: drawn without tiles */
 	PIPE_SC_CNTL = 0x840, PIPE_RAST_BLOCK = 0x950, PIPE_RAST_DYN = 0xfd8, PIPE_STATIC = 0x2b8 };
 enum { STREAM_PASS = 0, STREAM_OUTSIDE = 1 };	/* inside / outside a render pass */
@@ -49,6 +50,13 @@ static uint32_t *emit(VkCommandBuffer c, int stream, uint32_t n)
 	void **s = (void **)(cb + CB_STREAMS) + stream;
 	if (!*s) *s = ((void *(*)(void *, uint32_t))(g_base + DRV_STREAM))(cb, stream);
 	return *s ? ((uint32_t *(*)(void *, uint32_t))(g_base + DRV_RESERVE))(*s, n) : NULL;
+}
+
+/* where the command buffer keeps the handles of its bound sets (bp: 0 graphics, 1 compute) */
+VkDescriptorSet *xp_a6xx_bound_sets(VkCommandBuffer c, int bp)
+{
+	char *cb = *(char **)((char *)c + CB_INNER);
+	return *(char **)(*(char **)cb + CB_VT_BIND) == g_base + DRV_BIND_SETS ? ((VkDescriptorSet **)(cb + CB_SETS))[bp] : NULL;
 }
 
 static uint32_t odd(uint32_t v) { return ~__builtin_popcount(v) & 1; }

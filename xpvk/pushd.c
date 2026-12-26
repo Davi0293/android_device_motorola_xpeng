@@ -39,11 +39,12 @@ static int same_shape(const struct xp_pd *x, const struct xp_pd *y)
 	return 1;
 }
 
-/* ci: without the push flag. NULL: the driver's own way is used. */
+/* ci: without the push flag. NULL: the driver's own way is used, also for input attachments: it changes their descriptors
+ * after the render pass (sets.c), and by then the set here holds what was pushed last. */
 struct xp_pd *xp_pd_layout(xp_device *d, const VkDescriptorSetLayoutCreateInfo *ci)
 {
 	if (!xp_a6xx_ok || ci->flags || !ci->bindingCount) return NULL;
-	for (uint32_t i = 0; i < ci->bindingCount; i++) { VkDescriptorType t = ci->pBindings[i].descriptorType; if ((uint32_t)t > VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT || t == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC || t == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) return NULL; }
+	for (uint32_t i = 0; i < ci->bindingCount; i++) { VkDescriptorType t = ci->pBindings[i].descriptorType; if ((uint32_t)t >= VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT || t == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC || t == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) return NULL; }
 	struct xp_pd *l = aligned_alloc(16, (sizeof(*l) + 15) & ~15ul); VkDescriptorSet s;
 	memset(l, 0, sizeof(*l));
 	VkDescriptorPoolSize *ps = calloc(ci->bindingCount, sizeof(*ps)); uint32_t np = 0;
