@@ -1111,10 +1111,37 @@ static VkGraphicsPipelineCreateInfo *plain_srgb(uint32_t n, const VkGraphicsPipe
 	return c;
 }
 
+/* primitive restart in a pipeline: 1 on lists, 2 on strips and fans. Topology or restart set by command: 0, not known here */
+static int restarts(const VkGraphicsPipelineCreateInfo *c)
+{
+	const VkPipelineInputAssemblyStateCreateInfo *i = c->pInputAssemblyState;
+	if (!i || !(own_parts(c) & VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT) || !i->primitiveRestartEnable || has_dyn(c, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY) || has_dyn(c, VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE)) return 0;
+	switch (i->topology) {
+	case VK_PRIMITIVE_TOPOLOGY_POINT_LIST: case VK_PRIMITIVE_TOPOLOGY_LINE_LIST: case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: case VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY: case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY: case VK_PRIMITIVE_TOPOLOGY_PATCH_LIST: return 1;
+	default: return 2;
+	}
+}
+
+/* the pipelines without primitive restart on lists (hal.c, list_restart_asked), or NULL: none has it */
+static VkGraphicsPipelineCreateInfo *plain_restart(uint32_t n, const VkGraphicsPipelineCreateInfo *ci)
+{
+	VkPipelineInputAssemblyStateCreateInfo *f = NULL; VkGraphicsPipelineCreateInfo *c = NULL;
+	for (uint32_t i = 0; i < n; i++) {
+		if (restarts(&ci[i]) != 1) continue;
+		if (!c) { if (!(c = malloc(n * (sizeof *c + sizeof *f)))) return NULL; memcpy(c, ci, n * sizeof *c); f = (void *)(c + n); }
+		f[i] = *ci[i].pInputAssemblyState; f[i].primitiveRestartEnable = VK_FALSE; c[i].pInputAssemblyState = &f[i];
+	}
+	return c;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
-	xp_device *d = xp_dev_of(dev); if (XP_COUNTS(d)) for (uint32_t i = 0; i < n; i++) { const VkPipelineColorBlendStateCreateInfo *b = blend_state(&ci[i]); if (b && b->logicOpEnable) xp_count(&g_cnt.logicop, 1); }
+	xp_device *d = xp_dev_of(dev); if (XP_COUNTS(d)) for (uint32_t i = 0; i < n; i++) {
+		const VkPipelineColorBlendStateCreateInfo *b = blend_state(&ci[i]); if (b && b->logicOpEnable) xp_count(&g_cnt.logicop, 1);
+		int re = t_dru_inner ? 0 : restarts(&ci[i]); if (re) xp_count(re == 1 ? &g_cnt.relist : &g_cnt.restrip, 1); if (re == 1 && d->norestart) xp_count(&g_cnt.relist_off, 1);
+	}
 	VkGraphicsPipelineCreateInfo *own = d->logicop ? plain_srgb(n, ci) : NULL; if (own) ci = own;
+	VkGraphicsPipelineCreateInfo *own2 = d->norestart ? plain_restart(n, ci) : NULL; if (own2) ci = own2;
 	VkResult r = d->gpl && xp_gpl_wanted(n, ci) ? xp_gpl_create(d, cache, n, ci, a, out) : xp_create_pipelines(d, cache_or(d, cache, n), n, ci, a, out);
 	if (d->keep) xp_keep_made(d);
 	for (uint32_t i = 0; d->dbuf && r >= 0 && i < n; i++) {
@@ -1122,7 +1149,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 		for (const VkBaseInStructure *s = ci[i].pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) f |= ((const VkPipelineCreateFlags2CreateInfo *)s)->flags;
 		if ((f & VK_PIPELINE_CREATE_2_DESCRIPTOR_BUFFER_BIT_EXT) && !(f & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR) && xp_a6xx_reads_pass(out[i])) atomic_store(&d->untiled, 1);
 	}
-	free(own);
+	free(own2); free(own);
 	return r;
 }
 

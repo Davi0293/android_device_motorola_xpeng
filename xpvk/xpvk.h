@@ -91,6 +91,7 @@ typedef struct xp_device {
 	PFN_vkCmdEndRenderPass cCmdEndRenderPass; PFN_vkCmdEndRenderPass2 cCmdEndRenderPass2;
 	struct xp_keep *keep;	/* keep.c: compiled pipelines go to a file */
 	int logicop;	/* the app enabled logic operations */
+	int norestart;	/* primitive restart on lists goes: the app did not enable it there (virt.c, plain_restart) */
 	int nolist;	/* tile.c: the app has no way to list the formats of an image */
 	int local_read;	/* the app enabled dynamicRenderingLocalRead (lr.c) */
 	int passes;	/* the app enabled dynamicRendering: its renderings run as render passes (lr.c) */
@@ -183,7 +184,7 @@ int xp_spv_reads_subpass(const uint32_t *code, size_t nwords);
 /* tile.c: images kept out of the linear layout */
 typedef struct { VkImageCreateInfo ci; VkImageFormatListCreateInfo l; VkFormat f[3]; int listed; } xp_tile_own;
 /* what the patches did in this app, for debug.vendor.xpvk.log=1 (count.c) */
-typedef struct { atomic_uint vert, mats, reordered, frag, comp, other, small, at64, logicop, images, targets, alias, alias_fast, alias_rt, mut, mut_fast, mut_rt, devices, robust, robust_off, two, kept_kb; } xp_counts;
+typedef struct { atomic_uint vert, mats, reordered, frag, comp, other, small, at64, logicop, restrip, relist, relist_off, images, targets, alias, alias_fast, alias_rt, mut, mut_fast, mut_rt, devices, robust, robust_off, two, kept_kb; } xp_counts;
 extern xp_counts g_cnt;
 void xp_count(atomic_uint *c, unsigned n);
 void xp_count_shader(const uint32_t *w, size_t n);

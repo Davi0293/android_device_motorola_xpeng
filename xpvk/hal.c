@@ -157,6 +157,7 @@ xp_device *xp_dev_of_cmd(VkCommandBuffer h)
 }
 
 /* ---- physical device reporting ---- */
+static int g_restart;	/* see list_restart_asked */
 static int g_logicop = 1, g_wide;	/* see xp_GetPhysicalDeviceFeatures */
 static void fix_limits(VkPhysicalDeviceLimits *l)
 {
@@ -389,6 +390,17 @@ static int robust_asked(const VkDeviceCreateInfo *ci)
 	return f && f->robustBufferAccess;
 }
 
+/* primitive restart on lists of points, lines and triangles needs a feature (VK_EXT_primitive_topology_list_restart); without it the bit must be off. 863.1 obeys it all the
+ * same, and once about half the draws of a pass have it (and enough indices), the pass is drawn without tiles. With debug.vendor.xpvk.restart=1 the bit goes in apps that did not
+ * enable the feature. Off by default: whether tiles are faster there has not been measured. xpvk's log counts such pipelines either way (count.c). */
+static int list_restart_asked(const VkDeviceCreateInfo *ci)
+{
+	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVE_TOPOLOGY_LIST_RESTART_FEATURES_EXT) {
+		const VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT *f = (const void *)s; return f->primitiveTopologyListRestart || f->primitiveTopologyPatchListRestart;
+	}
+	return 0;
+}
+
 /* robustBufferAccess that nobody asked for: many engines pass vkGetPhysicalDeviceFeatures' answer on to vkCreateDevice as it is. The compiler then checks every
  * index into a uniform array (sel.b32 on each value read from the constant file) and does not combine the reads, which makes a vertex shader with bones 11 to 26%
  * longer and one with a light loop 39%. Without the feature nothing can be read outside the app's memory either: uniform values come from the constant file or
@@ -595,7 +607,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	in->GetPhysicalDeviceMemoryProperties(pd, &d->memprops);
 	VkPhysicalDeviceProperties pp; in->GetPhysicalDeviceProperties(pd, &pp);
 	d->ubo_align = pp.limits.minUniformBufferOffsetAlignment ? pp.limits.minUniformBufferOffsetAlignment : 256;
-	d->std_ubo_layout = std_ubo; d->scalar_layout = scalar; d->zero_one = zero_one; d->unrestricted = unrestricted; d->bary = bary; d->conservative = conservative; d->logicop = logicop;
+	d->std_ubo_layout = std_ubo; d->scalar_layout = scalar; d->zero_one = zero_one; d->unrestricted = unrestricted; d->bary = bary; d->conservative = conservative; d->logicop = logicop; d->norestart = g_restart && !list_restart_asked(ci);
 	if (!d->CmdSetViewportWithCount) d->CmdSetViewportWithCount = (PFN_vkCmdSetViewportWithCount)gdpa(*out, "vkCmdSetViewportWithCountEXT");
 	pthread_mutex_init(&d->lock, NULL);
 	xp_virt_device_init(d);
@@ -881,7 +893,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	xp_keep_on = property_get_bool("debug.vendor.xpvk.keep", 1);
 	g_norobust = property_get_bool("debug.vendor.xpvk.norobust", 1);
 	g_logicop = property_get_bool("debug.vendor.xpvk.logicop", 1); g_wide = property_get_bool("debug.vendor.xpvk.widelines", 0);
-	g_twodev = property_get_bool("debug.vendor.xpvk.twodev", 1);
+	g_twodev = property_get_bool("debug.vendor.xpvk.twodev", 1); g_restart = property_get_bool("debug.vendor.xpvk.restart", 0);
 	xp_small = property_get_bool("debug.vendor.xpvk.small", 1);
 	xp_at64 = xp_a6xx_ok && property_get_bool("debug.vendor.xpvk.atomic64", 1);
 	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1);
