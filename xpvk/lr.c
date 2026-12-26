@@ -176,9 +176,10 @@ static const VkImageCreateInfo *plain_image(const xp_device *d, const VkImageCre
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateImage(VkDevice dev, const VkImageCreateInfo *ci, const VkAllocationCallbacks *a, VkImage *out)
 {
-	xp_device *d = xp_dev_of(dev); plain_ci own; xp_tile_own tiled; ci = xp_tile_image(ci, &tiled);
+	xp_device *d = xp_dev_of(dev); plain_ci own; xp_tile_own tiled; ci = xp_tile_image(d, ci, &tiled);
 	if (d->compctl || d->ilock || d->floop) ci = plain_image(d, ci, &own);
 	VkResult r = d->CreateImage(dev, ci, a, out);
+	if (r == VK_SUCCESS && tiled.listed) xp_tile_made(&tiled, *out);
 	if (r == VK_SUCCESS && ci->samples != VK_SAMPLE_COUNT_1_BIT && (d->local_read || d->passes)) xp_map_put(&g_images, (uint64_t)*out, (void *)(uintptr_t)ci->samples);
 	return r;
 }
@@ -187,6 +188,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyImage(VkDevice dev, VkImage i, const
 {
 	xp_device *d = xp_dev_of(dev);
 	if (i && (d->local_read || d->passes)) xp_map_del(&g_images, (uint64_t)i);
+	if (i && d->nolist) xp_tile_gone(i);
 	d->DestroyImage(dev, i, a);
 }
 
@@ -194,6 +196,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateImageView(VkDevice dev, const VkI
 {
 	xp_device *d = xp_dev_of(dev);
 	VkResult r = d->CreateImageView(dev, ci, a, out);
+	if (r == VK_SUCCESS && d->nolist) xp_tile_view(ci);
 	if (r == VK_SUCCESS && d->degamma) xp_yuv_view(ci, *out);
 	/* only what can be an attachment */
 	if (r == VK_SUCCESS && (d->local_read || d->passes) && (ci->viewType == VK_IMAGE_VIEW_TYPE_2D || ci->viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY) && ci->format < VK_FORMAT_BC1_RGB_UNORM_BLOCK) {

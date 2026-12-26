@@ -519,6 +519,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	pthread_mutex_init(&d->lock, NULL);
 	xp_virt_device_init(d);
 	xp_lr_device_init(d, ci);
+	xp_tile_device_init(d, ci);
 	uint32_t ne = 0; if (!g_keepstore && in->EnumerateDeviceExtensionProperties(pd, NULL, &ne, NULL) == VK_SUCCESS && ne) {
 		VkExtensionProperties *x = malloc(ne * sizeof(*x)); if (x && in->EnumerateDeviceExtensionProperties(pd, NULL, &ne, x) == VK_SUCCESS)
 			for (uint32_t i = 0; i < ne && !d->store_none; i++) d->store_none = !strcmp(x[i].extensionName, "VK_EXT_load_store_op_none");
@@ -613,7 +614,7 @@ static int hook_unneeded(const xp_device *d, const char *n)
 	if (!strncmp(n, "vkCmdSetViewport", 16)) return !d->unrestricted && !d->conservative;
 	if (!strcmp(n, "vkCmdSetColorWriteEnableEXT")) return !d->ext_cwe;
 	if (!strncmp(n, "vkCmdBeginRendering", 19) || !strncmp(n, "vkCmdEndRendering", 17) || !strncmp(n, "vkCmdSetRendering", 17) ||
-	    !strcmp(n, "vkDestroyImage") || (!strcmp(n, "vkCreateImageView") && !d->degamma) || !strcmp(n, "vkDestroyImageView"))
+	    (!strcmp(n, "vkDestroyImage") && !d->nolist) || (!strcmp(n, "vkCreateImageView") && !d->degamma && !d->nolist) || !strcmp(n, "vkDestroyImageView"))
 		return !d->local_read && !d->passes;
 	if (!strncmp(n, "vkCmdDrawMulti", 14)) return !d->mdraw;
 	if (!strcmp(n, "vkCreateImage")) return !xp_tile_on && !d->local_read && !d->passes && !d->compctl && !d->ilock && !d->floop;
@@ -789,7 +790,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
 	g_keepstore = property_get_bool("debug.vendor.xpvk.keepstore", 0);	/* to compare: read-only depth is stored as the app says */
 	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1);
-	xp_tile_on = !!property_get_bool("debug.vendor.xpvk.alias", 1);
+	int fmts = property_get_int32("debug.vendor.xpvk.fmtlist", 2); xp_tile_on = !!property_get_bool("debug.vendor.xpvk.alias", 1) | (fmts > 1 ? 6 : fmts == 1 ? 2 : 0);
 	g_log = property_get_bool("debug.vendor.xpvk.log", 0); g_prof = property_get_bool("debug.vendor.xpvk.prof", 0);
 	property_get("debug.vendor.xpvk.raw", g_raw[0], ""); property_get("debug.vendor.xpvk.raw1", g_raw[1], ""); property_get("debug.vendor.xpvk.raw2", g_raw[2], ""); g_rawf = property_get_int32("debug.vendor.xpvk.rawf", 0);
 	g_rt = xp_a6xx_ok && (property_get_bool("persist.vendor.xpvk.rt", 0) || property_get_bool("debug.vendor.xpvk.rt", 0));

@@ -88,6 +88,7 @@ typedef struct xp_device {
 	PFN_vkCmdBeginRendering cCmdBeginRendering; PFN_vkCmdBeginRenderPass cCmdBeginRenderPass; PFN_vkCmdBeginRenderPass2 cCmdBeginRenderPass2;
 	PFN_vkCmdNextSubpass cCmdNextSubpass; PFN_vkCmdNextSubpass2 cCmdNextSubpass2; PFN_vkCmdEndRendering cCmdEndRendering;
 	PFN_vkCmdEndRenderPass cCmdEndRenderPass; PFN_vkCmdEndRenderPass2 cCmdEndRenderPass2;
+	int nolist;	/* tile.c: the app has no way to list the formats of an image */
 	int local_read;	/* the app enabled dynamicRenderingLocalRead (lr.c) */
 	int passes;	/* the app enabled dynamicRendering: its renderings run as render passes (lr.c) */
 	int store_none;	/* the driver knows store op NONE: depth that a pass only reads is not written back (lr.c) */
@@ -167,9 +168,13 @@ void xp_lr_device_destroy(xp_device *d);
 int xp_spv_reads_subpass(const uint32_t *code, size_t nwords);
 
 /* tile.c: images kept out of the linear layout */
-typedef struct { VkImageCreateInfo ci; } xp_tile_own;
-extern int xp_tile_on;	/* 1: VK_IMAGE_CREATE_ALIAS_BIT */
-const VkImageCreateInfo *xp_tile_image(const VkImageCreateInfo *ci, xp_tile_own *o);	/* what to create instead, or ci itself */
+typedef struct { VkImageCreateInfo ci; VkImageFormatListCreateInfo l; VkFormat f[3]; int listed; } xp_tile_own;
+extern int xp_tile_on;	/* 1: VK_IMAGE_CREATE_ALIAS_BIT, 2, 4: VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT without a list */
+void xp_tile_device_init(xp_device *d, const VkDeviceCreateInfo *ci);
+void xp_tile_made(const xp_tile_own *o, VkImage i);
+void xp_tile_gone(VkImage i);
+void xp_tile_view(const VkImageViewCreateInfo *ci);
+const VkImageCreateInfo *xp_tile_image(const xp_device *d, const VkImageCreateInfo *ci, xp_tile_own *o);	/* what to create instead, or ci itself */
 PFN_vkVoidFunction xp_tile_proc(const char *name);
 
 /* yuv.c: VK_QCOM_ycbcr_degamma */
