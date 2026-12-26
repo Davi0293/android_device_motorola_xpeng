@@ -4,7 +4,7 @@
 #include "build.glsl"
 #extension GL_EXT_shader_atomic_int64 : disable
 // a = sorted key/id pairs (ids are overwritten with the nodes of a range), b = ranges, all ones before
-#define RADIUS 16u
+#define RADIUS 8u	// 16 builds slower, and its trees are worse in most scenes
 shared uint ids[S]; shared vec3 blo[S], bhi[S]; shared uint cand[S];
 uint delta(uint i) { uint l = pc.a.v[2u * i], r = pc.a.v[2u * i + 2u]; return l != r ? 32u + uint(findMSB(l ^ r)) : uint(findMSB(i ^ (i + 1u))); }
 void main()

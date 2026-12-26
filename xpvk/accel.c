@@ -20,7 +20,7 @@
 #include <unistd.h>
 
 #include "as_spv.inc"
-enum { P_INIT, P_COPY, P_PROP, P_LEAF, P_OTHER, P_KEYS, P_COUNT, P_SUM, P_MOVE, P_PLOC, P_ROOT, P_WIDE, P_N };
+enum { P_INIT, P_COPY, P_PROP, P_LEAF, P_OTHER, P_KEYS, P_COUNT, P_SUM, P_MOVE, P_SMALL, P_PLOC, P_ROOT, P_WIDE, P_N };
 enum { HEADER = 128, SLOT = 64, BLOCK = 4096, WORK = 256, MAXLEAVES = 65535 * 64 };
 #define NEXT(X) X(CreateBuffer) X(CreateDescriptorPool) X(CreateDescriptorSetLayout) X(GetDescriptorSetLayoutSupport) X(UpdateDescriptorSets) \
 	X(CreateDescriptorUpdateTemplate) X(DestroyDescriptorUpdateTemplate) X(UpdateDescriptorSetWithTemplate) X(CmdPushDescriptorSet) X(CmdPushDescriptorSet2) \
@@ -53,7 +53,7 @@ static int ready(xp_device *d)
 	if (!x->state) {
 		static const struct { const uint32_t *code; size_t bytes; uint32_t mode; } k[P_N] = {
 			{ g_misc, sizeof(g_misc), 0 }, { g_misc, sizeof(g_misc), 1 }, { g_misc, sizeof(g_misc), 2 }, { g_leaf, sizeof(g_leaf), 0 }, { g_leaf, sizeof(g_leaf), 1 }, { g_sort, sizeof(g_sort), 0 }, { g_sort, sizeof(g_sort), 1 },
-			{ g_sort, sizeof(g_sort), 2 }, { g_sort, sizeof(g_sort), 3 }, { g_ploc, sizeof(g_ploc), 0 }, { g_wide, sizeof(g_wide), 1 }, { g_wide, sizeof(g_wide), 0 } };
+			{ g_sort, sizeof(g_sort), 2 }, { g_sort, sizeof(g_sort), 3 }, { g_sort, sizeof(g_sort), 4 }, { g_ploc, sizeof(g_ploc), 0 }, { g_wide, sizeof(g_wide), 1 }, { g_wide, sizeof(g_wide), 0 } };
 		VkPushConstantRange r = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push) }; int ok;
 		VkPipelineLayoutCreateInfo li = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &r };
 		ok = !d->CreatePipelineLayout(d->dev, &li, NULL, &x->layout);
@@ -95,6 +95,9 @@ static VKAPI_ATTR void VKAPI_CALL as_GetAccelerationStructureBuildSizesKHR(VkDev
 
 /* ---- objects ---- */
 #define REACH (1ull << 30)
+#ifndef SMALL
+#define SMALL 8192	/* builds up to here are sorted by one group */
+#endif
 #ifndef SPAN
 #define SPAN REACH	/* tests set a smaller one */
 #endif
@@ -199,14 +202,14 @@ static void end(xp_device *d, VkCommandBuffer c) { xp_compute_restore(c); xp_con
 
 static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommandBuffer c, uint32_t ni, const VkAccelerationStructureBuildGeometryInfoKHR *info, const VkAccelerationStructureBuildRangeInfoKHR *const *range)
 {
-	xp_device *d = xp_dev_of_cmd(c); struct xp_as *x = d->as; uint32_t w = x->wave, most = 0; if (!ni || ready(d) < 0) return;
+	xp_device *d = xp_dev_of_cmd(c); struct xp_as *x = d->as; uint32_t w = x->wave, most = 0, few = 0; if (!ni || ready(d) < 0) return;
 	struct { push p; parts s; } *b = calloc(ni, sizeof(*b)); if (!b) return;
 	for (uint32_t i = 0; i < ni; i++) {
 		uint64_t n = 0, at = info[i].scratchData.deviceAddress; for (uint32_t g = 0; g < info[i].geometryCount; g++) n += range[i][g].primitiveCount;
 		if ((g_rt & 2) && info[i].type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR) n = 0;	/* debug.vendor.xpvk.rt_empty: what do the rays cost? */
 		if (n > MAXLEAVES - 16384) { ALOGE("ray tracing: %llu primitives in one acceleration structure are too many, it stays empty", (unsigned long long)n); n = 0; }
 		uint32_t given = (uint32_t)n; if (info[i].type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR) n = top_leaves(n);
-		parts s = split(n); push *p = &b[i].p; p->count = given; b[i].s = s; p->n = (uint32_t)n; if (n > most) most = (uint32_t)n;
+		parts s = split(n); push *p = &b[i].p; p->count = given; b[i].s = s; p->n = (uint32_t)n; if (n > most) most = (uint32_t)n; if (n <= SMALL && n > few) few = (uint32_t)n;
 		p->dst = address(d, ACCEL(info[i].dstAccelerationStructure)); p->work = at; p->leaf = at + s.leaf; p->bins = at + s.bins; p->a = at + s.a; p->b = at + s.b;
 		p->ext[0] = (uint32_t)(at + s.ones); p->ext[1] = (uint32_t)((at + s.ones) >> 32);
 	}
@@ -235,13 +238,15 @@ static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommand
 	if (most) {
 		PASS(P_KEYS) if (b[i].p.n) run(d, c, &b[i].p, GROUPS(b[i].p.n));
 		DONE(P_KEYS);
-		if (most > 1) for (int k = 0; k < 4; k++) {	/* four digits: the pairs end up where they were */
-			for (uint32_t i = 0; i < ni; i++) { push *p = &b[i].p; p->shift = 8 * k; p->a = p->work + (k & 1 ? b[i].s.b : b[i].s.a); p->b = p->work + (k & 1 ? b[i].s.a : b[i].s.b); p->dst = p->work + b[i].s.cnt; }
-			PASS(P_COUNT) if (b[i].p.n > 1) run(d, c, &b[i].p, b[i].s.blocks);
+		if (few > 1) { PASS(P_SMALL) if (b[i].p.n > 1 && b[i].p.n <= SMALL) run(d, c, &b[i].p, 1); }
+		if (few > 1 && most <= SMALL) { DONE(P_SMALL); }
+		if (most > SMALL) for (int k = 0; k < 4; k++) {	/* four digits: the pairs end up where they were */
+			for (uint32_t i = 0; i < ni; i++) if (b[i].p.n > SMALL) { push *p = &b[i].p; p->shift = 8 * k; p->a = p->work + (k & 1 ? b[i].s.b : b[i].s.a); p->b = p->work + (k & 1 ? b[i].s.a : b[i].s.b); p->dst = p->work + b[i].s.cnt; }
+			PASS(P_COUNT) if (b[i].p.n > SMALL) run(d, c, &b[i].p, b[i].s.blocks);
 			DONE(P_COUNT);
-			PASS(P_SUM) if (b[i].p.n > 1) run(d, c, &b[i].p, 1);
+			PASS(P_SUM) if (b[i].p.n > SMALL) run(d, c, &b[i].p, 1);
 			DONE(P_SUM);
-			PASS(P_MOVE) if (b[i].p.n > 1) run(d, c, &b[i].p, b[i].s.blocks);
+			PASS(P_MOVE) if (b[i].p.n > SMALL) run(d, c, &b[i].p, b[i].s.blocks);
 			DONE(P_MOVE);
 		}
 	}
