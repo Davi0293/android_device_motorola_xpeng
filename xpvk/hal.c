@@ -367,6 +367,28 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_EnumerateDeviceExtensionProperties(VkPh
 /* ---- device ---- */
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice dev, const char *name);
 
+/* robustBufferAccess that nobody asked for: many engines pass vkGetPhysicalDeviceFeatures' answer on to vkCreateDevice as it is. The compiler then checks every
+ * index into a uniform array (sel.b32 on each value read from the constant file) and does not combine the reads, which makes a vertex shader with bones 11 to 26%
+ * longer and one with a light loop 39%. Without the feature nothing can be read outside the app's memory either: uniform values come from the constant file or
+ * through a descriptor, and the GPU checks the size in every descriptor by itself. So it is on only if the app picked its features, or asks for more of the kind
+ * (VK_EXT_robustness2, pipeline robustness). debug.vendor.xpvk.norobust=0: always as the app says */
+static int g_norobust = 1;
+static int robust_by_copy(const xp_instance *in, VkPhysicalDevice pd, const VkDeviceCreateInfo *ci)
+{
+	VkPhysicalDeviceFeatures has; const VkPhysicalDeviceFeatures *f = ci->pEnabledFeatures; if (!g_norobust) return 0;
+	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) {
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) f = &((const VkPhysicalDeviceFeatures2 *)s)->features;
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT && ((const VkPhysicalDeviceRobustness2FeaturesEXT *)s)->robustBufferAccess2) return 0;
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES && ((const VkPhysicalDevicePipelineRobustnessFeatures *)s)->pipelineRobustness) return 0;
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES && ((const VkPhysicalDeviceVulkan14Features *)s)->pipelineRobustness) return 0;
+	}
+	if (!f || !f->robustBufferAccess) return 0;
+	in->GetPhysicalDeviceFeatures(pd, &has);
+	const VkBool32 *a = (const VkBool32 *)f, *b = (const VkBool32 *)&has;
+	for (size_t i = 0; i < sizeof has / sizeof *b; i++) if (b[i] && !a[i]) return 0;
+	return 1;
+}
+
 static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *out, int rt)
 {
 	xp_instance *in = inst_of_pd(pd);
@@ -374,6 +396,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	 * push-constant buffer (std430 offsets). Both are supported natively; add them to the app's chain. */
 	VkDeviceCreateInfo c = *ci;
 	VkPhysicalDeviceVulkan12Features own12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+	int norobust = robust_by_copy(in, pd, ci); if (norobust && g_log) xp_log("robustBufferAccess is off: the app switched on everything there is");
 	int have12 = 0, have16 = 0, scalar = 0, std_ubo = 0, zero_one = 0, vattr = 0, dbuf = 0, heap = 0;
 	VkPhysicalDeviceDepthClipEnableFeaturesEXT *clip_f = NULL;
 	/* the app's structs are switched on for the driver call and restored afterwards */
@@ -427,6 +450,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 			if (rt) SET_ON(pf->shaderInt16);
 			if (bary || conservative) SET_ON(pf->geometryShader);
 			restore[nrestore] = &pf->shaderInt64; saved[nrestore++] = pf->shaderInt64; pf->shaderInt64 = VK_FALSE;
+			if (norobust) { restore[nrestore] = &pf->robustBufferAccess; saved[nrestore++] = VK_TRUE; pf->robustBufferAccess = VK_FALSE; }
 		}
 	}
 #undef SET_ON
@@ -435,6 +459,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) have_f2 |= s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 	if (ci->pEnabledFeatures) { core = *ci->pEnabledFeatures; if (!(g_rawf & 4)) { core.pipelineStatisticsQuery = VK_TRUE; core.shaderInt64 = VK_FALSE; } c.pEnabledFeatures = &core; }
 	else if (!have_f2) { memset(&core, 0, sizeof(core)); core.pipelineStatisticsQuery = VK_TRUE; c.pEnabledFeatures = &core; }
+	if (norobust && c.pEnabledFeatures) core.robustBufferAccess = VK_FALSE;
 	if (unrestricted && c.pEnabledFeatures) core.depthClamp = VK_TRUE;
 	if (rt && c.pEnabledFeatures) core.shaderInt16 = VK_TRUE;
 	if ((bary || conservative) && c.pEnabledFeatures) core.geometryShader = VK_TRUE;
@@ -800,6 +825,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	if (r) return r;
 	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
 	g_keepstore = property_get_bool("debug.vendor.xpvk.keepstore", 0);	/* to compare: read-only depth is stored as the app says */
+	g_norobust = property_get_bool("debug.vendor.xpvk.norobust", 1);
 	g_twodev = property_get_bool("debug.vendor.xpvk.twodev", 1);
 	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1);
 	int fmts = property_get_int32("debug.vendor.xpvk.fmtlist", 2); xp_tile_on = !!property_get_bool("debug.vendor.xpvk.alias", 1) | (fmts > 1 ? 6 : fmts == 1 ? 2 : 0);
