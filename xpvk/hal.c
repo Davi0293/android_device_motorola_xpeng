@@ -739,8 +739,11 @@ static int load_real(void)
 {
 	if (real_dev) return 0;
 	Dl_info self; dladdr((void *)load_real, &self);
-	static const char *names[] = { "vulkan.adreno.so", "vulkan.real.so" };
-	for (size_t i = 0; i < 2 && !real_so; i++) {
+	/* debug.vendor.xpvk.driver=786: hw/vulkan.drv786.so, another driver version beside the installed one, if a test build has it (tools/xpvk-test/side-driver.py) */
+	char side[PROPERTY_VALUE_MAX], file[PROPERTY_VALUE_MAX + 16]; property_get("debug.vendor.xpvk.driver", side, "");
+	snprintf(file, sizeof file, "vulkan.drv%s.so", side);
+	const char *names[] = { side[0] && !strchr(side, '/') ? file : "vulkan.adreno.so", "vulkan.adreno.so", "vulkan.real.so" };
+	for (size_t i = 0; i < 3 && !real_so; i++) {
 		void *h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
 		if (!h) continue;
 		Dl_info di;
