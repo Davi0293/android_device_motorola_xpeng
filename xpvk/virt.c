@@ -1134,14 +1134,50 @@ static VkGraphicsPipelineCreateInfo *plain_restart(uint32_t n, const VkGraphicsP
 	return c;
 }
 
+/* State that is on but changes nothing: 863.1 hands it to the GPU all the same. Off, the results are the same bits:
+ * blending with source ONE, destination ZERO, ADD (for the channels that are written); stencil that always passes and keeps or may not write; bounds of 0 to 1 for a depth
+ * that cannot leave them; one shader run per sample where there is one sample. debug.vendor.xpvk.plain=0: as the app says. */
+int xp_plain;
+static int blend_nothing(const VkPipelineColorBlendAttachmentState *a)
+{
+	VkColorComponentFlags m = a->colorWriteMask;
+	return (!(m & 7) || (a->srcColorBlendFactor == VK_BLEND_FACTOR_ONE && a->dstColorBlendFactor == VK_BLEND_FACTOR_ZERO && a->colorBlendOp == VK_BLEND_OP_ADD)) &&
+		(!(m & 8) || (a->srcAlphaBlendFactor == VK_BLEND_FACTOR_ONE && a->dstAlphaBlendFactor == VK_BLEND_FACTOR_ZERO && a->alphaBlendOp == VK_BLEND_OP_ADD));
+}
+static int stencil_nothing(const VkStencilOpState *s, int dynmask) { return s->compareOp == VK_COMPARE_OP_ALWAYS && ((!dynmask && !(s->writeMask & 255)) || (s->passOp == VK_STENCIL_OP_KEEP && s->depthFailOp == VK_STENCIL_OP_KEEP)); }
+static VkGraphicsPipelineCreateInfo *plain_state(const xp_device *d, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, int count)
+{
+	struct fix { VkPipelineColorBlendStateCreateInfo b; VkPipelineColorBlendAttachmentState a[8]; VkPipelineDepthStencilStateCreateInfo z; VkPipelineMultisampleStateCreateInfo m; } *f = NULL; VkGraphicsPipelineCreateInfo *c = NULL;
+	for (uint32_t i = 0; i < n; i++) {
+		unsigned parts = own_parts(&ci[i]), bl = 0; if (draws_nothing(&ci[i], parts)) continue;
+		const VkPipelineColorBlendStateCreateInfo *b = blend_state(&ci[i]); if (b && (b->attachmentCount > 8 || !b->pAttachments)) b = NULL;
+		for (uint32_t k = 0; b && k < b->attachmentCount; k++) if (b->pAttachments[k].blendEnable && blend_nothing(&b->pAttachments[k])) bl |= 1u << k;
+		const VkPipelineDepthStencilStateCreateInfo *z = parts & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT ? ci[i].pDepthStencilState : NULL;
+		int st = z && z->stencilTestEnable && !has_dyn(&ci[i], VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE) && !has_dyn(&ci[i], VK_DYNAMIC_STATE_STENCIL_OP), dm = st && has_dyn(&ci[i], VK_DYNAMIC_STATE_STENCIL_WRITE_MASK);
+		st = st && stencil_nothing(&z->front, dm) && stencil_nothing(&z->back, dm);
+		int bo = z && z->depthBoundsTestEnable && z->minDepthBounds <= 0 && z->maxDepthBounds >= 1 && !d->unrestricted && !has_dyn(&ci[i], VK_DYNAMIC_STATE_DEPTH_BOUNDS) && !has_dyn(&ci[i], VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE);
+		const VkPipelineMultisampleStateCreateInfo *m = parts & (VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT | VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT) ? ci[i].pMultisampleState : NULL;
+		int sh = m && m->sampleShadingEnable && m->rasterizationSamples == VK_SAMPLE_COUNT_1_BIT && !m->pNext;
+		if (!bl && !st && !bo && !sh) continue;
+		if (!c) { if (!(c = malloc(n * (sizeof *c + sizeof *f)))) return NULL; memcpy(c, ci, n * sizeof *c); f = (void *)(c + n); }
+		if (bl) { f[i].b = *b; memcpy(f[i].a, b->pAttachments, b->attachmentCount * sizeof *b->pAttachments); for (uint32_t k = 0; k < b->attachmentCount; k++) if (bl >> k & 1) f[i].a[k].blendEnable = VK_FALSE; f[i].b.pAttachments = f[i].a; c[i].pColorBlendState = &f[i].b; }
+		if (st || bo) { f[i].z = *z; if (st) f[i].z.stencilTestEnable = VK_FALSE; if (bo) f[i].z.depthBoundsTestEnable = VK_FALSE; c[i].pDepthStencilState = &f[i].z; }
+		if (sh) { f[i].m = *m; f[i].m.sampleShadingEnable = VK_FALSE; c[i].pMultisampleState = &f[i].m; }
+		if (count) { if (bl) xp_count(&g_cnt.noblend, 1); if (st) xp_count(&g_cnt.nostencil, 1); if (bo || sh) xp_count(&g_cnt.noother, 1); }
+	}
+	return c;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
 	xp_device *d = xp_dev_of(dev); if (XP_COUNTS(d)) for (uint32_t i = 0; i < n; i++) {
+		if (t_dru_inner) break;
 		const VkPipelineColorBlendStateCreateInfo *b = blend_state(&ci[i]); if (b && b->logicOpEnable) xp_count(&g_cnt.logicop, 1);
-		int re = t_dru_inner ? 0 : restarts(&ci[i]); if (re) xp_count(re == 1 ? &g_cnt.relist : &g_cnt.restrip, 1); if (re == 1 && d->norestart) xp_count(&g_cnt.relist_off, 1);
+		xp_count(&g_cnt.pipes, 1); int re = restarts(&ci[i]); if (re) xp_count(re == 1 ? &g_cnt.relist : &g_cnt.restrip, 1); if (re == 1 && d->norestart) xp_count(&g_cnt.relist_off, 1);
 	}
 	VkGraphicsPipelineCreateInfo *own = d->logicop ? plain_srgb(n, ci) : NULL; if (own) ci = own;
 	VkGraphicsPipelineCreateInfo *own2 = d->norestart ? plain_restart(n, ci) : NULL; if (own2) ci = own2;
+	VkGraphicsPipelineCreateInfo *own3 = xp_plain ? plain_state(d, n, ci, XP_COUNTS(d) && !t_dru_inner) : NULL; if (own3) ci = own3;
 	VkResult r = d->gpl && xp_gpl_wanted(n, ci) ? xp_gpl_create(d, cache, n, ci, a, out) : xp_create_pipelines(d, cache_or(d, cache, n), n, ci, a, out);
 	if (d->keep) xp_keep_made(d);
 	for (uint32_t i = 0; d->dbuf && r >= 0 && i < n; i++) {
@@ -1149,7 +1185,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 		for (const VkBaseInStructure *s = ci[i].pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) f |= ((const VkPipelineCreateFlags2CreateInfo *)s)->flags;
 		if ((f & VK_PIPELINE_CREATE_2_DESCRIPTOR_BUFFER_BIT_EXT) && !(f & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR) && xp_a6xx_reads_pass(out[i])) atomic_store(&d->untiled, 1);
 	}
-	free(own2); free(own);
+	free(own3); free(own2); free(own);
 	return r;
 }
 

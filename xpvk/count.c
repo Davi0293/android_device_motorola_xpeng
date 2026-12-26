@@ -27,6 +27,7 @@ static void *counter(void *arg)
 #define N(f) atomic_load_explicit(&c.f, memory_order_relaxed)
 		xp_log("%s: vertex shaders %u, %u with matrix products, %u reordered; fragment %u, compute %u, other %u; new kinds: 8/16-bit %u, 64-bit atomics %u, logic operations %u", app, N(vert), N(mats), N(reordered), N(frag), N(comp), N(other), N(small), N(at64), N(logicop));
 		xp_log("%s: images %u, %u drawn to; alias %u, made fast %u (%u drawn to); several formats without a list %u, made fast %u (%u drawn to)", app, N(images), N(targets), N(alias), N(alias_fast), N(alias_rt), N(mut), N(mut_fast), N(mut_rt));
+		xp_log("%s: graphics pipelines %u; with state that changes nothing, switched off: blending %u, stencil %u, depth bounds or sample shading %u", app, N(pipes), N(noblend), N(nostencil), N(noother));
 		if (N(relist) || N(restrip)) xp_log("%s: pipelines with primitive restart: on lists %u, taken off %u; on strips and fans %u. Passes that mostly use them are drawn without tiles", app, N(relist), N(relist_off), N(restrip));
 		xp_log("%s: devices %u; robust access asked for by %u, taken off %u; two devices at once: %s; pipelines from the last start: %u KB", app, N(devices), N(robust), N(robust_off), N(two) ? "yes, fast path" : "no", N(kept_kb));
 	}

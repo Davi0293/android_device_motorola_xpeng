@@ -184,7 +184,7 @@ int xp_spv_reads_subpass(const uint32_t *code, size_t nwords);
 /* tile.c: images kept out of the linear layout */
 typedef struct { VkImageCreateInfo ci; VkImageFormatListCreateInfo l; VkFormat f[3]; int listed; } xp_tile_own;
 /* what the patches did in this app, for debug.vendor.xpvk.log=1 (count.c) */
-typedef struct { atomic_uint vert, mats, reordered, frag, comp, other, small, at64, logicop, restrip, relist, relist_off, images, targets, alias, alias_fast, alias_rt, mut, mut_fast, mut_rt, devices, robust, robust_off, two, kept_kb; } xp_counts;
+typedef struct { atomic_uint vert, mats, reordered, frag, comp, other, small, at64, logicop, restrip, relist, relist_off, pipes, noblend, nostencil, noother, images, targets, alias, alias_fast, alias_rt, mut, mut_fast, mut_rt, devices, robust, robust_off, two, kept_kb; } xp_counts;
 extern xp_counts g_cnt;
 void xp_count(atomic_uint *c, unsigned n);
 void xp_count_shader(const uint32_t *w, size_t n);
@@ -264,6 +264,7 @@ int xpvk_conservative(const uint32_t *vs, size_t vsn, const char *vs_entry, cons
 extern int xp_at64;	/* spv_at64.c is on: 64-bit atomics */
 extern int xp_small;	/* spv_small.c is on: 8 and 16-bit uniforms, push constants, stage interfaces */
 extern int xp_matorder;	/* spv_mat.c is on */
+extern int xp_plain;	/* state that changes nothing is switched off (virt.c, plain_state) */
 extern int xp_a6xx_ok;	/* the driver is the build whose offsets are known */
 void xp_a6xx_init(void *driver_base);
 int xp_module_code(VkShaderModule m, const uint32_t **code, size_t *nw);	/* the driver's copy of a module's code */

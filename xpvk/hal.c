@@ -896,7 +896,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	g_twodev = property_get_bool("debug.vendor.xpvk.twodev", 1); g_restart = property_get_bool("debug.vendor.xpvk.restart", 0);
 	xp_small = property_get_bool("debug.vendor.xpvk.small", 1);
 	xp_at64 = xp_a6xx_ok && property_get_bool("debug.vendor.xpvk.atomic64", 1);
-	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1);
+	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1); xp_plain = property_get_bool("debug.vendor.xpvk.plain", 1);
 	int fmts = property_get_int32("debug.vendor.xpvk.fmtlist", 2); xp_tile_on = !!property_get_bool("debug.vendor.xpvk.alias", 1) | (fmts > 1 ? 6 : fmts == 1 ? 2 : 0);
 	g_log = property_get_bool("debug.vendor.xpvk.log", 0); g_prof = property_get_bool("debug.vendor.xpvk.prof", 0);
 	property_get("debug.vendor.xpvk.raw", g_raw[0], ""); property_get("debug.vendor.xpvk.raw1", g_raw[1], ""); property_get("debug.vendor.xpvk.raw2", g_raw[2], ""); g_rawf = property_get_int32("debug.vendor.xpvk.rawf", 0);

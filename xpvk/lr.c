@@ -459,7 +459,7 @@ static void feedback(xp_device *d, VkRenderPass rp, uint64_t bits)
 int xp_rp_float_depth(VkRenderPass rp, uint32_t sub) { return (uint64_t)(uintptr_t)xp_map_get(&g_fdrp, (uint64_t)rp) >> (sub < 63 ? sub : 63) & 1; }
 
 /* how many colour attachments a subpass has, -1: not known */
-#define KEEPS_COLORS(d) ((d)->gpl || (d)->logicop || XP_COUNTS(d))
+#define KEEPS_COLORS(d) ((d)->gpl || (d)->logicop || xp_plain || XP_COUNTS(d))
 int xp_rp_colors(VkRenderPass rp, uint32_t sub)
 {
 	uint64_t m = (uint64_t)(uintptr_t)xp_map_get(&g_rpcol, (uint64_t)rp);
