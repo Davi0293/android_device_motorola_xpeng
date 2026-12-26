@@ -112,6 +112,7 @@ typedef struct xp_cb {
 	uint32_t vp_out;	/* viewports whose depth range leaves [0, 1] (bit per viewport) */
 	VkPipeline cons_pipe;	/* bound graphics pipeline with conservative variants (bary.c) */
 	VkViewport vp0; int vp0_set;	/* viewport 0 as last set */
+	uint8_t ds_depth_test;	/* last vkCmdSetDepthTestEnable value (0 on reset) */
 } xp_cb;
 
 typedef struct xp_pool { pthread_mutex_t lock; xp_cb *head; } xp_pool;
@@ -125,7 +126,9 @@ typedef struct cwe_more { uint32_t mask; VkPipeline p; struct cwe_more *next; } 
 typedef struct { int kind; xp_pl *pl; uint32_t cwe_n, cwe_nvar; uint32_t cwe_mask[4]; VkPipeline cwe_var[4]; xp_dru *cwe_src; cwe_more *_Atomic cwe_more;
 	VkPipelineCache cwe_cache;	/* the app's cache it was made with, see cwe_make */
 	xp_dru *dru; int dru_static; _Atomic uint64_t dru_var;
-	xp_dru *cons; float cons_extra; int cons_last, cons_static, ncons; VkViewport cons_vp[8]; VkPipeline cons_var[8]; } xp_pipe;
+	xp_dru *cons; float cons_extra; int cons_last, cons_static, ncons; VkViewport cons_vp[8]; VkPipeline cons_var[8];
+	uint8_t ds_dyn;	/* all 6 EDS1 depth/stencil states dynamic: 863.1 forgets to dirty group 11 (SP_PS_CNTL_0) on BindPipeline */
+} xp_pipe;
 static pthread_mutex_t g_cons_lock = PTHREAD_MUTEX_INITIALIZER, g_cwe_lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct { VkDescriptorUpdateTemplateType type; uint32_t n; VkDescriptorUpdateTemplateEntry *e; VkPipelineLayout layout; uint32_t set; VkPipelineBindPoint bp; } xp_tmpl;
 
@@ -948,12 +951,36 @@ static VkPipelineCreateFlags2CreateInfo *dbuf_flags(const void *chain, VkPipelin
 }
 typedef struct { VkPipelineCreateFlags2CreateInfo *f; VkPipelineCreateFlags2 keep; } flags_fix;
 
+/* On the A660 path of 863.1, SP_PS_CNTL_0 (0xa980) with bit 28 set is emitted in draw-state group 11 (depth/stencil)
+ * instead of group 1. When all 6 EDS1 depth/stencil states are dynamic, vkCmdBindPipeline sets no bit of group 11's
+ * dirty mask, so binding a new pipeline with unchanged dynamic depth/stencil state reuses the previous pipeline's
+ * group 11 — leaving a stale SP_PS_CNTL_0 (wrong wave size / register footprint -> instant GPU hang). */
+static int all_ds_dyn(const VkGraphicsPipelineCreateInfo *c)
+{
+	unsigned m = 0;
+	for (uint32_t i = 0; c->pDynamicState && i < c->pDynamicState->dynamicStateCount; i++) {
+		switch (c->pDynamicState->pDynamicStates[i]) {
+		case VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE: m |= 1; break;
+		case VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE: m |= 2; break;
+		case VK_DYNAMIC_STATE_DEPTH_COMPARE_OP: m |= 4; break;
+		case VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE: m |= 8; break;
+		case VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE: m |= 16; break;
+		case VK_DYNAMIC_STATE_STENCIL_OP: m |= 32; break;
+		default: break;
+		}
+	}
+	return m == 0x3f;
+}
+
 /* whether anything here changes, checks or remembers one of these pipelines */
 static int pipelines_plain(const xp_device *d, uint32_t n, const VkGraphicsPipelineCreateInfo *ci)
 {
 	if (!xp_a6xx_ok || atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->order_mod, memory_order_relaxed) || d->zero_one || d->bary ||
 	    d->unrestricted || d->conservative || d->ext_cwe || d->roaa || d->vattr || d->dbuf || d->degamma || (d->local_read && !atomic_load_explicit(&d->lr_reads, memory_order_relaxed))) return 0;
-	for (uint32_t i = 0; i < n; i++) for (uint32_t k = 0; k < ci[i].stageCount; k++) if (!ci[i].pStages[k].module) return 0;	/* code to look at */
+	for (uint32_t i = 0; i < n; i++) {
+		if (d->CmdSetDepthTestEnable && all_ds_dyn(&ci[i])) return 0;
+		for (uint32_t k = 0; k < ci[i].stageCount; k++) if (!ci[i].pStages[k].module) return 0;	/* code to look at */
+	}
 	return 1;
 }
 
@@ -1047,6 +1074,11 @@ VkResult xp_create_pipelines(xp_device *d, VkPipelineCache cache, uint32_t n, co
 			cwe[i] = cwe[i] && out[i] ? cwe_variants(d, cache, &ci[i], &c[i], c[i].pColorBlendState->attachmentCount, a, order[i]) : NULL;
 	if (r >= 0 && !t_dru_inner) {
 		record_pipes(d, out, n, pls, cwe);
+		if (d->CmdSetDepthTestEnable)
+			for (uint32_t i = 0; i < n; i++) if (out[i] && all_ds_dyn(&ci[i])) {
+				pipe_rec(d, out[i])->ds_dyn = 1;
+				atomic_store(&d->ds_dyn, 1);
+			}
 		if (d->conservative)
 			for (uint32_t i = 0; i < n; i++) if (out[i]) cons_record(d, &ci[i], out[i]);
 		if (d->unrestricted)
@@ -1313,6 +1345,7 @@ static void cb_recycle(xp_cb *cb)
 	cb->cwe_pipe = VK_NULL_HANDLE; cb->cwe_set = 0;
 	cb->dru_pipe = VK_NULL_HANDLE; cb->vp_out = 0;
 	cb->cons_pipe = VK_NULL_HANDLE; cb->vp0_set = 0;
+	cb->ds_depth_test = 0;
 	free(cb->cmi); cb->cmi = NULL; cb->scr = NULL;
 	if (cb->dyn) xp_dyn_forget(cb->dyn);
 }
@@ -1373,7 +1406,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_ResetCommandPool(VkDevice dev, VkComman
 {
 	xp_device *d = xp_dev_of(dev);
 	VkResult r = d->ResetCommandPool(dev, pool, f);
-	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->pushd, memory_order_relaxed)) {
+	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->pushd, memory_order_relaxed) || atomic_load_explicit(&d->ds_seen, memory_order_relaxed) || atomic_load_explicit(&d->ds_dyn, memory_order_relaxed)) {
 		xp_pool *p = pool_of(pool, 0);
 		for (xp_cb *cb = p ? p->head : NULL; cb; cb = cb->pnext) cb_recycle(cb);
 	}
@@ -1392,7 +1425,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyCommandPool(VkDevice dev, VkCommandP
 static VKAPI_ATTR VkResult VKAPI_CALL xp_BeginCommandBuffer(VkCommandBuffer c, const VkCommandBufferBeginInfo *bi)
 {
 	xp_device *d = xp_dev_of_cmd(c);
-	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->pushd, memory_order_relaxed) || atomic_load_explicit(&d->cwe, memory_order_relaxed) || d->unrestricted || d->conservative || d->cmi) { xp_cb *cb = cb_of(c); if (cb) cb_recycle(cb); }
+	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->pushd, memory_order_relaxed) || atomic_load_explicit(&d->cwe, memory_order_relaxed) || atomic_load_explicit(&d->ds_seen, memory_order_relaxed) || atomic_load_explicit(&d->ds_dyn, memory_order_relaxed) || d->unrestricted || d->conservative || d->cmi) { xp_cb *cb = cb_of(c); if (cb) cb_recycle(cb); }
 	if (d->cond) xp_cond_begin(c, !!(bi->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT));
 	return d->BeginCommandBuffer(c, bi);
 }
@@ -1400,7 +1433,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_BeginCommandBuffer(VkCommandBuffer c, c
 static VKAPI_ATTR VkResult VKAPI_CALL xp_ResetCommandBuffer(VkCommandBuffer c, VkCommandBufferResetFlags f)
 {
 	xp_device *d = xp_dev_of_cmd(c);
-	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->pushd, memory_order_relaxed) || atomic_load_explicit(&d->cwe, memory_order_relaxed) || d->unrestricted || d->conservative || d->cmi) { xp_cb *cb = cb_of(c); if (cb) cb_recycle(cb); }
+	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->pushd, memory_order_relaxed) || atomic_load_explicit(&d->cwe, memory_order_relaxed) || atomic_load_explicit(&d->ds_seen, memory_order_relaxed) || atomic_load_explicit(&d->ds_dyn, memory_order_relaxed) || d->unrestricted || d->conservative || d->cmi) { xp_cb *cb = cb_of(c); if (cb) cb_recycle(cb); }
 	return d->ResetCommandBuffer(c, f);
 }
 
@@ -1661,12 +1694,22 @@ static VkPipeline dru_get(xp_device *d, xp_pipe *x)
 	return want == 1 ? VK_NULL_HANDLE : (VkPipeline)want;
 }
 
+static inline void ds_dyn_poke(xp_device *d, VkCommandBuffer c, xp_cb *cb, const xp_pipe *x)
+{
+	if (x && x->ds_dyn && d->CmdSetDepthTestEnable) {
+		VkBool32 v = cb ? cb->ds_depth_test : 0;
+		d->CmdSetDepthTestEnable(c, !v);
+		d->CmdSetDepthTestEnable(c, v);
+	}
+}
+
 static __attribute__((noinline)) void bind_pipeline_slow(VkCommandBuffer c, VkPipelineBindPoint bp, VkPipeline p)
 {
 	xp_device *d = xp_dev_of_cmd(c);
 	int bpi = bp_index(bp);
-	if (bpi == 0 && (atomic_load_explicit(&d->cwe, memory_order_relaxed) || d->unrestricted || d->conservative)) {
-		xp_cb *cb = cb_of(c); xp_pipe *x = pipe_of(p);
+	xp_cb *cb = NULL; xp_pipe *x = NULL;
+	if (bpi == 0 && (atomic_load_explicit(&d->cwe, memory_order_relaxed) || atomic_load_explicit(&d->ds_dyn, memory_order_relaxed) || d->unrestricted || d->conservative)) {
+		cb = cb_of(c); x = pipe_of(p);
 		VkPipeline use = p;
 		if (cb) {
 			cb->cwe_pipe = x && x->cwe_n ? p : VK_NULL_HANDLE;
@@ -1680,9 +1723,11 @@ static __attribute__((noinline)) void bind_pipeline_slow(VkCommandBuffer c, VkPi
 			}
 		}
 		d->CmdBindPipeline(c, bp, use);
+		ds_dyn_poke(d, c, cb, x);
 	} else d->CmdBindPipeline(c, bp, p);
 	if (!atomic_load_explicit(&d->virt, memory_order_relaxed) || bpi < 0) return;
-	xp_cb *cb = cb_of(c); xp_pipe *x = pipe_of(p);
+	if (!cb) cb = cb_of(c);
+	if (!x) x = pipe_of(p);
 	if (!cb) return;
 	xp_bp *b = &cb->bp[bpi];
 	if (cb->push_late && xp_heap_wide(d)) { cb->push_late = 0; push_slot(cb); cb->bp[0].merged_pl = cb->bp[1].merged_pl = NULL; }	/* the first pipeline that wants the slot came after the push */
@@ -1714,7 +1759,16 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdSetColorWriteEnableEXT(VkCommandBuffer c
 	uint32_t was = cb->cwe_set ? cb->cwe_mask : ~0u;
 	cb->cwe_mask = m; cb->cwe_set = 1;
 	xp_pipe *x = cb->cwe_pipe ? pipe_of(cb->cwe_pipe) : NULL;
-	if (x && ((was ^ m) & ((1u << x->cwe_n) - 1))) d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, cwe_pick(d, x, cb->cwe_pipe, m));
+	if (x && ((was ^ m) & ((1u << x->cwe_n) - 1))) { d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, cwe_pick(d, x, cb->cwe_pipe, m)); ds_dyn_poke(d, c, cb, x); }
+}
+
+static VKAPI_ATTR void VKAPI_CALL xp_CmdSetDepthTestEnable(VkCommandBuffer c, VkBool32 en)
+{
+	xp_device *d = xp_dev_of_cmd(c);
+	if (d->CmdSetDepthTestEnable) d->CmdSetDepthTestEnable(c, en);
+	if (!atomic_load_explicit(&d->ds_seen, memory_order_relaxed)) atomic_store_explicit(&d->ds_seen, 1, memory_order_relaxed);
+	xp_cb *cb = cb_of(c);
+	if (cb) cb->ds_depth_test = !!en;
 }
 
 /* viewport depth ranges: going above 1 / back below it switches the bound pipeline to / from its variant */
@@ -1737,6 +1791,7 @@ static void vp_update(xp_device *d, VkCommandBuffer c, xp_cb *cb, uint32_t m)
 	if (!x || !x->dru || x->dru_static) return;
 	VkPipeline v = m ? dru_get(d, x) : VK_NULL_HANDLE;
 	d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, v ? v : cb->dru_pipe);
+	ds_dyn_poke(d, c, cb, x);
 }
 /* viewport 0 for the conservative variants: a change rebinds the bound pipeline's variant */
 static void vp0_update(xp_device *d, VkCommandBuffer c, xp_cb *cb, const VkViewport *v)
@@ -1748,6 +1803,7 @@ static void vp0_update(xp_device *d, VkCommandBuffer c, xp_cb *cb, const VkViewp
 	if (!x || !x->cons || x->cons_static) return;
 	VkPipeline p = cons_get(d, x, v);
 	d->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, p ? p : cb->cons_pipe);
+	ds_dyn_poke(d, c, cb, x);
 }
 static VKAPI_ATTR void VKAPI_CALL xp_CmdSetViewport(VkCommandBuffer c, uint32_t first, uint32_t n, const VkViewport *v)
 {
@@ -1887,7 +1943,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdBindDescriptorSets(VkCommandBuffer c, Vk
 
 static VKAPI_ATTR void VKAPI_CALL xp_CmdBindPipeline(VkCommandBuffer c, VkPipelineBindPoint bp, VkPipeline p)
 {
-	XP_FAST(!atomic_load_explicit(&d->cwe, memory_order_relaxed) && !d->unrestricted && !d->conservative) { d->CmdBindPipeline(c, bp, p); return; }
+	XP_FAST(!atomic_load_explicit(&d->cwe, memory_order_relaxed) && !atomic_load_explicit(&d->ds_dyn, memory_order_relaxed) && !d->unrestricted && !d->conservative) { d->CmdBindPipeline(c, bp, p); return; }
 	bind_pipeline_slow(c, bp, p);
 }
 
@@ -1983,6 +2039,7 @@ PFN_vkVoidFunction xp_virt_proc(const char *n)
 		F("vkCmdPushConstants", xp_CmdPushConstants) F("vkCmdSetColorWriteEnableEXT", xp_CmdSetColorWriteEnableEXT)
 		F("vkCmdSetViewport", xp_CmdSetViewport) F("vkCmdSetViewportWithCount", xp_CmdSetViewportWithCount)
 		F("vkCmdSetViewportWithCountEXT", xp_CmdSetViewportWithCount)
+		F("vkCmdSetDepthTestEnable", xp_CmdSetDepthTestEnable) F("vkCmdSetDepthTestEnableEXT", xp_CmdSetDepthTestEnable)
 		F("vkCmdPushDescriptorSet", xp_CmdPushDescriptorSet) F("vkCmdPushDescriptorSetKHR", xp_CmdPushDescriptorSet)
 		F("vkCmdPushDescriptorSetWithTemplate", xp_CmdPushDescriptorSetWithTemplate) F("vkCmdPushDescriptorSetWithTemplateKHR", xp_CmdPushDescriptorSetWithTemplate)
 		F("vkCmdBindDescriptorSets2", xp_CmdBindDescriptorSets2) F("vkCmdBindDescriptorSets2KHR", xp_CmdBindDescriptorSets2)

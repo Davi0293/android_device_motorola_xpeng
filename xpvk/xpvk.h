@@ -53,7 +53,7 @@ void *xp_map_del(xp_map *m, uint64_t k);
 	X(CmdBeginRendering) X(CmdEndRendering) X(CmdBeginRenderPass) X(CmdEndRenderPass) X(CreateRenderPass2) X(DestroyRenderPass) \
 	X(CreateFramebuffer) X(DestroyFramebuffer) X(CreateImage) X(DestroyImage) X(CreateImageView) X(DestroyImageView) \
 	X(CmdSetRenderingAttachmentLocations) X(CmdSetRenderingInputAttachmentIndices) X(CmdSetColorWriteEnableEXT) X(CreatePipelineCache) X(DestroyPipelineCache) X(MergePipelineCaches) X(GetPipelineCacheData) \
-	X(CmdSetViewport) X(CmdSetViewportWithCount) X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawMultiEXT) X(CmdDrawMultiIndexedEXT) X(CreateRenderPass) X(CmdBeginRenderPass2) X(CmdNextSubpass) X(CmdNextSubpass2) \
+	X(CmdSetViewport) X(CmdSetViewportWithCount) X(CmdSetDepthTestEnable) X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawMultiEXT) X(CmdDrawMultiIndexedEXT) X(CreateRenderPass) X(CmdBeginRenderPass2) X(CmdNextSubpass) X(CmdNextSubpass2) \
 	X(CreateSampler) X(DestroySampler) X(CreateSamplerYcbcrConversion) X(DestroySamplerYcbcrConversion)
 
 typedef struct xp_device {
@@ -109,6 +109,7 @@ typedef struct xp_device {
 	VkPipelineCache cwe_cache; atomic_int ncached;	/* for pipelines created without a cache, their variants and libraries */
 	atomic_int untiled;	/* a pipeline reads input attachments from a descriptor buffer or heap: passes that have any are drawn without tiles (dbuf.c) */
 	atomic_int cwe;	/* a pipeline with dynamic color write enable exists (virt.c binds its variants) */
+	atomic_int ds_dyn, ds_seen;	/* a pipeline with all 6 EDS1 depth/stencil states dynamic exists; SetDepthTestEnable was called */
 	int ext_cwe, ext_pgq;	/* the app enabled VK_EXT_color_write_enable / VK_EXT_primitives_generated_query */
 	struct xp_device *dnext;	/* hal.c: list of live devices */
 	pthread_mutex_t lock;

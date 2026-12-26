@@ -609,6 +609,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	d->ubo_align = pp.limits.minUniformBufferOffsetAlignment ? pp.limits.minUniformBufferOffsetAlignment : 256;
 	d->std_ubo_layout = std_ubo; d->scalar_layout = scalar; d->zero_one = zero_one; d->unrestricted = unrestricted; d->bary = bary; d->conservative = conservative; d->logicop = logicop; d->norestart = g_restart && !list_restart_asked(ci);
 	if (!d->CmdSetViewportWithCount) d->CmdSetViewportWithCount = (PFN_vkCmdSetViewportWithCount)gdpa(*out, "vkCmdSetViewportWithCountEXT");
+	if (!d->CmdSetDepthTestEnable) d->CmdSetDepthTestEnable = (PFN_vkCmdSetDepthTestEnable)gdpa(*out, "vkCmdSetDepthTestEnableEXT");
 	pthread_mutex_init(&d->lock, NULL);
 	xp_virt_device_init(d);
 	xp_lr_device_init(d, ci);
