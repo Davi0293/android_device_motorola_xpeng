@@ -52,7 +52,7 @@ void *xp_map_del(xp_map *m, uint64_t k);
 	X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT) X(GetDescriptorSetLayoutSupport) X(GetDeviceImageMemoryRequirements) \
 	X(CmdBeginRendering) X(CmdEndRendering) X(CmdBeginRenderPass) X(CmdEndRenderPass) X(CreateRenderPass2) X(DestroyRenderPass) \
 	X(CreateFramebuffer) X(DestroyFramebuffer) X(CreateImage) X(DestroyImage) X(CreateImageView) X(DestroyImageView) \
-	X(CmdSetRenderingAttachmentLocations) X(CmdSetRenderingInputAttachmentIndices) X(CmdSetColorWriteEnableEXT) X(CreatePipelineCache) X(DestroyPipelineCache) \
+	X(CmdSetRenderingAttachmentLocations) X(CmdSetRenderingInputAttachmentIndices) X(CmdSetColorWriteEnableEXT) X(CreatePipelineCache) X(DestroyPipelineCache) X(MergePipelineCaches) X(GetPipelineCacheData) \
 	X(CmdSetViewport) X(CmdSetViewportWithCount) X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawMultiEXT) X(CmdDrawMultiIndexedEXT) X(CreateRenderPass) X(CmdBeginRenderPass2) X(CmdNextSubpass) X(CmdNextSubpass2) \
 	X(CreateSampler) X(DestroySampler) X(CreateSamplerYcbcrConversion) X(DestroySamplerYcbcrConversion)
 
@@ -88,6 +88,7 @@ typedef struct xp_device {
 	PFN_vkCmdBeginRendering cCmdBeginRendering; PFN_vkCmdBeginRenderPass cCmdBeginRenderPass; PFN_vkCmdBeginRenderPass2 cCmdBeginRenderPass2;
 	PFN_vkCmdNextSubpass cCmdNextSubpass; PFN_vkCmdNextSubpass2 cCmdNextSubpass2; PFN_vkCmdEndRendering cCmdEndRendering;
 	PFN_vkCmdEndRenderPass cCmdEndRenderPass; PFN_vkCmdEndRenderPass2 cCmdEndRenderPass2;
+	struct xp_keep *keep;	/* keep.c: compiled pipelines go to a file */
 	int nolist;	/* tile.c: the app has no way to list the formats of an image */
 	int local_read;	/* the app enabled dynamicRenderingLocalRead (lr.c) */
 	int passes;	/* the app enabled dynamicRendering: its renderings run as render passes (lr.c) */
@@ -126,7 +127,7 @@ typedef struct xp_instance {
 	PFN_vkGetPhysicalDeviceMemoryProperties2 GetPhysicalDeviceMemoryProperties2;
 	PFN_vkGetPhysicalDeviceFormatProperties GetPhysicalDeviceFormatProperties;
 	PFN_vkGetPhysicalDeviceFormatProperties2 GetPhysicalDeviceFormatProperties2;
-	uint32_t api; int hwui;
+	uint32_t api, who; int hwui;	/* who: hash of the names the app gave of itself and its engine */
 } xp_instance;
 
 extern xp_map g_devices;	/* VkDevice -> xp_device */
@@ -186,6 +187,14 @@ void xp_tile_gone(VkImage i);
 void xp_tile_view(const VkImageViewCreateInfo *ci);
 const VkImageCreateInfo *xp_tile_image(const xp_device *d, const VkImageCreateInfo *ci, xp_tile_own *o);	/* what to create instead, or ci itself */
 PFN_vkVoidFunction xp_tile_proc(const char *name);
+/* keep.c: compiled pipelines stay on disk */
+extern int xp_keep_on;
+int xp_app_file(char *p, size_t n, const char *name);	/* path of a file in the app's code_cache; 0: no app */
+void xp_keep_init(xp_device *d);
+VkResult xp_keep_cache(xp_device *d, const VkPipelineCacheCreateInfo *ci, const VkAllocationCallbacks *a, VkPipelineCache *out, int own);
+void xp_keep_gone(xp_device *d, VkPipelineCache c);
+void xp_keep_made(xp_device *d);	/* only with d->keep */
+void xp_keep_end(xp_device *d);
 
 /* yuv.c: VK_QCOM_ycbcr_degamma */
 PFN_vkVoidFunction xp_yuv_proc(const char *name);

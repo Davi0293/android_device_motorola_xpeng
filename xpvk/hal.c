@@ -556,6 +556,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	xp_virt_device_init(d);
 	xp_lr_device_init(d, ci);
 	xp_tile_device_init(d, ci);
+	xp_keep_init(d);
 	uint32_t ne = 0; if (!g_keepstore && in->EnumerateDeviceExtensionProperties(pd, NULL, &ne, NULL) == VK_SUCCESS && ne) {
 		VkExtensionProperties *x = malloc(ne * sizeof(*x)); if (x && in->EnumerateDeviceExtensionProperties(pd, NULL, &ne, x) == VK_SUCCESS)
 			for (uint32_t i = 0; i < ne && !d->store_none; i++) d->store_none = !strcmp(x[i].extensionName, "VK_EXT_load_store_op_none");
@@ -633,6 +634,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyDevice(VkDevice dev, const VkAllocat
 	dl_update();
 	pthread_mutex_unlock(&g_dl_lock);
 	kc_drop(d);
+	xp_keep_end(d);
 	xp_cond_device_destroy(d);
 	xp_dbuf_device_destroy(d); xp_pd_device_destroy(d);
 	xp_cmi_device_destroy(d);
@@ -714,6 +716,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateInstance(const VkInstanceCreateIn
 	xp_instance *in = calloc(1, sizeof(*in));
 	in->inst = *out; in->gipa = real_dev->GetInstanceProcAddr;
 	in->hwui = ci->pApplicationInfo && ci->pApplicationInfo->pEngineName && !strcmp(ci->pApplicationInfo->pEngineName, "android framework");	/* menus: Android draws them with Vulkan, in the app's process */
+	const VkApplicationInfo *ai = ci->pApplicationInfo; in->who = 2166136261u;
+	for (int i = 0; ai && i < 2; i++) for (const char *q = i ? ai->pEngineName : ai->pApplicationName; q && *q; q++) in->who = (in->who ^ (uint8_t)*q) * 16777619u;
 	in->api = ci->pApplicationInfo && ci->pApplicationInfo->apiVersion ? ci->pApplicationInfo->apiVersion : VK_API_VERSION_1_0;
 #define G(n) in->n = (PFN_vk##n)in->gipa(*out, "vk" #n);
 	G(DestroyInstance) G(CreateDevice) G(GetPhysicalDeviceProperties) G(GetPhysicalDeviceProperties2) G(GetPhysicalDeviceFeatures)
@@ -825,6 +829,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	if (r) return r;
 	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
 	g_keepstore = property_get_bool("debug.vendor.xpvk.keepstore", 0);	/* to compare: read-only depth is stored as the app says */
+	xp_keep_on = property_get_bool("debug.vendor.xpvk.keep", 1);
 	g_norobust = property_get_bool("debug.vendor.xpvk.norobust", 1);
 	g_twodev = property_get_bool("debug.vendor.xpvk.twodev", 1);
 	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1);

@@ -728,11 +728,12 @@ static xp_pipe *cwe_variants(xp_device *d, VkPipelineCache cache, const VkGraphi
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreatePipelineCache(VkDevice dev, const VkPipelineCacheCreateInfo *ci, const VkAllocationCallbacks *a, VkPipelineCache *out)
 {
 	VkPipelineCacheCreateInfo c = *ci; c.flags &= ~(VkPipelineCacheCreateFlags)VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT;
-	return xp_dev_of(dev)->CreatePipelineCache(dev, &c, a, out);
+	return xp_keep_cache(xp_dev_of(dev), &c, a, out, 0);
 }
 static VKAPI_ATTR void VKAPI_CALL xp_DestroyPipelineCache(VkDevice dev, VkPipelineCache c, const VkAllocationCallbacks *a)
 {
 	if (c) { pthread_mutex_lock(&g_cwe_lock); xp_map_del(&g_appcache, H(c)); pthread_mutex_unlock(&g_cwe_lock); }
+	xp_keep_gone(xp_dev_of(dev), c);
 	xp_dev_of(dev)->DestroyPipelineCache(dev, c, a);
 }
 
@@ -909,7 +910,7 @@ VkPipelineCache xp_device_cache(xp_device *d)
 	pthread_mutex_lock(&d->lock);
 	if (!d->cwe_cache && d->CreatePipelineCache) {
 		VkPipelineCacheCreateInfo pc = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
-		if (d->CreatePipelineCache(d->dev, &pc, NULL, &d->cwe_cache) != VK_SUCCESS) d->cwe_cache = VK_NULL_HANDLE;
+		if (xp_keep_cache(d, &pc, NULL, &d->cwe_cache, 1) != VK_SUCCESS) d->cwe_cache = VK_NULL_HANDLE;
 	}
 	VkPipelineCache c = d->cwe_cache;
 	pthread_mutex_unlock(&d->lock);
@@ -1063,6 +1064,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 {
 	xp_device *d = xp_dev_of(dev);
 	VkResult r = d->gpl && xp_gpl_wanted(n, ci) ? xp_gpl_create(d, cache, n, ci, a, out) : xp_create_pipelines(d, cache_or(d, cache, n), n, ci, a, out);
+	if (d->keep) xp_keep_made(d);
 	for (uint32_t i = 0; d->dbuf && r >= 0 && i < n; i++) {
 		VkPipelineCreateFlags2 f = ci[i].flags;
 		for (const VkBaseInStructure *s = ci[i].pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) f |= ((const VkPipelineCreateFlags2CreateInfo *)s)->flags;
@@ -1073,7 +1075,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateComputePipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
-	xp_device *d = xp_dev_of(dev);
+	xp_device *d = xp_dev_of(dev); if (d->keep) { cache = cache_or(d, cache, n); xp_keep_made(d); }
 	int plain = xp_a6xx_ok && !atomic_load_explicit(&d->virt, memory_order_relaxed) && !d->dbuf && !d->degamma;
 	for (uint32_t i = 0; plain && i < n; i++) plain = ci[i].stage.module != VK_NULL_HANDLE;
 	if (plain) return d->CreateComputePipelines(dev, cache, n, ci, a, out);

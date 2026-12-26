@@ -70,9 +70,7 @@ static void listed_init(void) { xp_map_init(&g_listed); }
 
 static int mark(int write)
 {
-	char app[128] = "", p[256]; FILE *f = fopen("/proc/self/cmdline", "r"); if (f) { if (!fgets(app, sizeof app, f)) app[0] = 0; fclose(f); }
-	app[strcspn(app, ":")] = 0; if (!app[0] || strchr(app, '/') || !strchr(app, '.')) return 0;
-	snprintf(p, sizeof p, "/data/user/%u/%s/code_cache/xpvk_formats", (unsigned)getuid() / 100000, app);
+	char p[256]; FILE *f; if (!xp_app_file(p, sizeof p, "xpvk_formats")) return 0;
 	if (!write) return !access(p, F_OK);
 	if ((f = fopen(p, "w"))) fclose(f);
 	return !!f;
