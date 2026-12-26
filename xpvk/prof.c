@@ -7,6 +7,7 @@
 // each, the longest first, with its draws and thousands of triangles per subpass. Render passes (R1, R2, ... as created) and big images
 // are logged with all they have. Pipelines with ray queries are logged with the driver's own statistics (registers, scratch memory);
 // debug.vendor.xpvk.prof_all=2: all pipelines, and what each pass draws with them. debug.vendor.xpvk.direct="7,9": R7 and R9 without tiles.
+// debug.vendor.xpvk.dump=1: the app's shaders and pipelines as files in its own folder on the storage (Android/data/APP/files/xpvk), to try them alone.
 // A tool: one device per app, nothing is ever freed, vkGetInstanceProcAddr's functions are not seen.
 //
 #define LOG_TAG "xpvk"
@@ -17,12 +18,14 @@
 #include <string.h>
 #include <stddef.h>
 #include <time.h>
+#include <sys/stat.h>
 #include "xpvk.h"
 #include <vulkan/vk_android_native_buffer.h>
 
 #define LIST(X) X(BeginCommandBuffer) X(EndCommandBuffer) X(CmdBeginRenderPass) X(CmdBeginRenderPass2) X(CmdEndRenderPass) X(CmdEndRenderPass2) X(CmdBeginRendering) \
 	X(CmdEndRendering) X(CmdDispatch) X(CmdDispatchIndirect) X(CmdBuildAccelerationStructuresKHR) X(CmdCopyAccelerationStructureKHR) X(CmdBindPipeline) X(CmdExecuteCommands) \
 	X(CreateShaderModule) X(CreateGraphicsPipelines) X(CreateComputePipelines) X(CreateRenderPass) X(CreateRenderPass2) X(CreateImage) X(CmdNextSubpass) X(CmdNextSubpass2) \
+	X(CreateDescriptorSetLayout) X(CreatePipelineLayout) \
 	X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawIndirect) X(CmdDrawIndexedIndirect)
 #define X(n) PFN_vk##n n;
 static struct next { LIST(X) PFN_vkQueueSignalReleaseImageANDROID release; } N;	/* the functions this one stands in front of */
@@ -176,10 +179,55 @@ static VKAPI_ATTR void VKAPI_CALL pr_CmdBuildAccelerationStructuresKHR(VkCommand
 static VKAPI_ATTR void VKAPI_CALL pr_CmdCopyAccelerationStructureKHR(VkCommandBuffer c, const VkCopyAccelerationStructureInfoKHR *i) { cmd *s = of(c); int a = stamp(c, s); N.CmdCopyAccelerationStructureKHR(c, i); event_add(s, "copy of a tree", a, stamp(c, s)); }
 static VKAPI_ATTR VkResult VKAPI_CALL pr_release(VkQueue q, uint32_t n, const VkSemaphore *w, VkImage im, int *fd) { VkResult r = N.release(q, n, w, im, fd); report(1); return r; }
 
+/* files for a test program: M1.spv ... and pipes.txt, one line per thing */
+static FILE *g_dump; static char g_dir[300]; static xp_map g_no; static int g_nm, g_nl, g_ny;	/* handle -> its number, all kinds */
+static void dump_init(void)
+{
+	char app[128] = ""; FILE *f = fopen("/proc/self/cmdline", "r"); if (f) { if (!fgets(app, sizeof(app), f)) app[0] = 0; fclose(f); }
+	xp_map_init(&g_no); if (!app[0] || strchr(app, '/')) { snprintf(g_dir, sizeof(g_dir), "/data/local/tmp/xv/dump"); } else snprintf(g_dir, sizeof(g_dir), "/sdcard/Android/data/%s/files/xpvk", app);
+	for (char *s = g_dir + 1; (s = strchr(s, '/')); s++) { *s = 0; mkdir(g_dir, 0770); *s = '/'; } mkdir(g_dir, 0770);
+	char n[330]; snprintf(n, sizeof(n), "%s/pipes.txt", g_dir); g_dump = fopen(n, "w"); ALOGI("prof: files in %s: %s", g_dir, g_dump ? "yes" : "no");
+}
+#define P(...) fprintf(g_dump, __VA_ARGS__)
+static int no_of(uint64_t h) { return h ? (int)(intptr_t)xp_map_get(&g_no, h) : 0; }
+static void no_set(uint64_t h, int n) { xp_map_del(&g_no, h); xp_map_put(&g_no, h, (void *)(intptr_t)n); }
+static int dump_code(const uint32_t *code, size_t bytes)
+{
+	int no = ++g_nm; char n[330]; snprintf(n, sizeof(n), "%s/M%d.spv", g_dir, no); FILE *f = fopen(n, "wb"); if (f) { fwrite(code, 1, bytes, f); fclose(f); } return no;
+}
+static void dump_stage(const VkPipelineShaderStageCreateInfo *s)
+{
+	int m = no_of(H(s->module)); for (const VkBaseInStructure *x = s->pNext; x && !s->module; x = x->pNext) if (x->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) m = dump_code(((const VkShaderModuleCreateInfo *)x)->pCode, ((const VkShaderModuleCreateInfo *)x)->codeSize);
+	P(" stage %x M%d %s", s->stage, m, s->pName); const VkSpecializationInfo *z = s->pSpecializationInfo;
+	for (uint32_t i = 0; z && i < z->mapEntryCount; i++) { uint64_t v = 0; memcpy(&v, (const char *)z->pData + z->pMapEntries[i].offset, z->pMapEntries[i].size < 8 ? z->pMapEntries[i].size : 8); P(" spec %u:%zu:%llx", z->pMapEntries[i].constantID, z->pMapEntries[i].size, (unsigned long long)v); }
+}
+static void dump_graphics(int no, const VkGraphicsPipelineCreateInfo *c)
+{
+	if (!g_dump) return;
+	LOCK; P("P%d graphics Y%d R%d subpass %u", no, no_of(H(c->layout)), (int)(intptr_t)xp_map_get(&g_rps, H(c->renderPass)), c->subpass); for (uint32_t i = 0; i < c->stageCount; i++) dump_stage(&c->pStages[i]);
+	const VkPipelineVertexInputStateCreateInfo *v = c->pVertexInputState; for (uint32_t i = 0; v && i < v->vertexBindingDescriptionCount; i++) P(" vb %u:%u:%d", v->pVertexBindingDescriptions[i].binding, v->pVertexBindingDescriptions[i].stride, v->pVertexBindingDescriptions[i].inputRate);
+	for (uint32_t i = 0; v && i < v->vertexAttributeDescriptionCount; i++) P(" va %u:%u:%d:%u", v->pVertexAttributeDescriptions[i].location, v->pVertexAttributeDescriptions[i].binding, v->pVertexAttributeDescriptions[i].format, v->pVertexAttributeDescriptions[i].offset);
+	if (c->pInputAssemblyState) P(" topology %d", c->pInputAssemblyState->topology); if (c->pRasterizationState) P(" cull %x:%d", c->pRasterizationState->cullMode, c->pRasterizationState->frontFace);
+	const VkPipelineDepthStencilStateCreateInfo *z = c->pDepthStencilState; if (z) P(" depth %u:%u:%d stencil %u", z->depthTestEnable, z->depthWriteEnable, z->depthCompareOp, z->stencilTestEnable);
+	const VkPipelineColorBlendStateCreateInfo *b = c->pColorBlendState; for (uint32_t i = 0; b && b->pAttachments && i < b->attachmentCount; i++) { const VkPipelineColorBlendAttachmentState *a = &b->pAttachments[i]; P(" blend %u:%d:%d:%d:%d:%d:%d:%x", a->blendEnable, a->srcColorBlendFactor, a->dstColorBlendFactor, a->colorBlendOp, a->srcAlphaBlendFactor, a->dstAlphaBlendFactor, a->alphaBlendOp, a->colorWriteMask); }
+	const VkPipelineDynamicStateCreateInfo *y = c->pDynamicState; for (uint32_t i = 0; y && i < y->dynamicStateCount; i++) P(" dynamic %d", y->pDynamicStates[i]);
+	P("\n"); fflush(g_dump); UNLOCK;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL pr_CreateDescriptorSetLayout(VkDevice d, const VkDescriptorSetLayoutCreateInfo *i, const VkAllocationCallbacks *a, VkDescriptorSetLayout *l)
+{
+	VkResult r = N.CreateDescriptorSetLayout(d, i, a, l); if (!g_dump || r != VK_SUCCESS) return r;
+	LOCK; no_set(H(*l), ++g_nl); P("L%d flags %x", g_nl, i->flags); for (uint32_t j = 0; j < i->bindingCount; j++) P(" b %u:%d:%u:%x:%d", i->pBindings[j].binding, i->pBindings[j].descriptorType, i->pBindings[j].descriptorCount, i->pBindings[j].stageFlags, i->pBindings[j].pImmutableSamplers != NULL); P("\n"); UNLOCK; return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL pr_CreatePipelineLayout(VkDevice d, const VkPipelineLayoutCreateInfo *i, const VkAllocationCallbacks *a, VkPipelineLayout *l)
+{
+	VkResult r = N.CreatePipelineLayout(d, i, a, l); if (!g_dump || r != VK_SUCCESS) return r;
+	LOCK; no_set(H(*l), ++g_ny); P("Y%d", g_ny); for (uint32_t j = 0; j < i->setLayoutCount; j++) P(" L%d", no_of(H(i->pSetLayouts[j]))); for (uint32_t j = 0; j < i->pushConstantRangeCount; j++) P(" push %x:%u:%u", i->pPushConstantRanges[j].stageFlags, i->pPushConstantRanges[j].offset, i->pPushConstantRanges[j].size); P("\n"); UNLOCK; return r;
+}
+
 static int rays(const uint32_t *code, size_t bytes) { return code && xp_spv_has_cap(code, bytes / 4, 4472); }	/* RayQueryKHR */
 static VKAPI_ATTR VkResult VKAPI_CALL pr_CreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *i, const VkAllocationCallbacks *a, VkShaderModule *m)
 {
-	VkResult r = N.CreateShaderModule(d, i, a, m); if (r == VK_SUCCESS) { xp_map_del(&g_mods, H(*m)); if (rays(i->pCode, i->codeSize)) xp_map_put(&g_mods, H(*m), (void *)1); } return r;
+	VkResult r = N.CreateShaderModule(d, i, a, m); if (r == VK_SUCCESS) { xp_map_del(&g_mods, H(*m)); if (rays(i->pCode, i->codeSize)) xp_map_put(&g_mods, H(*m), (void *)1); if (g_dump) { LOCK; no_set(H(*m), dump_code(i->pCode, i->codeSize)); UNLOCK; } } return r;
 }
 static int stage_rays(const VkPipelineShaderStageCreateInfo *s)
 {
@@ -190,10 +238,10 @@ static int stage_rays(const VkPipelineShaderStageCreateInfo *s)
 static const struct { const char *name, *shown; } want[] = { { "Instruction count all", "instructions" }, { "Overall register", "registers" }, { "Half precision register", "half" }, { "cratch", "scratch" },
 	{ "ccupancy", "occupancy" }, { "Memory read instruction", "reads" }, { "Texture read", "textures" } };
 enum { NWANT = sizeof(want) / sizeof(want[0]) };
-static void made(VkPipeline p, const char *kind, int rq)
+static int made(VkPipeline p, const char *kind, int rq)
 {
 	int n = __atomic_add_fetch(&g_npipe, 1, __ATOMIC_RELAXED); xp_map_del(&g_pipes, H(p)); xp_map_put(&g_pipes, H(p), (void *)(intptr_t)(n * 2 + rq));
-	if ((!rq && !g_all) || !g_props || !g_stats) return;
+	if ((!rq && !g_all) || !g_props || !g_stats) return n;
 	VkPipelineInfoKHR pi = { VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, NULL, p }; uint32_t ne = 0; g_props(g_dev, &pi, &ne, NULL); if (ne > 8) ne = 8;
 	VkPipelineExecutablePropertiesKHR ep[8]; for (int i = 0; i < 8; i++) ep[i] = (VkPipelineExecutablePropertiesKHR){ VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR };
 	g_props(g_dev, &pi, &ne, ep);
@@ -205,13 +253,14 @@ static void made(VkPipeline p, const char *kind, int rq)
 			k += st[i].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR ? snprintf(l + k, sizeof(l) - k, " %s %.0f;", want[w].shown, st[i].value.f64) : snprintf(l + k, sizeof(l) - k, " %s %llu;", want[w].shown, (unsigned long long)st[i].value.u64);
 		ALOGI("%s", l);
 	}
+	return n;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL pr_CreateGraphicsPipelines(VkDevice d, VkPipelineCache pc, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
 	VkGraphicsPipelineCreateInfo *c = malloc(n * sizeof(*c)); memcpy(c, ci, n * sizeof(*c)); char *rq = calloc(n, 1);
 	for (uint32_t i = 0; i < n; i++) { for (uint32_t s = 0; s < c[i].stageCount && c[i].pStages; s++) rq[i] |= stage_rays(&c[i].pStages[s]); if ((rq[i] || g_all) && g_props) c[i].flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR; }
 	VkResult r = N.CreateGraphicsPipelines(d, pc, n, c, a, out);
-	for (uint32_t i = 0; i < n; i++) if (out[i]) made(out[i], "graphics", rq[i]);
+	for (uint32_t i = 0; i < n; i++) if (out[i]) dump_graphics(made(out[i], "graphics", rq[i]), &ci[i]);
 	free(c); free(rq); return r;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL pr_CreateComputePipelines(VkDevice d, VkPipelineCache pc, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
@@ -219,7 +268,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL pr_CreateComputePipelines(VkDevice d, VkPi
 	VkComputePipelineCreateInfo *c = malloc(n * sizeof(*c)); memcpy(c, ci, n * sizeof(*c)); char *rq = calloc(n, 1);
 	for (uint32_t i = 0; i < n; i++) if (((rq[i] = stage_rays(&c[i].stage)) || g_all) && g_props) c[i].flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
 	VkResult r = N.CreateComputePipelines(d, pc, n, c, a, out);
-	for (uint32_t i = 0; i < n; i++) if (out[i]) made(out[i], "compute", rq[i]);
+	for (uint32_t i = 0; i < n; i++) if (out[i]) { int no = made(out[i], "compute", rq[i]); if (g_dump) { LOCK; P("P%d compute Y%d", no, no_of(H(ci[i].layout))); dump_stage(&ci[i].stage); P("\n"); fflush(g_dump); UNLOCK; } }
 	free(c); free(rq); return r;
 }
 
@@ -270,7 +319,7 @@ PFN_vkVoidFunction xp_prof_proc(xp_device *d, const char *name, PFN_vkVoidFuncti
 void xp_prof_device_init(xp_device *d, PFN_vkGetDeviceProcAddr gdpa, float period, int stats, int all)
 {
 	if (g_dev) return;
-	xp_map_init(&g_cmds); xp_map_init(&g_mods); xp_map_init(&g_pipes); xp_map_init(&g_rps); g_ns = period; g_all = all; g_direct[0] = ','; property_get("debug.vendor.xpvk.direct", g_direct + 1, ""); { size_t n = strlen(g_direct); if (n + 1 < sizeof(g_direct)) memcpy(g_direct + n, ",", 2); }
+	xp_map_init(&g_cmds); xp_map_init(&g_mods); xp_map_init(&g_pipes); xp_map_init(&g_rps); if (property_get_bool("debug.vendor.xpvk.dump", 0)) dump_init(); g_ns = period; g_all = all; g_direct[0] = ','; property_get("debug.vendor.xpvk.direct", g_direct + 1, ""); { size_t n = strlen(g_direct); if (n + 1 < sizeof(g_direct)) memcpy(g_direct + n, ",", 2); }
 	g_results = (PFN_vkGetQueryPoolResults)gdpa(d->dev, "vkGetQueryPoolResults"); g_reset = (PFN_vkResetQueryPool)gdpa(d->dev, "vkResetQueryPool"); g_stamp = (PFN_vkCmdWriteTimestamp)gdpa(d->dev, "vkCmdWriteTimestamp");
 	if (!g_reset) g_reset = (PFN_vkResetQueryPool)gdpa(d->dev, "vkResetQueryPoolEXT");
 	if (stats) { g_props = (PFN_vkGetPipelineExecutablePropertiesKHR)gdpa(d->dev, "vkGetPipelineExecutablePropertiesKHR"); g_stats = (PFN_vkGetPipelineExecutableStatisticsKHR)gdpa(d->dev, "vkGetPipelineExecutableStatisticsKHR"); }
