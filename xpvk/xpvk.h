@@ -219,6 +219,7 @@ int xpvk_conservative(const uint32_t *vs, size_t vsn, const char *vs_entry, cons
 		      const float *viewport, float extra, int prov_last, int change_fs, int early, int cull, int *clip, uint32_t **gs_out, size_t *gs_outn, uint32_t **fs_out, size_t *fs_outn);
 
 /* a6xx.c: conditional rendering and primitive order, through the driver's own objects */
+extern int xp_matorder;	/* spv_mat.c is on */
 extern int xp_a6xx_ok;	/* the driver is the build whose offsets are known */
 void xp_a6xx_init(void *driver_base);
 int xp_module_code(VkShaderModule m, const uint32_t **code, size_t *nw);	/* the driver's copy of a module's code */
@@ -341,6 +342,7 @@ int xpvk_lower_8bit(const uint32_t *code, size_t nwords, uint32_t **out, size_t 
 int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_coord(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_int64(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_matorder(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);	/* spv_mat.c */
 typedef struct {
 	uint32_t base[XP_MAX_SETS];	/* binding offset in the merged set for app set s (s >= XP_VSET) */
 	int nsets;

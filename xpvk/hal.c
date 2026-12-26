@@ -786,6 +786,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	if (r) return r;
 	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
 	g_keepstore = property_get_bool("debug.vendor.xpvk.keepstore", 0);	/* to compare: read-only depth is stored as the app says */
+	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1);
 	g_log = property_get_bool("debug.vendor.xpvk.log", 0); g_prof = property_get_bool("debug.vendor.xpvk.prof", 0);
 	property_get("debug.vendor.xpvk.raw", g_raw[0], ""); property_get("debug.vendor.xpvk.raw1", g_raw[1], ""); property_get("debug.vendor.xpvk.raw2", g_raw[2], ""); g_rawf = property_get_int32("debug.vendor.xpvk.rawf", 0);
 	g_rt = xp_a6xx_ok && (property_get_bool("persist.vendor.xpvk.rt", 0) || property_get_bool("debug.vendor.xpvk.rt", 0));
