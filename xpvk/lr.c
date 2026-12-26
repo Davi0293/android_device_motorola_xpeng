@@ -340,7 +340,7 @@ static __attribute__((noinline)) lr_pass *make_pass(xp_device *d, lr_dev *l, con
 		}
 		if (two_aspects(v->fmt)) {
 			if (!da) { ad[na].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ad[na].storeOp = VK_ATTACHMENT_STORE_OP_STORE; }
-			if (!sa) { ad[na].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ad[na].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE; }
+			if (!sa) { ad[na].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ad[na].stencilStoreOp = ad[na].storeOp == VK_ATTACHMENT_STORE_OP_NONE ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE; }
 		}
 		views[na] = x->imageView; used[na] = v; cv[na] = 8;
 		K(3); K(v->fmt); K(v->samples); K(ad[na].loadOp); K(ad[na].storeOp); K(ad[na].stencilLoadOp); K(ad[na].stencilStoreOp); K(dl); K(sl);
@@ -463,9 +463,31 @@ int xp_rp_colors(VkRenderPass rp, uint32_t sub)
 #define COLOR_COUNTS(ci) do { uint64_t q = 1ull << 60; for (uint32_t i = 0; i < 15; i++) q |= (uint64_t)(i >= (ci)->subpassCount || (ci)->pSubpasses[i].colorAttachmentCount > 8 ? 15 : (ci)->pSubpasses[i].colorAttachmentCount) << i * 4; \
 	xp_map_put(&g_rpcol, (uint64_t)*out, (void *)(uintptr_t)q); } while (0)
 
+/* Depth that a pass only reads, but loads and stores: the driver writes the tile memory back over the same values (Adreno 660: 0.3 ms
+ * for 2560 x 1440). Store op NONE says that nothing changed. Only if every use of the attachment has a read-only layout, never for aliased
+ * attachments or passes with extensions this code does not know (depth resolve). A format with stencil keeps both or neither. */
+static int reads_only(VkImageLayout l) { return l == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL || l == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL || l == VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL; }
+static int depth_format(VkFormat f) { return f >= VK_FORMAT_D16_UNORM && f <= VK_FORMAT_D32_SFLOAT_S8_UINT && f != VK_FORMAT_S8_UINT; }
+static int keeps(VkAttachmentLoadOp l, VkAttachmentStoreOp s) { return l == VK_ATTACHMENT_LOAD_OP_LOAD && s == VK_ATTACHMENT_STORE_OP_STORE; }
+#define USED(r, a, bad, n) do { if ((r) && (r)->attachment == (a)) { n++; if (!reads_only((r)->layout) || PNEXT(r)) bad = 1; } } while (0)
+#define STORE_NONE(ci, at, max) ({ uint32_t hits = 0; \
+	if (d->store_none && (ci)->attachmentCount <= (max)) for (uint32_t a = 0; a < (ci)->attachmentCount; a++) { \
+		const __typeof__(*(ci)->pAttachments) *t = &(ci)->pAttachments[a]; int two = two_aspects(t->format), bad = 0, n = 0; \
+		if (!depth_format(t->format) || !keeps(t->loadOp, t->storeOp) || t->flags || PNEXT(t) || !reads_only(t->initialLayout) || !reads_only(t->finalLayout)) continue; \
+		if (two && t->stencilStoreOp == VK_ATTACHMENT_STORE_OP_STORE && t->stencilLoadOp != VK_ATTACHMENT_LOAD_OP_LOAD) continue; \
+		for (uint32_t i = 0; i < (ci)->subpassCount && !bad; i++) { const __typeof__(*(ci)->pSubpasses) *u = &(ci)->pSubpasses[i]; if (PNEXT(u)) { bad = 1; break; } \
+			USED(u->pDepthStencilAttachment, a, bad, n); for (uint32_t k = 0; k < u->inputAttachmentCount; k++) USED(&u->pInputAttachments[k], a, bad, n); } \
+		if (bad || !n) continue; \
+		if (!hits++) memcpy(at, (ci)->pAttachments, (ci)->attachmentCount * sizeof *t); \
+		(at)[a].storeOp = VK_ATTACHMENT_STORE_OP_NONE; if (two && t->stencilStoreOp == VK_ATTACHMENT_STORE_OP_STORE) (at)[a].stencilStoreOp = VK_ATTACHMENT_STORE_OP_NONE; \
+	} hits; })
+
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateRenderPass(VkDevice dev, const VkRenderPassCreateInfo *ci, const VkAllocationCallbacks *a, VkRenderPass *out)
 {
-	xp_device *d = xp_dev_of(dev); uint64_t m = 0;
+	xp_device *d = xp_dev_of(dev); uint64_t m = 0; VkRenderPassCreateInfo c2 = *ci; VkAttachmentDescription at[LR_MAXATT];
+#define PNEXT(x) 0
+	if (STORE_NONE(ci, at, LR_MAXATT)) { c2.pAttachments = at; ci = &c2; }
+#undef PNEXT
 	VkResult r = d->CreateRenderPass(dev, ci, a, out);
 	if (r == VK_SUCCESS && d->gpl) COLOR_COUNTS(ci);
 	if (r == VK_SUCCESS && d->dbuf) for (uint32_t i = 0; i < ci->subpassCount; i++) if (ci->pSubpasses[i].inputAttachmentCount) { xp_map_put(&g_inrp, (uint64_t)*out, (void *)1); break; }
@@ -476,7 +498,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateRenderPass(VkDevice dev, const Vk
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateRenderPass2(VkDevice dev, const VkRenderPassCreateInfo2 *ci, const VkAllocationCallbacks *a, VkRenderPass *out)
 {
-	xp_device *d = xp_dev_of(dev); uint64_t m = 0;
+	xp_device *d = xp_dev_of(dev); uint64_t m = 0; VkRenderPassCreateInfo2 c2 = *ci; VkAttachmentDescription2 at[LR_MAXATT];
+#define PNEXT(x) ((x)->pNext != NULL)
+	if (STORE_NONE(ci, at, LR_MAXATT)) { c2.pAttachments = at; ci = &c2; }
+#undef PNEXT
 	VkResult r = d->CreateRenderPass2(dev, ci, a, out);
 	if (r == VK_SUCCESS && d->gpl) COLOR_COUNTS(ci);
 	if (r == VK_SUCCESS && d->dbuf) for (uint32_t i = 0; i < ci->subpassCount; i++) if (ci->pSubpasses[i].inputAttachmentCount) { xp_map_put(&g_inrp, (uint64_t)*out, (void *)1); break; }
@@ -539,7 +564,12 @@ int xp_spv_reads_subpass(const uint32_t *code, size_t n)
  * no reads), and many apps render in GENERAL layout without ever reading locally. */
 static VKAPI_ATTR void VKAPI_CALL xp_CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *ri)
 {
-	xp_device *d = xp_dev_of_cmd(cb);
+	xp_device *d = xp_dev_of_cmd(cb); const VkRenderingAttachmentInfo *z = ri->pDepthAttachment, *t = ri->pStencilAttachment; VkRenderingInfo r2; VkRenderingAttachmentInfo z2, t2;
+	if (z && z->imageView && keeps(z->loadOp, z->storeOp) && d->store_none && reads_only(z->imageLayout) && !z->pNext && !z->resolveMode && !(ri->flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT))
+	    && (!t || !t->imageView || (reads_only(t->imageLayout) && !t->pNext && !t->resolveMode && (keeps(t->loadOp, t->storeOp) || t->storeOp != VK_ATTACHMENT_STORE_OP_STORE)))) {
+		r2 = *ri; z2 = *z; z2.storeOp = VK_ATTACHMENT_STORE_OP_NONE; r2.pDepthAttachment = &z2; ri = &r2;	/* as in a render pass, see STORE_NONE */
+		if (t && t->imageView && t->storeOp == VK_ATTACHMENT_STORE_OP_STORE) { t2 = *t; t2.storeOp = VK_ATTACHMENT_STORE_OP_NONE; r2.pStencilAttachment = &t2; }
+	}
 	if ((d->passes || d->local_read) && !ri->pNext && !ri->flags) {
 		int reads = d->local_read && atomic_load_explicit(&d->lr_reads, memory_order_relaxed) && uses_local_read(ri);
 		if ((reads || (d->passes && !atomic_load_explicit(&d->lr_remap, memory_order_relaxed))) && begin_as_rp(d, cb, ri, reads)) return;

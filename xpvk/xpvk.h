@@ -90,6 +90,7 @@ typedef struct xp_device {
 	PFN_vkCmdEndRenderPass cCmdEndRenderPass; PFN_vkCmdEndRenderPass2 cCmdEndRenderPass2;
 	int local_read;	/* the app enabled dynamicRenderingLocalRead (lr.c) */
 	int passes;	/* the app enabled dynamicRendering: its renderings run as render passes (lr.c) */
+	int store_none;	/* the driver knows store op NONE: depth that a pass only reads is not written back (lr.c) */
 	void *_Atomic lr;	/* lr.c: them */
 	atomic_int lr_remap;	/* a pipeline with an attachment mapping of its own exists: only the driver's rendering knows these */
 	int mdraw;	/* the app enabled VK_EXT_multi_draw */

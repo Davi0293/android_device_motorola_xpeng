@@ -18,6 +18,7 @@
 xp_map g_devices, g_cmd_dev;
 static xp_map g_instances, g_pdevs;	/* VkInstance -> xp_instance, VkPhysicalDevice -> xp_instance */
 static int g_rawf;	/* tests: see is_raw */
+static int g_keepstore;
 int g_log, g_rt, g_prof;	/* g_rt: ray tracing is offered (accel.c); g_prof: measure the app (prof.c), 1: only devices with ray tracing (an app's menus have their own), 2: any */
 
 static void *real_so;
@@ -517,6 +518,11 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	pthread_mutex_init(&d->lock, NULL);
 	xp_virt_device_init(d);
 	xp_lr_device_init(d, ci);
+	uint32_t ne = 0; if (!g_keepstore && in->EnumerateDeviceExtensionProperties(pd, NULL, &ne, NULL) == VK_SUCCESS && ne) {
+		VkExtensionProperties *x = malloc(ne * sizeof(*x)); if (x && in->EnumerateDeviceExtensionProperties(pd, NULL, &ne, x) == VK_SUCCESS)
+			for (uint32_t i = 0; i < ne && !d->store_none; i++) d->store_none = !strcmp(x[i].extensionName, "VK_EXT_load_store_op_none");
+		free(x);
+	}
 	int cond = 0, cmi = 0;
 	for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) {
 		const char *e = ci->ppEnabledExtensionNames[i];
@@ -779,6 +785,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	int r = load_real();
 	if (r) return r;
 	xp_map_init(&g_devices); xp_map_init(&g_cmd_dev); xp_map_init(&g_instances); xp_map_init(&g_pdevs);
+	g_keepstore = property_get_bool("debug.vendor.xpvk.keepstore", 0);	/* to compare: read-only depth is stored as the app says */
 	g_log = property_get_bool("debug.vendor.xpvk.log", 0); g_prof = property_get_bool("debug.vendor.xpvk.prof", 0);
 	property_get("debug.vendor.xpvk.raw", g_raw[0], ""); property_get("debug.vendor.xpvk.raw1", g_raw[1], ""); property_get("debug.vendor.xpvk.raw2", g_raw[2], ""); g_rawf = property_get_int32("debug.vendor.xpvk.rawf", 0);
 	g_rt = xp_a6xx_ok && (property_get_bool("persist.vendor.xpvk.rt", 0) || property_get_bool("debug.vendor.xpvk.rt", 0));
