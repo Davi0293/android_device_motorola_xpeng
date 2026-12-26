@@ -280,6 +280,8 @@ static xp_map g_layfb;	/* VkFramebuffer with more than one layer */
 static pthread_once_t g_lay_once = PTHREAD_ONCE_INIT;
 static void lay_init(void) { xp_map_init(&g_layfb); }
 static void direct(VkCommandBuffer c) { char *p = *(char **)(*(char **)((char *)c + CB_INNER) + CB_PASS); if (p) *(uint32_t *)(p + PASS_FLAGS) |= PASS_DIRECT; }
+uint32_t xp_a6xx_pass_flags(VkCommandBuffer c) { char *p = xp_a6xx_ok ? *(char **)(*(char **)((char *)c + CB_INNER) + CB_PASS) : NULL; return p ? *(uint32_t *)(p + PASS_FLAGS) : 0; }
+void xp_a6xx_untile(VkCommandBuffer c) { if (xp_a6xx_ok) direct(c); }
 static int untiled(xp_device *d, VkRenderPass rp) { return atomic_load_explicit(&d->untiled, memory_order_relaxed) && xp_pass_reads(rp); }
 static int layered(xp_device *d, VkFramebuffer f) { return atomic_load_explicit(&d->layfb, memory_order_relaxed) && xp_map_get(&g_layfb, (uint64_t)f); }
 static VKAPI_ATTR void VKAPI_CALL xp_l_CmdBeginRendering(VkCommandBuffer c, const VkRenderingInfo *i) { xp_device *d = xp_dev_of_cmd(c); d->lCmdBeginRendering(c, i); if ((i->layerCount > 1 && !i->viewMask) || (d->local_read && atomic_load_explicit(&d->untiled, memory_order_relaxed))) direct(c); }

@@ -243,7 +243,7 @@ PFN_vkVoidFunction xp_cmi_instance_proc(const char *name);
 PFN_vkVoidFunction xp_cmi_proc(xp_device *d, const char *name, PFN_vkVoidFunction next);
 
 /* prof.c: GPU time per pass, dispatch and build in the log (debug.vendor.xpvk.prof) */
-void xp_prof_device_init(xp_device *d, PFN_vkGetDeviceProcAddr gdpa, float period, int stats);
+void xp_prof_device_init(xp_device *d, PFN_vkGetDeviceProcAddr gdpa, float period, int stats, int all);
 void xp_prof_gone(VkDevice d);
 PFN_vkVoidFunction xp_prof_proc(xp_device *d, const char *name, PFN_vkVoidFunction next);
 
@@ -324,6 +324,8 @@ void xp_bind_dynamic(xp_device *d, VkCommandBuffer c, VkPipelineBindPoint bp, Vk
 PFN_vkVoidFunction xp_sets_proc(const char *name);
 VkDescriptorSet *xp_a6xx_bound_sets(VkCommandBuffer c, int bp);	/* a6xx.c */
 int xp_a6xx_reads_pass(VkPipeline p);	/* its shaders read input attachments; p is a whole graphics pipeline of the driver's, no library */
+uint32_t xp_a6xx_pass_flags(VkCommandBuffer c);	/* of the pass being recorded */
+void xp_a6xx_untile(VkCommandBuffer c);	/* draw it without tiles */
 int xp_pass_reads(VkRenderPass rp);	/* lr.c: some subpass has input attachments */
 void xp_virt_device_init(xp_device *d);
 void xp_virt_device_destroy(xp_device *d);

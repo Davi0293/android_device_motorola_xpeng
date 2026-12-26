@@ -4,11 +4,14 @@
 // Where the GPU's time goes in an app, for debug.vendor.xpvk.prof=1 only (hal.c; read when the app loads Vulkan): the first device
 // that uses ray tracing, or with debug.vendor.xpvk.prof_all=1 the first of any kind that does not draw Android's menus. Every render pass,
 // dispatch and acceleration structure build gets a time stamp before and after; every 3 seconds the log has the time per frame of
-// each, the longest first. Pipelines with ray queries are logged with the driver's own statistics (registers, scratch memory).
+// each, the longest first, with its draws and thousands of triangles per subpass. Render passes (R1, R2, ... as created) and big images
+// are logged with all they have. Pipelines with ray queries are logged with the driver's own statistics (registers, scratch memory);
+// debug.vendor.xpvk.prof_all=2: all pipelines, and what each pass draws with them. debug.vendor.xpvk.direct="7,9": R7 and R9 without tiles.
 // A tool: one device per app, nothing is ever freed, vkGetInstanceProcAddr's functions are not seen.
 //
 #define LOG_TAG "xpvk"
 #include <log/log.h>
+#include <cutils/properties.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,16 +22,19 @@
 
 #define LIST(X) X(BeginCommandBuffer) X(EndCommandBuffer) X(CmdBeginRenderPass) X(CmdBeginRenderPass2) X(CmdEndRenderPass) X(CmdEndRenderPass2) X(CmdBeginRendering) \
 	X(CmdEndRendering) X(CmdDispatch) X(CmdDispatchIndirect) X(CmdBuildAccelerationStructuresKHR) X(CmdCopyAccelerationStructureKHR) X(CmdBindPipeline) X(CmdExecuteCommands) \
-	X(CreateShaderModule) X(CreateGraphicsPipelines) X(CreateComputePipelines)
+	X(CreateShaderModule) X(CreateGraphicsPipelines) X(CreateComputePipelines) X(CreateRenderPass) X(CreateRenderPass2) X(CreateImage) X(CmdNextSubpass) X(CmdNextSubpass2) \
+	X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawIndirect) X(CmdDrawIndexedIndirect)
 #define X(n) PFN_vk##n n;
 static struct next { LIST(X) PFN_vkQueueSignalReleaseImageANDROID release; } N;	/* the functions this one stands in front of */
 #undef X
 
-enum { NQ = 32768, BLOCK = 256, NB = NQ / BLOCK, NKEY = 512 };
+enum { NQ = 32768, BLOCK = 256, NB = NQ / BLOCK, NKEY = 512, NSUB = 4, NUSE = 1024, NIN = 192 };
 typedef struct { int key, a, b; } event;
 typedef struct { VkCommandBuffer c; int used, done, n, stamps; event e[BLOCK / 2]; } block;	/* the stamps of one command buffer; done: ended */
-typedef struct { char pipes[200]; char pass[64]; int block, start, inpass; char comp[24]; } cmd;
-static struct { char name[300]; double ms; uint64_t n; } g_key[NKEY]; static int g_nkey;
+typedef struct { int pipe, sub; uint32_t draws; uint64_t tris; } use;	/* what a pipeline draws in a subpass */
+typedef struct { char pipes[200]; char pass[64]; int block, start, inpass; char comp[24]; int pipe, sub, nuse, rp; use u[NIN]; } cmd;
+static struct { int key; use u; } g_use[NUSE]; static int g_nuse, g_all, g_nrp; static xp_map g_rps; static char g_direct[PROPERTY_VALUE_MAX + 2];
+static struct { char name[300]; double ms; uint64_t n; uint32_t flags; uint64_t draws[NSUB], tris[NSUB]; } g_key[NKEY]; static int g_nkey;
 static block g_b[NB]; static xp_map g_cmds, g_mods, g_pipes; static pthread_mutex_t g_l = PTHREAD_MUTEX_INITIALIZER;
 static VkQueryPool g_q; static VkDevice g_dev; static double g_ns = 1, g_since; static int g_frames, g_npipe;
 static PFN_vkGetQueryPoolResults g_results; static PFN_vkResetQueryPool g_reset; static PFN_vkCmdWriteTimestamp g_stamp;
@@ -81,9 +87,12 @@ static void report(int frame)	/* 1: at the end of a picture; 0: apps that show n
 		for (int r = 0; r < 24; r++) {
 			int m = -1; for (int i = 0; i < g_nkey; i++) if (g_key[i].ms > 0 && (m < 0 || g_key[i].ms > g_key[m].ms)) m = i;
 			if (m < 0 || g_key[m].ms / f < 0.05) break;
-			ALOGI("prof: %8.2f ms %6.1fx %s", g_key[m].ms / f, g_key[m].n / f, g_key[m].name); g_key[m].ms = 0;
+			char t[200] = ""; int k = 0; for (int i = 0; i < NSUB; i++) if (g_key[m].draws[i]) k += snprintf(t + k, sizeof(t) - k, "; %.0f draws %.1fk", g_key[m].draws[i] / f, g_key[m].tris[i] / f / 1e3);
+			ALOGI("prof: %8.2f ms %6.1fx %s flags %x%s", g_key[m].ms / f, g_key[m].n / f, g_key[m].name, g_key[m].flags, t); g_key[m].ms = 0;
+			for (int i = 0; g_all && i < g_nuse; i++) if (g_use[i].key == m) ALOGI("prof:   uses P%d in subpass %d: %.1f draws %.1fk", g_use[i].u.pipe, g_use[i].u.sub, g_use[i].u.draws / f, g_use[i].u.tris / f / 1e3);
 		}
-		for (int i = 0; i < g_nkey; i++) g_key[i].ms = 0, g_key[i].n = 0;
+		for (int i = 0; i < g_nkey; i++) { g_key[i].ms = 0, g_key[i].n = 0; memset(g_key[i].draws, 0, sizeof(g_key[i].draws)); memset(g_key[i].tris, 0, sizeof(g_key[i].tris)); }
+		g_nuse = 0;
 		g_frames = 0; g_since = t;
 	}
 	UNLOCK;
@@ -92,7 +101,7 @@ static void report(int frame)	/* 1: at the end of a picture; 0: apps that show n
 static VKAPI_ATTR VkResult VKAPI_CALL pr_BeginCommandBuffer(VkCommandBuffer c, const VkCommandBufferBeginInfo *i)
 {
 	VkResult r = N.BeginCommandBuffer(c, i); cmd *s = of(c);
-	s->pipes[0] = s->comp[0] = 0; s->inpass = 0; s->start = -1; report(0);
+	s->pipes[0] = s->comp[0] = 0; s->inpass = s->pipe = s->sub = s->nuse = 0; s->start = -1; report(0);
 	LOCK;
 	if (s->block >= 0 && g_b[s->block].used && g_b[s->block].c == c) { collect(); if (g_b[s->block].used) { g_reset(g_dev, g_q, s->block * BLOCK, BLOCK); g_b[s->block].used = 0; } }
 	s->block = -1;
@@ -102,19 +111,38 @@ static VKAPI_ATTR VkResult VKAPI_CALL pr_BeginCommandBuffer(VkCommandBuffer c, c
 }
 static VKAPI_ATTR VkResult VKAPI_CALL pr_EndCommandBuffer(VkCommandBuffer c) { cmd *s = of(c); if (s->block >= 0) g_b[s->block].done = 1; return N.EndCommandBuffer(c); }
 
-static void open_pass(VkCommandBuffer c, VkExtent2D e, uint64_t rp, const char *what) { cmd *s = of(c); s->pipes[0] = 0; s->inpass = 1; snprintf(s->pass, sizeof(s->pass), "%s %ux%u #%x", what, e.width, e.height, (unsigned)(rp >> 4 & 0xffffff)); s->start = stamp(c, s); }
-static void close_pass(VkCommandBuffer c) { cmd *s = of(c); s->inpass = 0; char n[300]; snprintf(n, sizeof(n), "%s%s", s->pass, s->pipes); event_add(s, n, s->start, stamp(c, s)); s->pipes[0] = 0; }
-static VKAPI_ATTR void VKAPI_CALL pr_CmdBeginRenderPass(VkCommandBuffer c, const VkRenderPassBeginInfo *i, VkSubpassContents s) { open_pass(c, i->renderArea.extent, H(i->renderPass), "pass"); N.CmdBeginRenderPass(c, i, s); }
-static VKAPI_ATTR void VKAPI_CALL pr_CmdBeginRenderPass2(VkCommandBuffer c, const VkRenderPassBeginInfo *i, const VkSubpassBeginInfo *s) { open_pass(c, i->renderArea.extent, H(i->renderPass), "pass"); N.CmdBeginRenderPass2(c, i, s); }
-static VKAPI_ATTR void VKAPI_CALL pr_CmdEndRenderPass(VkCommandBuffer c) { N.CmdEndRenderPass(c); close_pass(c); }
-static VKAPI_ATTR void VKAPI_CALL pr_CmdEndRenderPass2(VkCommandBuffer c, const VkSubpassEndInfo *e) { N.CmdEndRenderPass2(c, e); close_pass(c); }
+static void open_pass(VkCommandBuffer c, VkExtent2D e, uint64_t rp, const char *what) { cmd *s = of(c); s->pipes[0] = 0; s->inpass = 1; s->sub = s->nuse = 0; s->rp = strcmp(what, "pass") ? 0 : (int)(intptr_t)xp_map_get(&g_rps, rp); snprintf(s->pass, sizeof(s->pass), "%s %ux%u R%d", what, e.width, e.height, strcmp(what, "pass") ? (int)rp : s->rp); s->start = stamp(c, s); }
+static void drawn(VkCommandBuffer c, uint32_t draws, uint64_t indices)
+{
+	cmd *s = of(c); int i = s->nuse - 1; while (i >= 0 && (s->u[i].pipe != s->pipe || s->u[i].sub != s->sub)) i--;
+	if (i < 0) { if (s->nuse == NIN) return; i = s->nuse++; s->u[i] = (use){ s->pipe, s->sub, 0, 0 }; }
+	s->u[i].draws += draws; s->u[i].tris += indices / 3;
+}
+static void sum(cmd *s, const char *name, uint32_t flags)	/* under the lock: a finished pass */
+{
+	int k = key_of(name); g_key[k].flags |= flags;
+	for (int i = 0; i < s->nuse; i++) {
+		const use *u = &s->u[i]; int b = u->sub < NSUB ? u->sub : NSUB - 1, j = 0; g_key[k].draws[b] += u->draws; g_key[k].tris[b] += u->tris;
+		while (j < g_nuse && (g_use[j].key != k || g_use[j].u.pipe != u->pipe || g_use[j].u.sub != u->sub)) j++;
+		if (j == g_nuse) { if (g_nuse == NUSE) continue; g_nuse++; g_use[j].key = k; g_use[j].u = (use){ u->pipe, u->sub, 0, 0 }; }
+		g_use[j].u.draws += u->draws; g_use[j].u.tris += u->tris;
+	}
+	s->nuse = 0;
+}
+static int listed(int r) { char t[16]; snprintf(t, sizeof(t), ",%d,", r); return g_direct[1] && strstr(g_direct, t); }
+static void close_pass(VkCommandBuffer c, uint32_t flags) { cmd *s = of(c); s->inpass = 0; LOCK; { char m[300]; snprintf(m, sizeof(m), "%s%s", s->pass, s->pipes); sum(s, m, flags); } UNLOCK; char n[300]; snprintf(n, sizeof(n), "%s%s", s->pass, s->pipes); event_add(s, n, s->start, stamp(c, s)); s->pipes[0] = 0; }
+static VKAPI_ATTR void VKAPI_CALL pr_CmdBeginRenderPass(VkCommandBuffer c, const VkRenderPassBeginInfo *i, VkSubpassContents s) { open_pass(c, i->renderArea.extent, H(i->renderPass), "pass"); N.CmdBeginRenderPass(c, i, s); if (listed(of(c)->rp)) xp_a6xx_untile(c); }
+static VKAPI_ATTR void VKAPI_CALL pr_CmdBeginRenderPass2(VkCommandBuffer c, const VkRenderPassBeginInfo *i, const VkSubpassBeginInfo *s) { open_pass(c, i->renderArea.extent, H(i->renderPass), "pass"); N.CmdBeginRenderPass2(c, i, s); if (listed(of(c)->rp)) xp_a6xx_untile(c); }
+static VKAPI_ATTR void VKAPI_CALL pr_CmdEndRenderPass(VkCommandBuffer c) { uint32_t f = xp_a6xx_pass_flags(c); N.CmdEndRenderPass(c); close_pass(c, f); }
+static VKAPI_ATTR void VKAPI_CALL pr_CmdEndRenderPass2(VkCommandBuffer c, const VkSubpassEndInfo *e) { uint32_t f = xp_a6xx_pass_flags(c); N.CmdEndRenderPass2(c, e); close_pass(c, f); }
 static VKAPI_ATTR void VKAPI_CALL pr_CmdBeginRendering(VkCommandBuffer c, const VkRenderingInfo *i) { open_pass(c, i->renderArea.extent, i->colorAttachmentCount, "rendering"); N.CmdBeginRendering(c, i); }
-static VKAPI_ATTR void VKAPI_CALL pr_CmdEndRendering(VkCommandBuffer c) { N.CmdEndRendering(c); close_pass(c); }
+static VKAPI_ATTR void VKAPI_CALL pr_CmdEndRendering(VkCommandBuffer c) { uint32_t f = xp_a6xx_pass_flags(c); N.CmdEndRendering(c); close_pass(c, f); }
 
 static VKAPI_ATTR void VKAPI_CALL pr_CmdBindPipeline(VkCommandBuffer c, VkPipelineBindPoint bp, VkPipeline p)
 {
 	N.CmdBindPipeline(c, bp, p);
 	int v = (int)(intptr_t)xp_map_get(&g_pipes, H(p)); cmd *s = of(c);	/* number * 2 | has ray queries */
+	if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS) s->pipe = v >> 1;
 	if (bp == VK_PIPELINE_BIND_POINT_COMPUTE) snprintf(s->comp, sizeof(s->comp), " P%d%s", v >> 1, v & 1 ? " RAYS" : "");
 	else if (v & 1) {
 		char n[24]; snprintf(n, sizeof(n), " P%d RAYS", v >> 1);
@@ -124,7 +152,8 @@ static VKAPI_ATTR void VKAPI_CALL pr_CmdBindPipeline(VkCommandBuffer c, VkPipeli
 static VKAPI_ATTR void VKAPI_CALL pr_CmdExecuteCommands(VkCommandBuffer c, uint32_t n, const VkCommandBuffer *l)
 {
 	cmd *s = of(c);
-	for (uint32_t i = 0; i < n; i++) { cmd *t = of(l[i]); if (t->pipes[0] && !strstr(s->pipes, t->pipes) && strlen(s->pipes) + strlen(t->pipes) < sizeof(s->pipes)) strcat(s->pipes, t->pipes); }
+	for (uint32_t i = 0; i < n; i++) { cmd *t = of(l[i]); if (t->pipes[0] && !strstr(s->pipes, t->pipes) && strlen(s->pipes) + strlen(t->pipes) < sizeof(s->pipes)) strcat(s->pipes, t->pipes);
+		int was = s->pipe; for (int j = 0; j < t->nuse; j++) { s->pipe = t->u[j].pipe; drawn(c, t->u[j].draws, t->u[j].tris * 3); } s->pipe = was; }
 	N.CmdExecuteCommands(c, n, l);
 }
 static VKAPI_ATTR void VKAPI_CALL pr_CmdDispatch(VkCommandBuffer c, uint32_t x, uint32_t y, uint32_t z)
@@ -164,7 +193,7 @@ enum { NWANT = sizeof(want) / sizeof(want[0]) };
 static void made(VkPipeline p, const char *kind, int rq)
 {
 	int n = __atomic_add_fetch(&g_npipe, 1, __ATOMIC_RELAXED); xp_map_del(&g_pipes, H(p)); xp_map_put(&g_pipes, H(p), (void *)(intptr_t)(n * 2 + rq));
-	if (!rq || !g_props || !g_stats) return;
+	if ((!rq && !g_all) || !g_props || !g_stats) return;
 	VkPipelineInfoKHR pi = { VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, NULL, p }; uint32_t ne = 0; g_props(g_dev, &pi, &ne, NULL); if (ne > 8) ne = 8;
 	VkPipelineExecutablePropertiesKHR ep[8]; for (int i = 0; i < 8; i++) ep[i] = (VkPipelineExecutablePropertiesKHR){ VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR };
 	g_props(g_dev, &pi, &ne, ep);
@@ -180,7 +209,7 @@ static void made(VkPipeline p, const char *kind, int rq)
 static VKAPI_ATTR VkResult VKAPI_CALL pr_CreateGraphicsPipelines(VkDevice d, VkPipelineCache pc, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
 	VkGraphicsPipelineCreateInfo *c = malloc(n * sizeof(*c)); memcpy(c, ci, n * sizeof(*c)); char *rq = calloc(n, 1);
-	for (uint32_t i = 0; i < n; i++) { for (uint32_t s = 0; s < c[i].stageCount && c[i].pStages; s++) rq[i] |= stage_rays(&c[i].pStages[s]); if (rq[i] && g_props) c[i].flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR; }
+	for (uint32_t i = 0; i < n; i++) { for (uint32_t s = 0; s < c[i].stageCount && c[i].pStages; s++) rq[i] |= stage_rays(&c[i].pStages[s]); if ((rq[i] || g_all) && g_props) c[i].flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR; }
 	VkResult r = N.CreateGraphicsPipelines(d, pc, n, c, a, out);
 	for (uint32_t i = 0; i < n; i++) if (out[i]) made(out[i], "graphics", rq[i]);
 	free(c); free(rq); return r;
@@ -188,11 +217,39 @@ static VKAPI_ATTR VkResult VKAPI_CALL pr_CreateGraphicsPipelines(VkDevice d, VkP
 static VKAPI_ATTR VkResult VKAPI_CALL pr_CreateComputePipelines(VkDevice d, VkPipelineCache pc, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
 	VkComputePipelineCreateInfo *c = malloc(n * sizeof(*c)); memcpy(c, ci, n * sizeof(*c)); char *rq = calloc(n, 1);
-	for (uint32_t i = 0; i < n; i++) if ((rq[i] = stage_rays(&c[i].stage)) && g_props) c[i].flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+	for (uint32_t i = 0; i < n; i++) if (((rq[i] = stage_rays(&c[i].stage)) || g_all) && g_props) c[i].flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
 	VkResult r = N.CreateComputePipelines(d, pc, n, c, a, out);
 	for (uint32_t i = 0; i < n; i++) if (out[i]) made(out[i], "compute", rq[i]);
 	free(c); free(rq); return r;
 }
+
+static VKAPI_ATTR void VKAPI_CALL pr_CmdNextSubpass(VkCommandBuffer c, VkSubpassContents s) { of(c)->sub++; N.CmdNextSubpass(c, s); }
+static VKAPI_ATTR void VKAPI_CALL pr_CmdNextSubpass2(VkCommandBuffer c, const VkSubpassBeginInfo *b, const VkSubpassEndInfo *e) { of(c)->sub++; N.CmdNextSubpass2(c, b, e); }
+static VKAPI_ATTR void VKAPI_CALL pr_CmdDraw(VkCommandBuffer c, uint32_t v, uint32_t i, uint32_t fv, uint32_t fi) { drawn(c, 1, (uint64_t)v * i); N.CmdDraw(c, v, i, fv, fi); }
+static VKAPI_ATTR void VKAPI_CALL pr_CmdDrawIndexed(VkCommandBuffer c, uint32_t n, uint32_t i, uint32_t fx, int32_t vo, uint32_t fi) { drawn(c, 1, (uint64_t)n * i); N.CmdDrawIndexed(c, n, i, fx, vo, fi); }
+static VKAPI_ATTR void VKAPI_CALL pr_CmdDrawIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s) { drawn(c, n, 0); N.CmdDrawIndirect(c, b, o, n, s); }
+static VKAPI_ATTR void VKAPI_CALL pr_CmdDrawIndexedIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s) { drawn(c, n, 0); N.CmdDrawIndexedIndirect(c, b, o, n, s); }
+static VKAPI_ATTR VkResult VKAPI_CALL pr_CreateImage(VkDevice d, const VkImageCreateInfo *i, const VkAllocationCallbacks *a, VkImage *m)
+{
+	VkResult r = N.CreateImage(d, i, a, m);
+	if (i->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT))
+		ALOGI("prof: image %ux%ux%u format %d, %u levels, %u layers, %d samples, usage %x, flags %x, tiling %d%s", i->extent.width, i->extent.height, i->extent.depth, i->format, i->mipLevels, i->arrayLayers, i->samples, i->usage, i->flags, i->tiling, i->pNext ? ", chain" : "");
+	return r;
+}
+#define REF(what, r) do { if (r) k += snprintf(l + k, sizeof(l) - k, " %s %d/%d", what, (int)(r)->attachment, (r)->layout); } while (0)
+#define DESCRIBE(ci, rp) do { \
+	int no = __atomic_add_fetch(&g_nrp, 1, __ATOMIC_RELAXED); xp_map_del(&g_rps, H(rp)); xp_map_put(&g_rps, H(rp), (void *)(intptr_t)no); char l[600]; int k; \
+	for (uint32_t i = 0; i < (ci)->attachmentCount; i++) { __auto_type a = &(ci)->pAttachments[i]; \
+		ALOGI("prof: R%d attachment %u: format %d, %d samples, load %d store %d, stencil load %d store %d, layout %d to %d", no, i, a->format, a->samples, (int)a->loadOp, (int)a->storeOp, (int)a->stencilLoadOp, (int)a->stencilStoreOp, a->initialLayout, a->finalLayout); } \
+	for (uint32_t i = 0; i < (ci)->subpassCount; i++) { __auto_type s = &(ci)->pSubpasses[i]; k = snprintf(l, sizeof(l), "prof: R%d subpass %u:", no, i); \
+		for (uint32_t j = 0; j < s->colorAttachmentCount && k < 400; j++) { REF("color", &s->pColorAttachments[j]); if (s->pResolveAttachments) REF("resolved to", &s->pResolveAttachments[j]); } \
+		REF("depth", s->pDepthStencilAttachment); for (uint32_t j = 0; j < s->inputAttachmentCount && k < 500; j++) REF("reads", &s->pInputAttachments[j]); \
+		if (s->preserveAttachmentCount && k < 550) k += snprintf(l + k, sizeof(l) - k, " preserves %u", s->preserveAttachmentCount); ALOGI("%s", l); } \
+	for (uint32_t i = 0; i < (ci)->dependencyCount; i++) { __auto_type p = &(ci)->pDependencies[i]; \
+		ALOGI("prof: R%d dependency %d to %d: stages %x to %x, access %x to %x, flags %x", no, (int)p->srcSubpass, (int)p->dstSubpass, p->srcStageMask, p->dstStageMask, p->srcAccessMask, p->dstAccessMask, p->dependencyFlags); } \
+	} while (0)
+static VKAPI_ATTR VkResult VKAPI_CALL pr_CreateRenderPass(VkDevice d, const VkRenderPassCreateInfo *ci, const VkAllocationCallbacks *al, VkRenderPass *out) { VkResult r = N.CreateRenderPass(d, ci, al, out); if (r == VK_SUCCESS) DESCRIBE(ci, *out); return r; }
+static VKAPI_ATTR VkResult VKAPI_CALL pr_CreateRenderPass2(VkDevice d, const VkRenderPassCreateInfo2 *ci, const VkAllocationCallbacks *al, VkRenderPass *out) { VkResult r = N.CreateRenderPass2(d, ci, al, out); if (r == VK_SUCCESS) DESCRIBE(ci, *out); return r; }
 
 static const struct { const char *n; PFN_vkVoidFunction f; size_t next; } g_tab[] = {
 #define X(n) { "vk" #n, (PFN_vkVoidFunction)pr_##n, offsetof(struct next, n) },
@@ -210,10 +267,10 @@ PFN_vkVoidFunction xp_prof_proc(xp_device *d, const char *name, PFN_vkVoidFuncti
 	}
 	return next;
 }
-void xp_prof_device_init(xp_device *d, PFN_vkGetDeviceProcAddr gdpa, float period, int stats)
+void xp_prof_device_init(xp_device *d, PFN_vkGetDeviceProcAddr gdpa, float period, int stats, int all)
 {
 	if (g_dev) return;
-	xp_map_init(&g_cmds); xp_map_init(&g_mods); xp_map_init(&g_pipes); g_ns = period;
+	xp_map_init(&g_cmds); xp_map_init(&g_mods); xp_map_init(&g_pipes); xp_map_init(&g_rps); g_ns = period; g_all = all; g_direct[0] = ','; property_get("debug.vendor.xpvk.direct", g_direct + 1, ""); { size_t n = strlen(g_direct); if (n + 1 < sizeof(g_direct)) memcpy(g_direct + n, ",", 2); }
 	g_results = (PFN_vkGetQueryPoolResults)gdpa(d->dev, "vkGetQueryPoolResults"); g_reset = (PFN_vkResetQueryPool)gdpa(d->dev, "vkResetQueryPool"); g_stamp = (PFN_vkCmdWriteTimestamp)gdpa(d->dev, "vkCmdWriteTimestamp");
 	if (!g_reset) g_reset = (PFN_vkResetQueryPool)gdpa(d->dev, "vkResetQueryPoolEXT");
 	if (stats) { g_props = (PFN_vkGetPipelineExecutablePropertiesKHR)gdpa(d->dev, "vkGetPipelineExecutablePropertiesKHR"); g_stats = (PFN_vkGetPipelineExecutableStatisticsKHR)gdpa(d->dev, "vkGetPipelineExecutableStatisticsKHR"); }

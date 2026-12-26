@@ -539,7 +539,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	xp_map_put(&g_devices, (uint64_t)(uintptr_t)*out, d);
 	if (heap && xp_heap_device_init(d)) ALOGE("descriptor heaps are not available");
 	if (g_rt && xp_as_device_init(d, rt, xp_GetDeviceProcAddr)) ALOGE("ray tracing is not available");
-	if (g_prof > !rt && !in->hwui) { VkPhysicalDeviceProperties p; in->GetPhysicalDeviceProperties(pd, &p); xp_prof_device_init(d, gdpa, p.limits.timestampPeriod, pep); }
+	if (g_prof > !rt && !in->hwui) { VkPhysicalDeviceProperties p; in->GetPhysicalDeviceProperties(pd, &p); xp_prof_device_init(d, gdpa, p.limits.timestampPeriod, pep, g_prof > 2); }
 	pthread_mutex_lock(&g_dl_lock);
 	d->dnext = g_dlist; g_dlist = d; g_ndev++; dl_update();
 	pthread_mutex_unlock(&g_dl_lock);
@@ -779,7 +779,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	if (g_rt && property_get_bool("debug.vendor.xpvk.rt_empty", 0)) g_rt |= 2;
 	if (g_rt && property_get_bool("debug.vendor.xpvk.rt_far", 0)) g_rt |= 4;	/* always through addresses */
 	if (g_rt) xp_rq_pad = property_get_int32("debug.vendor.xpvk.rt_pad", 0);
-	g_prof = g_prof ? 1 + property_get_bool("debug.vendor.xpvk.prof_all", 0) : 0;
+	g_prof = g_prof ? 1 + property_get_int32("debug.vendor.xpvk.prof_all", 0) : 0;
 	xp_dev = *real_dev;
 	xp_dev.common.module = (struct hw_module_t *)mod;
 	xp_dev.common.close = xp_close;
