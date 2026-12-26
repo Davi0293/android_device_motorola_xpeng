@@ -226,7 +226,9 @@ uint32_t xpvk_caps(const uint32_t *code, size_t n)
 	if (n < 5 || code[0] != 0x07230203) return 0;
 	for (size_t i = 5; i + 1 < n && (code[i] & 0xffff) == SpvOpCapability; i += code[i] >> 16) {
 		switch (code[i + 1]) {
-		case 39: case 4448: case 4449: case 4450: r |= XPC_8BIT; break;	/* Int8, StorageBuffer8BitAccess and its siblings */
+		case 39: case 4448: r |= XPC_8BIT; break;	/* Int8, StorageBuffer8BitAccess */
+		case 4449: case 4450: r |= XPC_8BIT | XPC_SMALL; break;	/* UniformAndStorageBuffer8BitAccess, StoragePushConstant8 */
+		case 4434: case 4435: case 4436: r |= XPC_SMALL; break;	/* UniformAndStorageBuffer16BitAccess, StoragePushConstant16, StorageInputOutput16 */
 		case 11: r |= XPC_INT64; break;	/* Int64 */
 		case 4427: r |= XPC_DRAWPARAMS; break;	/* DrawParameters: nothing to repair, see xpvk_reads_draw_index */
 		case 5629: r |= XPC_EXPECT; break;	/* ExpectAssumeKHR */

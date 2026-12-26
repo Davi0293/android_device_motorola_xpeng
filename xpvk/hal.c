@@ -170,16 +170,20 @@ static void fix_features(void *chain)
 		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: {
 			VkPhysicalDeviceVulkan12Features *f = (void *)s;
 			f->storageBuffer8BitAccess = VK_TRUE;	/* spv_8bit.c */
-			f->uniformAndStorageBuffer8BitAccess = VK_FALSE;
-			f->storagePushConstant8 = VK_FALSE;
+			f->uniformAndStorageBuffer8BitAccess = f->storagePushConstant8 = xp_small;	/* spv_small.c */
 			f->shaderInt8 = VK_TRUE;
 			break;
 		}
+		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES: if (xp_small) {
+			VkPhysicalDeviceVulkan11Features *f = (void *)s; f->uniformAndStorageBuffer16BitAccess = f->storagePushConstant16 = f->storageInputOutput16 = VK_TRUE;
+			} break;
+		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES: if (xp_small) {
+			VkPhysicalDevice16BitStorageFeatures *f = (void *)s; f->uniformAndStorageBuffer16BitAccess = f->storagePushConstant16 = f->storageInputOutput16 = VK_TRUE;
+			} break;
 		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES: {
 			VkPhysicalDevice8BitStorageFeatures *f = (void *)s;
 			f->storageBuffer8BitAccess = VK_TRUE;
-			f->uniformAndStorageBuffer8BitAccess = VK_FALSE;
-			f->storagePushConstant8 = VK_FALSE;
+			f->uniformAndStorageBuffer8BitAccess = f->storagePushConstant8 = xp_small;
 			break;
 		}
 		case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES:
@@ -400,7 +404,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	int have12 = 0, have16 = 0, scalar = 0, std_ubo = 0, zero_one = 0, vattr = 0, dbuf = 0, heap = 0;
 	VkPhysicalDeviceDepthClipEnableFeaturesEXT *clip_f = NULL;
 	/* the app's structs are switched on for the driver call and restored afterwards */
-	VkBool32 *restore[16]; VkBool32 saved[16]; int nrestore = 0;
+	VkBool32 *restore[48]; VkBool32 saved[48]; int nrestore = 0;
 	/* VK_EXT_depth_range_unrestricted is served with depth clamp and clipping control (dru.c) */
 	int unrestricted = 0;
 	for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) unrestricted |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_DEPTH_RANGE_UNRESTRICTED_EXTENSION_NAME);
@@ -411,19 +415,27 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	/* VK_EXT_conservative_rasterization: geometry shader variants, fragments outside demoted to helpers */
 	int conservative = 0;
 	for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) conservative |= !strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME);
-#define SET_ON(field) do { restore[nrestore] = &(field); saved[nrestore++] = (field); (field) = VK_TRUE; } while (0)
+#define SET_TO(field, x) do { restore[nrestore] = &(field); saved[nrestore++] = (field); (field) = (x); } while (0)
+#define SET_ON(field) SET_TO(field, VK_TRUE)
+	for (VkBaseOutStructure *s = (void *)ci->pNext; s && nrestore < 32; s = s->pNext) {	/* spv_small.c supplies these, the driver refuses them */
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES) { VkPhysicalDeviceVulkan11Features *f = (void *)s; SET_TO(f->uniformAndStorageBuffer16BitAccess, VK_FALSE); SET_TO(f->storagePushConstant16, VK_FALSE); SET_TO(f->storageInputOutput16, VK_FALSE); }
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES) { VkPhysicalDevice16BitStorageFeatures *f = (void *)s; SET_TO(f->uniformAndStorageBuffer16BitAccess, VK_FALSE); SET_TO(f->storagePushConstant16, VK_FALSE); SET_TO(f->storageInputOutput16, VK_FALSE); }
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) { VkPhysicalDeviceVulkan12Features *f = (void *)s; SET_TO(f->uniformAndStorageBuffer8BitAccess, VK_FALSE); SET_TO(f->storagePushConstant8, VK_FALSE); }
+		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES) { VkPhysicalDevice8BitStorageFeatures *f = (void *)s; SET_TO(f->uniformAndStorageBuffer8BitAccess, VK_FALSE); SET_TO(f->storagePushConstant8, VK_FALSE); }
+	}
+	int few = nrestore;	/* the limits below count from here */
 	for (VkBaseOutStructure *s = (void *)ci->pNext; s; s = s->pNext) {
 		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
 			VkPhysicalDeviceVulkan12Features *f = (void *)s;
 			have12 = 1; SET_ON(f->shaderInt8); SET_ON(f->uniformBufferStandardLayout); if (rt) SET_ON(f->shaderFloat16);	/* rt: the box test in half precision (as/rq.glsl) */
 			scalar = f->scalarBlockLayout; std_ubo = 1;
-		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES && nrestore < 4) {
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES && nrestore < few + 4) {
 			SET_ON(((VkPhysicalDeviceShaderFloat16Int8Features *)s)->shaderInt8); if (rt) SET_ON(((VkPhysicalDeviceShaderFloat16Int8Features *)s)->shaderFloat16);
-		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES && nrestore < 4) {
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES && nrestore < few + 4) {
 			SET_ON(((VkPhysicalDeviceUniformBufferStandardLayoutFeatures *)s)->uniformBufferStandardLayout); std_ubo = 1;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES && !have16) {
 			SET_ON(((VkPhysicalDeviceVulkan11Features *)s)->storageBuffer16BitAccess); have16 = 1;
-		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_COMPRESSION_CONTROL_SWAPCHAIN_FEATURES_EXT && nrestore < 15) {
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_COMPRESSION_CONTROL_SWAPCHAIN_FEATURES_EXT && nrestore < few + 15) {
 			/* libvulkan reports it by itself once the driver has VK_EXT_image_compression_control, and hands it on:
 			 * the driver refuses the device (ANGLE asks for it) */
 			VkBool32 *f = &((VkPhysicalDeviceImageCompressionControlSwapchainFeaturesEXT *)s)->imageCompressionControlSwapchain;
@@ -442,7 +454,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 			heap = ((VkPhysicalDeviceDescriptorHeapFeaturesEXT *)s)->descriptorHeap;
 		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT) {
 			clip_f = (VkPhysicalDeviceDepthClipEnableFeaturesEXT *)s;
-		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 && nrestore < 9) {
+		} else if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 && nrestore < few + 9) {
 			/* VK_EXT_primitives_generated_query is served by pipeline-statistics queries (ext.c) */
 			VkPhysicalDeviceFeatures *pf = &((VkPhysicalDeviceFeatures2 *)s)->features;
 			SET_ON(pf->pipelineStatisticsQuery);
@@ -454,6 +466,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 		}
 	}
 #undef SET_ON
+#undef SET_TO
 	VkPhysicalDeviceFeatures core;
 	int have_f2 = 0;
 	for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) have_f2 |= s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -832,6 +845,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	xp_keep_on = property_get_bool("debug.vendor.xpvk.keep", 1);
 	g_norobust = property_get_bool("debug.vendor.xpvk.norobust", 1);
 	g_twodev = property_get_bool("debug.vendor.xpvk.twodev", 1);
+	xp_small = property_get_bool("debug.vendor.xpvk.small", 1);
 	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1);
 	int fmts = property_get_int32("debug.vendor.xpvk.fmtlist", 2); xp_tile_on = !!property_get_bool("debug.vendor.xpvk.alias", 1) | (fmts > 1 ? 6 : fmts == 1 ? 2 : 0);
 	g_log = property_get_bool("debug.vendor.xpvk.log", 0); g_prof = property_get_bool("debug.vendor.xpvk.prof", 0);

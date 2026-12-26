@@ -249,6 +249,7 @@ int xpvk_conservative(const uint32_t *vs, size_t vsn, const char *vs_entry, cons
 		      const float *viewport, float extra, int prov_last, int change_fs, int early, int cull, int *clip, uint32_t **gs_out, size_t *gs_outn, uint32_t **fs_out, size_t *fs_outn);
 
 /* a6xx.c: conditional rendering and primitive order, through the driver's own objects */
+extern int xp_small;	/* spv_small.c is on: 8 and 16-bit uniforms, push constants, stage interfaces */
 extern int xp_matorder;	/* spv_mat.c is on */
 extern int xp_a6xx_ok;	/* the driver is the build whose offsets are known */
 void xp_a6xx_init(void *driver_base);
@@ -368,6 +369,7 @@ void xp_virt_device_destroy(xp_device *d);
 /* spv passes */
 #include "spv_caps.h"
 int xpvk_vattr(const uint32_t *code, size_t nwords, uint64_t have, uint32_t **out, size_t *outn);
+int xpvk_lower_small(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_lower_8bit(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_coord(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);

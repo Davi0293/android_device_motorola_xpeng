@@ -37,6 +37,7 @@ cc_library_shared {
         "spv_hints.c",
         "spv_remap.c",
         "spv_rq.c",
+        "spv_small.c",
         "spv_vattr.c",
         "tile.c",
         "yuv.c",

@@ -437,6 +437,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyPipelineLayout(VkDevice dev, VkPipel
 
 /* ================= shader modules and pipelines ================= */
 
+int xp_small = 1;	/* spv_small.c; debug.vendor.xpvk.small */
 int xp_matorder;
 
 static int module_code(VkShaderModule m, const uint32_t **code, size_t *nw)
@@ -459,10 +460,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const 
 	caps &= ~(uint32_t)XPC_DRAWPARAMS; if (xp_matorder && xpvk_mat_chain(ci->pCode, ci->codeSize / 4)) caps |= XPC_MATS;
 	if (!caps && xp_a6xx_ok) return d->CreateShaderModule(dev, ci, a, out);
 	int order = !!(caps & XPC_INTERLOCK);	/* see spv_hints.c */
-	uint32_t *lo = NULL, *hs = NULL, *b6 = NULL, *fc = NULL, *rq = NULL, *mo = NULL; size_t lon = 0, hsn = 0, b6n = 0, fcn = 0, rqn = 0, mon = 0;
+	uint32_t *lo = NULL, *hs = NULL, *b6 = NULL, *fc = NULL, *rq = NULL, *mo = NULL, *sm = NULL; size_t lon = 0, hsn = 0, b6n = 0, fcn = 0, rqn = 0, mon = 0, smn = 0;
 	VkShaderModuleCreateInfo c = *ci;
 	if (caps & XPC_RAYQUERY) { if (xpvk_ray_query(c.pCode, c.codeSize / 4, 0, &rq, &rqn) == 1) { c.pCode = rq; c.codeSize = rqn * 4; } else ALOGE("ray tracing: a shader could not be changed"); }
 	if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(c.pCode, c.codeSize / 4, &hs, &hsn) == 1) { c.pCode = hs; c.codeSize = hsn * 4; }
+	if ((caps & XPC_SMALL) && xp_small && xpvk_lower_small(c.pCode, c.codeSize / 4, &sm, &smn) == 1) { c.pCode = sm; c.codeSize = smn * 4; }
 	if ((caps & XPC_8BIT) && xpvk_lower_8bit(c.pCode, c.codeSize / 4, &lo, &lon) == 1) { c.pCode = lo; c.codeSize = lon * 4; }
 	if ((caps & XPC_INT64) && xpvk_int64(c.pCode, c.codeSize / 4, &b6, &b6n) == 1) { c.pCode = b6; c.codeSize = b6n * 4; }
 	if ((caps & XPC_COORD) && xpvk_coord(c.pCode, c.codeSize / 4, &fc, &fcn) == 1) { c.pCode = fc; c.codeSize = fcn * 4; }
@@ -474,7 +476,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const 
 		if (order) { m->order = 1; atomic_store(&d->order_mod, 1); }
 		xp_map_put(&g_modules, H(*out), m);
 	}
-	free(lo); free(hs); free(b6); free(fc); free(rq); free(mo);
+	free(lo); free(hs); free(b6); free(fc); free(rq); free(mo); free(sm);
 	return r;
 }
 
@@ -621,6 +623,7 @@ static int fix_stages(xp_device *d, const VkPipelineShaderStageCreateInfo *in, u
 			f->order |= !!(caps & XPC_INTERLOCK);
 			if ((caps & XPC_RAYQUERY) && xpvk_ray_query(code, nw, 0, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
+			if ((caps & XPC_SMALL) && xp_small && xpvk_lower_small(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_8BIT) && xpvk_lower_8bit(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_INT64) && xpvk_int64(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_COORD) && xpvk_coord(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
