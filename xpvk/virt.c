@@ -1067,12 +1067,40 @@ VkResult xp_create_pipelines(xp_device *d, VkPipelineCache cache, uint32_t n, co
 	return r;
 }
 
+/* What a pipeline info itself describes: the parts of a pipeline library, all of them, or nothing if it only links others. The pointers to all other state may be anything. */
+static unsigned own_parts(const VkGraphicsPipelineCreateInfo *c)
+{
+	const VkGraphicsPipelineLibraryCreateInfoEXT *l = NULL; int linked = 0;
+	for (const VkBaseInStructure *s = c->pNext; s; s = s->pNext) {
+		if (s->sType == VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT) l = (const void *)s;
+		if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR) linked |= ((const VkPipelineLibraryCreateInfoKHR *)s)->libraryCount > 0;
+	}
+	return l ? l->flags : linked ? 0 : 15;
+}
+static int has_dyn(const VkGraphicsPipelineCreateInfo *c, VkDynamicState d)
+{
+	for (uint32_t i = 0; c->pDynamicState && i < c->pDynamicState->dynamicStateCount; i++) if (c->pDynamicState->pDynamicStates[i] == d) return 1;
+	return 0;
+}
+static int draws_nothing(const VkGraphicsPipelineCreateInfo *c, unsigned parts)	/* rasterizer discard: the state behind it counts for nothing either */
+{
+	return parts & VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT && c->pRasterizationState && c->pRasterizationState->rasterizerDiscardEnable && !has_dyn(c, VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE);
+}
+/* The blend state if it counts, else NULL: with rasterizer discard or without colour attachments the app may leave the pointer unset, and 863.1 does not follow it then. */
+static const VkPipelineColorBlendStateCreateInfo *blend_state(const VkGraphicsPipelineCreateInfo *c)
+{
+	unsigned parts = own_parts(c); if (!c->pColorBlendState || !(parts & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT) || draws_nothing(c, parts)) return NULL;
+	int n = 0; if (c->renderPass) { n = xp_rp_colors(c->renderPass, c->subpass); if (n < 0) n = xp_rp_srgb(c->renderPass, c->subpass); }
+	else for (const VkBaseInStructure *s = c->pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) n = (int)((const VkPipelineRenderingCreateInfo *)s)->colorAttachmentCount;
+	return n > 0 ? c->pColorBlendState : NULL;
+}
+
 /* logic operations on sRGB targets (lr.c, xp_srgb_only): the colour passes through unchanged. A copy of the pipelines without them, or NULL: none is concerned */
 static VkGraphicsPipelineCreateInfo *plain_srgb(uint32_t n, const VkGraphicsPipelineCreateInfo *ci)
 {
 	struct fix { VkPipelineColorBlendStateCreateInfo b; VkPipelineColorBlendAttachmentState a[8]; } *f = NULL; VkGraphicsPipelineCreateInfo *c = NULL;
 	for (uint32_t i = 0; i < n; i++) {
-		const VkPipelineColorBlendStateCreateInfo *b = ci[i].pColorBlendState; if (!b || !b->logicOpEnable || b->attachmentCount > 8 || !b->pAttachments) continue;
+		const VkPipelineColorBlendStateCreateInfo *b = blend_state(&ci[i]); if (!b || !b->logicOpEnable || b->attachmentCount > 8 || !b->pAttachments) continue;
 		int hit = 0; if (ci[i].renderPass) hit = xp_rp_srgb(ci[i].renderPass, ci[i].subpass);
 		else for (const VkBaseInStructure *s = ci[i].pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) { const VkPipelineRenderingCreateInfo *r = (const void *)s; hit = xp_srgb_only(r->colorAttachmentCount, r->pColorAttachmentFormats); }
 		if (!hit) continue;
@@ -1085,7 +1113,7 @@ static VkGraphicsPipelineCreateInfo *plain_srgb(uint32_t n, const VkGraphicsPipe
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
-	xp_device *d = xp_dev_of(dev); if (XP_COUNTS(d)) for (uint32_t i = 0; i < n; i++) if (ci[i].pColorBlendState && ci[i].pColorBlendState->logicOpEnable) xp_count(&g_cnt.logicop, 1);
+	xp_device *d = xp_dev_of(dev); if (XP_COUNTS(d)) for (uint32_t i = 0; i < n; i++) { const VkPipelineColorBlendStateCreateInfo *b = blend_state(&ci[i]); if (b && b->logicOpEnable) xp_count(&g_cnt.logicop, 1); }
 	VkGraphicsPipelineCreateInfo *own = d->logicop ? plain_srgb(n, ci) : NULL; if (own) ci = own;
 	VkResult r = d->gpl && xp_gpl_wanted(n, ci) ? xp_gpl_create(d, cache, n, ci, a, out) : xp_create_pipelines(d, cache_or(d, cache, n), n, ci, a, out);
 	if (d->keep) xp_keep_made(d);
