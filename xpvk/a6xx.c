@@ -20,6 +20,7 @@ enum { DRV_STREAM = 0x174940, DRV_RESERVE = 0x1746e0, DRV_BUFFER_ADDR = 0x1def90
 	CB_INNER = 0x8, CB_STREAMS = 0xd58,	/* VkCommandBuffer -> its object -> packet streams */
 	CB_SETS = 0x498, CB_VT_BIND = 0x1b0, DRV_BIND_SETS = 0x2891d0,	/* -> the bound sets, graphics then compute; the function that binds them */
 	CB_PASS = 0x590, PASS_FLAGS = 0x9c, PASS_DIRECT = 8,	/* -> the pass being recorded: drawn without tiles */
+	PIPE_SHADERS = 0x858, SHADERS_NIN = 0x9a4,	/* -> what its shaders use: number of input attachment bindings */
 	PIPE_SC_CNTL = 0x840, PIPE_RAST_BLOCK = 0x950, PIPE_RAST_DYN = 0xfd8, PIPE_STATIC = 0x2b8 };
 enum { STREAM_PASS = 0, STREAM_OUTSIDE = 1 };	/* inside / outside a render pass */
 
@@ -58,6 +59,8 @@ VkDescriptorSet *xp_a6xx_bound_sets(VkCommandBuffer c, int bp)
 	char *cb = *(char **)((char *)c + CB_INNER);
 	return *(char **)(*(char **)cb + CB_VT_BIND) == g_base + DRV_BIND_SETS ? ((VkDescriptorSet **)(cb + CB_SETS))[bp] : NULL;
 }
+
+int xp_a6xx_reads_pass(VkPipeline p) { const char *x = p && xp_a6xx_ok ? *(char **)((char *)(uintptr_t)p + PIPE_SHADERS) : NULL; return x && *(const uint32_t *)(x + SHADERS_NIN); }
 
 static uint32_t odd(uint32_t v) { return ~__builtin_popcount(v) & 1; }
 static uint32_t pkt7(uint32_t op, uint32_t n) { return 7u << 28 | odd(op) << 23 | op << 16 | odd(n) << 15 | n; }
@@ -271,15 +274,17 @@ static const struct { const char *n; size_t next; PFN_vkVoidFunction f; } g_pass
  * A layer chosen by a vertex shader (VK_EXT_shader_viewport_index_layer, Vulkan 1.2) in a pass the driver draws in tiles:
  * every layer but the first came out with its blocks in the wrong places (extbench layers, probe layers with DRAWS=300 DEPTH=1).
  * The write-back reads the layers from other places of the tile memory than the GPU puts them. With a geometry shader the
- * driver never uses tiles (Turnip: never for a layered framebuffer), so layered passes get the flag such a draw leaves. */
+ * driver never uses tiles (Turnip: never for a layered framebuffer), so layered passes get the flag such a draw leaves.
+ * It counts only before the first subpass ends. Passes with input attachments from a descriptor buffer or heap get it too (dbuf.c). */
 static xp_map g_layfb;	/* VkFramebuffer with more than one layer */
 static pthread_once_t g_lay_once = PTHREAD_ONCE_INIT;
 static void lay_init(void) { xp_map_init(&g_layfb); }
 static void direct(VkCommandBuffer c) { char *p = *(char **)(*(char **)((char *)c + CB_INNER) + CB_PASS); if (p) *(uint32_t *)(p + PASS_FLAGS) |= PASS_DIRECT; }
+static int untiled(xp_device *d, VkRenderPass rp) { return atomic_load_explicit(&d->untiled, memory_order_relaxed) && xp_pass_reads(rp); }
 static int layered(xp_device *d, VkFramebuffer f) { return atomic_load_explicit(&d->layfb, memory_order_relaxed) && xp_map_get(&g_layfb, (uint64_t)f); }
-static VKAPI_ATTR void VKAPI_CALL xp_l_CmdBeginRendering(VkCommandBuffer c, const VkRenderingInfo *i) { xp_dev_of_cmd(c)->lCmdBeginRendering(c, i); if (i->layerCount > 1 && !i->viewMask) direct(c); }
-static VKAPI_ATTR void VKAPI_CALL xp_l_CmdBeginRenderPass(VkCommandBuffer c, const VkRenderPassBeginInfo *i, VkSubpassContents s) { xp_device *d = xp_dev_of_cmd(c); d->lCmdBeginRenderPass(c, i, s); if (layered(d, i->framebuffer)) direct(c); }
-static VKAPI_ATTR void VKAPI_CALL xp_l_CmdBeginRenderPass2(VkCommandBuffer c, const VkRenderPassBeginInfo *i, const VkSubpassBeginInfo *s) { xp_device *d = xp_dev_of_cmd(c); d->lCmdBeginRenderPass2(c, i, s); if (layered(d, i->framebuffer)) direct(c); }
+static VKAPI_ATTR void VKAPI_CALL xp_l_CmdBeginRendering(VkCommandBuffer c, const VkRenderingInfo *i) { xp_device *d = xp_dev_of_cmd(c); d->lCmdBeginRendering(c, i); if ((i->layerCount > 1 && !i->viewMask) || (d->local_read && atomic_load_explicit(&d->untiled, memory_order_relaxed))) direct(c); }
+static VKAPI_ATTR void VKAPI_CALL xp_l_CmdBeginRenderPass(VkCommandBuffer c, const VkRenderPassBeginInfo *i, VkSubpassContents s) { xp_device *d = xp_dev_of_cmd(c); d->lCmdBeginRenderPass(c, i, s); if (layered(d, i->framebuffer) || untiled(d, i->renderPass)) direct(c); }
+static VKAPI_ATTR void VKAPI_CALL xp_l_CmdBeginRenderPass2(VkCommandBuffer c, const VkRenderPassBeginInfo *i, const VkSubpassBeginInfo *s) { xp_device *d = xp_dev_of_cmd(c); d->lCmdBeginRenderPass2(c, i, s); if (layered(d, i->framebuffer) || untiled(d, i->renderPass)) direct(c); }
 static VKAPI_ATTR VkResult VKAPI_CALL xp_l_CreateFramebuffer(VkDevice dev, const VkFramebufferCreateInfo *ci, const VkAllocationCallbacks *a, VkFramebuffer *out)
 {
 	xp_device *d = xp_dev_of(dev); VkResult r = d->CreateFramebuffer(dev, ci, a, out);

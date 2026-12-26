@@ -101,6 +101,7 @@ typedef struct xp_device {
 	int bary;	/* the app enabled VK_KHR_fragment_shader_barycentric (bary.c) */
 	int conservative;	/* the app enabled VK_EXT_conservative_rasterization (bary.c, virt.c) */
 	VkPipelineCache cwe_cache; atomic_int ncached;	/* for pipelines created without a cache, their variants and libraries */
+	atomic_int untiled;	/* a pipeline reads input attachments from a descriptor buffer or heap: passes that have any are drawn without tiles (dbuf.c) */
 	atomic_int cwe;	/* a pipeline with dynamic color write enable exists (virt.c binds its variants) */
 	int ext_cwe, ext_pgq;	/* the app enabled VK_EXT_color_write_enable / VK_EXT_primitives_generated_query */
 	struct xp_device *dnext;	/* hal.c: list of live devices */
@@ -322,6 +323,8 @@ void xp_update_sets(xp_device *d, uint32_t nw, const VkWriteDescriptorSet *w, ui
 void xp_bind_dynamic(xp_device *d, VkCommandBuffer c, VkPipelineBindPoint bp, VkPipelineLayout layout, uint32_t first, uint32_t n, const VkDescriptorSet *sets, uint32_t ndyn, const uint32_t *dyn);
 PFN_vkVoidFunction xp_sets_proc(const char *name);
 VkDescriptorSet *xp_a6xx_bound_sets(VkCommandBuffer c, int bp);	/* a6xx.c */
+int xp_a6xx_reads_pass(VkPipeline p);	/* its shaders read input attachments; p is a whole graphics pipeline of the driver's, no library */
+int xp_pass_reads(VkRenderPass rp);	/* lr.c: some subpass has input attachments */
 void xp_virt_device_init(xp_device *d);
 void xp_virt_device_destroy(xp_device *d);
 

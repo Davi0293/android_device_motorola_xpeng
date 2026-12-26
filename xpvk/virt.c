@@ -1058,8 +1058,13 @@ VkResult xp_create_pipelines(xp_device *d, VkPipelineCache cache, uint32_t n, co
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
 	xp_device *d = xp_dev_of(dev);
-	if (d->gpl && xp_gpl_wanted(n, ci)) return xp_gpl_create(d, cache, n, ci, a, out);
-	return xp_create_pipelines(d, cache_or(d, cache, n), n, ci, a, out);
+	VkResult r = d->gpl && xp_gpl_wanted(n, ci) ? xp_gpl_create(d, cache, n, ci, a, out) : xp_create_pipelines(d, cache_or(d, cache, n), n, ci, a, out);
+	for (uint32_t i = 0; d->dbuf && r >= 0 && i < n; i++) {
+		VkPipelineCreateFlags2 f = ci[i].flags;
+		for (const VkBaseInStructure *s = ci[i].pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) f |= ((const VkPipelineCreateFlags2CreateInfo *)s)->flags;
+		if ((f & VK_PIPELINE_CREATE_2_DESCRIPTOR_BUFFER_BIT_EXT) && !(f & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR) && xp_a6xx_reads_pass(out[i])) atomic_store(&d->untiled, 1);
+	}
+	return r;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateComputePipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)

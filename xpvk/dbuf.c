@@ -16,15 +16,21 @@
 #include <log/log.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 enum { SET_CPU = 0x130, SET_GPU = 0x138, SET_BYTES = 0x140, SET_RECS = 0x148, SET_SHADOW = 0x160, SET_BUFS = 0x180, SET_OBJ = XP_SET_OBJ,
-       LAYOUT_NBIND = 0x100, LAYOUT_SLOTS = 0x118, LAYOUT_BINDS = 0x178, BIND_SIZE = 0x40, BIND_OFFSET = 0x18 };
+       LAYOUT_NBIND = 0x100, LAYOUT_SLOTS = 0x118, LAYOUT_BINDS = 0x178, BIND_SIZE = 0x40, BIND_OFFSET = 0x18,
+       SET_LAYOUT = 0xf0, LAYOUT_LAST = 0xf0, LAYOUT_NUMS = 0xf8, LAYOUT_OBJ = 0x180, NUMS = 1 << 20 };
 #define AT(p, off, type) (*(type *)((char *)(p) + (off)))
 #define NTYPE 11	/* descriptor types up to INPUT_ATTACHMENT */
 
 struct xp_dbuf {
 	VkDescriptorPool pool;
 	VkDescriptorSet tmpl[NTYPE];	/* a set with one descriptor of the type */
+	/* What is bound for the app's memory. After a pass the driver changes the input attachments its draws used, by the set
+	 * object (sets.c), but the images are not known here, the app only gave memory. So those passes are drawn without tiles
+	 * (d->untiled), where the descriptors are right as they are, and the object has a layout in which every binding is empty. */
+	_Alignas(16) char base[SET_OBJ], layout[LAYOUT_OBJ], empty[BIND_SIZE]; uint32_t *nums;
 	VkBuffer buf; VkDeviceMemory mem;	/* for the descriptors buffer_desc() starts from */
 	pthread_mutex_t lock; struct texel { uint32_t type; VkFormat format; uint32_t size, w[4]; } *texels; int ntexels;	/* type 0: storage buffer */ VkDescriptorPool *pools; int npools;	/* of embedded sampler sets */
 };
@@ -68,6 +74,7 @@ static const struct texel *texel_of(xp_device *d, uint32_t type, VkFormat format
 
 void xp_dbuf_write(xp_device *d, VkDescriptorType type, const VkDescriptorImageInfo *ii, const VkDescriptorAddressInfoEXT *a, void *out)
 {
+	if (type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;	/* the same, but as an input attachment the address stays out until the pass has ended */
 	switch (type) {
 	case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: {
 		uint64_t n = a && a->address ? (a->range + 15) >> 4 : 0, q[2] = { 0 };
@@ -95,7 +102,7 @@ void xp_dbuf_write(xp_device *d, VkDescriptorType type, const VkDescriptorImageI
 
 void xp_dbuf_set(xp_device *d, void *s, uint64_t addr, uint64_t bytes)
 {
-	memcpy(s, (void *)(uintptr_t)d->dbuf->tmpl[VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER], SET_OBJ); AT(s, SET_GPU, uint64_t) = addr; AT(s, SET_BYTES, uint64_t) = bytes;
+	memcpy(s, d->dbuf->base, SET_OBJ); AT(s, SET_GPU, uint64_t) = addr; AT(s, SET_BYTES, uint64_t) = bytes;
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_GetDescriptorEXT(VkDevice dev, const VkDescriptorGetInfoEXT *i, size_t size, void *out)
@@ -126,6 +133,11 @@ int xp_dbuf_device_init(xp_device *d)
 		ok = !d->AllocateDescriptorSets(d->dev, &ai, &x->tmpl[ps[i].type]);
 		d->DestroyDescriptorSetLayout(d->dev, l, NULL);
 	}
+	if (ok) {	/* every binding number -> index 0 of a table whose only binding has no descriptors */
+		x->nums = mmap(NULL, NUMS * 4ul, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); if (x->nums == MAP_FAILED) { x->nums = NULL; ok = 0; }
+		memcpy(x->base, (void *)(uintptr_t)x->tmpl[VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER], SET_OBJ); memcpy(x->layout, AT(x->base, SET_LAYOUT, void *), LAYOUT_OBJ); AT(x->base, SET_LAYOUT, void *) = x->layout;
+		AT(x->layout, LAYOUT_LAST, uint32_t) = 0; AT(x->layout, LAYOUT_NUMS, void *) = x->nums; AT(x->layout, LAYOUT_BINDS, void *) = x->empty;
+	}
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, 4096, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
 		VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT };
 	VkMemoryRequirements mr;
@@ -148,6 +160,7 @@ void xp_dbuf_device_destroy(xp_device *d)
 	for (int i = 0; i < x->npools; i++) d->DestroyDescriptorPool(d->dev, x->pools[i], NULL);
 	if (x->buf) d->DestroyBuffer(d->dev, x->buf, NULL);
 	if (x->mem) d->FreeMemory(d->dev, x->mem, NULL);
+	if (x->nums) munmap(x->nums, NUMS * 4ul);
 	free(x->pools); free(x->texels); free(x);
 	d->dbuf = NULL;
 }
@@ -187,7 +200,7 @@ static db_cmd *cmd_of(VkCommandBuffer c, xp_device *d)
 	db_cmd *x = malloc(sizeof(*x));
 	if (!x) return NULL;
 	memset(x->addr, 0, sizeof(x->addr));
-	for (int b = 0; b < 2; b++) for (int s = 0; s < XP_NATIVE_SETS; s++) memcpy(x->set[b][s], (void *)(uintptr_t)d->dbuf->tmpl[VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER], SET_OBJ);
+	for (int b = 0; b < 2; b++) for (int s = 0; s < XP_NATIVE_SETS; s++) memcpy(x->set[b][s], d->dbuf->base, SET_OBJ);
 	return *p = x;
 }
 

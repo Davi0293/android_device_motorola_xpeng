@@ -260,6 +260,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, V
 		if (c[i].stageCount) c[i].pStages = f[i].st;
 	}
 	if (!r) r = NEXT(CreateGraphicsPipelines)(dev, cache, n, c, a, out); else memset(out, 0, n * sizeof(*out));
+	for (uint32_t i = 0; r >= 0 && i < n; i++) {	/* see dbuf.c; the flags are in the chain, heap_flag has seen them there */
+		const VkPipelineCreateFlags2CreateInfo *x = find(c[i].pNext, VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO);
+		if (c[i].layout == d->heap->pl && x && !(x->flags & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR) && xp_a6xx_reads_pass(out[i])) atomic_store(&d->untiled, 1);
+	}
 	for (uint32_t i = 0; i < n; i++) undo(d, &f[i]);
 	free(c); free(f); return r;
 }
