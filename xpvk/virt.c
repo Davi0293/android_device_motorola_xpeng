@@ -456,7 +456,7 @@ static int module_code(VkShaderModule m, const uint32_t **code, size_t *nw)
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out)
 {
 	xp_device *d = xp_dev_of(dev);
-	uint32_t caps = xpvk_caps(ci->pCode, ci->codeSize / 4);
+	uint32_t caps = xpvk_caps(ci->pCode, ci->codeSize / 4); int count = XP_COUNTS(d); if (count) xp_count_shader(ci->pCode, ci->codeSize / 4);
 	if ((caps & XPC_DRAWPARAMS) && d->mdraw && xpvk_reads_draw_index(ci->pCode, ci->codeSize / 4)) atomic_store(&d->draw_index, 1);
 	caps &= ~(uint32_t)XPC_DRAWPARAMS; if (xp_matorder && xpvk_mat_chain(ci->pCode, ci->codeSize / 4)) caps |= XPC_MATS;
 	if (!caps && xp_a6xx_ok) return d->CreateShaderModule(dev, ci, a, out);
@@ -471,6 +471,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateShaderModule(VkDevice dev, const 
 	if ((caps & XPC_INT64) && xpvk_int64(c.pCode, c.codeSize / 4, &b6, &b6n) == 1) { c.pCode = b6; c.codeSize = b6n * 4; }
 	if ((caps & XPC_COORD) && xpvk_coord(c.pCode, c.codeSize / 4, &fc, &fcn) == 1) { c.pCode = fc; c.codeSize = fcn * 4; }
 	if ((caps & XPC_MATS) && xpvk_matorder(c.pCode, c.codeSize / 4, &mo, &mon) == 1) { c.pCode = mo; c.codeSize = mon * 4; }
+	if (count) { if (mo) xp_count(&g_cnt.reordered, 1); if (sm) xp_count(&g_cnt.small, 1); if (at) xp_count(&g_cnt.at64, 1); }
 	VkResult r = d->CreateShaderModule(dev, &c, a, out);
 	if (r == VK_SUCCESS && (!xp_a6xx_ok || order)) {
 		xp_module *m = calloc(1, sizeof(*m));
@@ -621,16 +622,16 @@ static int fix_stages(xp_device *d, const VkPipelineShaderStageCreateInfo *in, u
 			if ((!pl || (!pl->virt && !pl->nyuv)) && !vattr) continue;
 		} else if (inl) {
 			code = inl->pCode; nw = inl->codeSize / 4;
-			uint32_t *lo; size_t lon; uint32_t caps = xpvk_caps(code, nw);
+			uint32_t *lo; size_t lon; uint32_t caps = xpvk_caps(code, nw); int count = XP_COUNTS(d); if (count) xp_count_shader(code, nw);
 			f->order |= !!(caps & XPC_INTERLOCK);
 			if ((caps & XPC_RAYQUERY) && xpvk_ray_query(code, nw, 0, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & (XPC_EXPECT | XPC_INTERLOCK)) && xpvk_strip_hints(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
-			if ((caps & XPC_SMALL) && xp_small && xpvk_lower_small(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
+			if ((caps & XPC_SMALL) && xp_small && xpvk_lower_small(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; if (count) xp_count(&g_cnt.small, 1); }
 			if ((caps & XPC_8BIT) && xpvk_lower_8bit(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
-			if ((caps & XPC_AT64) && xp_at64 && xpvk_atomic64(code, nw, d->at64, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
+			if ((caps & XPC_AT64) && xp_at64 && xpvk_atomic64(code, nw, d->at64, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; if (count) xp_count(&g_cnt.at64, 1); }
 			if ((caps & XPC_INT64) && xpvk_int64(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
 			if ((caps & XPC_COORD) && xpvk_coord(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
-			if (xp_matorder && xpvk_mat_chain(code, nw) && xpvk_matorder(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; }
+			if (xp_matorder && xpvk_mat_chain(code, nw) && xpvk_matorder(code, nw, &lo, &lon) == 1) { f->bufs[f->nbufs++] = lo; code = lo; nw = lon; ch = 1; if (count) xp_count(&g_cnt.reordered, 1); }
 		} else continue;
 		if (vattr && in[i].stage == VK_SHADER_STAGE_VERTEX_BIT) {
 			uint32_t *va; size_t van;
@@ -1084,7 +1085,8 @@ static VkGraphicsPipelineCreateInfo *plain_srgb(uint32_t n, const VkGraphicsPipe
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out)
 {
-	xp_device *d = xp_dev_of(dev); VkGraphicsPipelineCreateInfo *own = d->logicop ? plain_srgb(n, ci) : NULL; if (own) ci = own;
+	xp_device *d = xp_dev_of(dev); if (XP_COUNTS(d)) for (uint32_t i = 0; i < n; i++) if (ci[i].pColorBlendState && ci[i].pColorBlendState->logicOpEnable) xp_count(&g_cnt.logicop, 1);
+	VkGraphicsPipelineCreateInfo *own = d->logicop ? plain_srgb(n, ci) : NULL; if (own) ci = own;
 	VkResult r = d->gpl && xp_gpl_wanted(n, ci) ? xp_gpl_create(d, cache, n, ci, a, out) : xp_create_pipelines(d, cache_or(d, cache, n), n, ci, a, out);
 	if (d->keep) xp_keep_made(d);
 	for (uint32_t i = 0; d->dbuf && r >= 0 && i < n; i++) {

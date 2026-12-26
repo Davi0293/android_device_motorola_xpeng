@@ -101,7 +101,7 @@ static void kc_put(kc_ent *t, uintptr_t k, xp_device *d)
 	}
 	if (slot >= 0) { atomic_store_explicit(&t[slot].dev, d, memory_order_relaxed); atomic_store_explicit(&t[slot].key, k, memory_order_release); }
 	if (t == g_kc_cmd && slot >= 0 && slot < 2 && g_twodev && !atomic_load(&g_kc_off)) {
-		atomic_store_explicit(&g_xp_two[slot].dev, d, memory_order_relaxed); atomic_store_explicit(&g_xp_two[slot].key, k, memory_order_release);
+		atomic_store_explicit(&g_xp_two[slot].dev, d, memory_order_relaxed); atomic_store_explicit(&g_xp_two[slot].key, k, memory_order_release); if (slot && g_log) xp_count(&g_cnt.two, 1);
 	}
 	pthread_mutex_unlock(&g_kc_lock);
 }
@@ -383,6 +383,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_EnumerateDeviceExtensionProperties(VkPh
 /* ---- device ---- */
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL xp_GetDeviceProcAddr(VkDevice dev, const char *name);
 
+static int robust_asked(const VkDeviceCreateInfo *ci)
+{
+	const VkPhysicalDeviceFeatures *f = ci->pEnabledFeatures; for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) f = &((const VkPhysicalDeviceFeatures2 *)s)->features;
+	return f && f->robustBufferAccess;
+}
+
 /* robustBufferAccess that nobody asked for: many engines pass vkGetPhysicalDeviceFeatures' answer on to vkCreateDevice as it is. The compiler then checks every
  * index into a uniform array (sel.b32 on each value read from the constant file) and does not combine the reads, which makes a vertex shader with bones 11 to 26%
  * longer and one with a light loop 39%. Without the feature nothing can be read outside the app's memory either: uniform values come from the constant file or
@@ -595,7 +601,7 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	xp_virt_device_init(d);
 	xp_lr_device_init(d, ci);
 	xp_tile_device_init(d, ci);
-	xp_keep_init(d);
+	xp_keep_init(d); if (XP_COUNTS(d)) { xp_count(&g_cnt.devices, 1); if (robust_asked(ci)) xp_count(&g_cnt.robust, 1); if (norobust) xp_count(&g_cnt.robust_off, 1); }
 	if (at64 && at64_locks(d)) ALOGE("64-bit atomics are not available");
 	uint32_t ne = 0; if (!g_keepstore && in->EnumerateDeviceExtensionProperties(pd, NULL, &ne, NULL) == VK_SUCCESS && ne) {
 		VkExtensionProperties *x = malloc(ne * sizeof(*x)); if (x && in->EnumerateDeviceExtensionProperties(pd, NULL, &ne, x) == VK_SUCCESS)

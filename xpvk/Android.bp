@@ -15,6 +15,7 @@ cc_library_shared {
         "a6xx.c",
         "accel.c",
         "cmi.c",
+        "count.c",
         "dbuf.c",
         "gpl.c",
         "heap.c",

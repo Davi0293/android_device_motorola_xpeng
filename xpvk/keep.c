@@ -99,7 +99,7 @@ static const void *data_of(struct xp_keep *k, size_t *n)
 		k->checked = 1; madvise(k->map, k->size, MADV_WILLNEED);
 		int ok = !memcmp(h->magic, "xpvkpipe", 8) && h->key == k->key && h->size == k->size - sizeof *h && h->tries < TRIES && h->sum == mix(h->key, h + 1, h->size);
 		if (!ok) { ALOGI("%s is of another build, damaged or did not get the app started: gone", k->path); unlink(k->path); munmap(k->map, k->size); k->map = NULL; return NULL; }
-		count_start(k, h->tries + 1);
+		count_start(k, h->tries + 1); if (g_log) xp_count(&g_cnt.kept_kb, (unsigned)(h->size >> 10));
 	}
 	*n = k->size - sizeof *h; return h + 1;
 }

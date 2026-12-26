@@ -177,7 +177,7 @@ static const VkImageCreateInfo *plain_image(const xp_device *d, const VkImageCre
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateImage(VkDevice dev, const VkImageCreateInfo *ci, const VkAllocationCallbacks *a, VkImage *out)
 {
-	xp_device *d = xp_dev_of(dev); plain_ci own; xp_tile_own tiled; ci = xp_tile_image(d, ci, &tiled);
+	xp_device *d = xp_dev_of(dev); plain_ci own; xp_tile_own tiled; const VkImageCreateInfo *app = ci; ci = xp_tile_image(d, ci, &tiled); if (XP_COUNTS(d)) xp_count_image(app, ci);
 	if (d->compctl || d->ilock || d->floop) ci = plain_image(d, ci, &own);
 	VkResult r = d->CreateImage(dev, ci, a, out);
 	if (r == VK_SUCCESS && tiled.listed) xp_tile_made(&tiled, *out);
