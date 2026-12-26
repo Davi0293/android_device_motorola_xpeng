@@ -739,8 +739,10 @@ static int load_real(void)
 {
 	if (real_dev) return 0;
 	Dl_info self; dladdr((void *)load_real, &self);
-	/* debug.vendor.xpvk.driver=786: hw/vulkan.drv786.so, another driver version beside the installed one, if a test build has it (tools/xpvk-test/side-driver.py) */
-	char side[PROPERTY_VALUE_MAX], file[PROPERTY_VALUE_MAX + 16]; property_get("debug.vendor.xpvk.driver", side, "");
+	/* debug.vendor.xpvk.driver=786: hw/vulkan.drv786.so, another driver version beside the installed one, if a test build has it (tools/xpvk-test/side-driver.py).
+	 * debug.vendor.xpvk.driver_app: only in processes with that text in their name */
+	char side[PROPERTY_VALUE_MAX], app[PROPERTY_VALUE_MAX], file[PROPERTY_VALUE_MAX + 16]; property_get("debug.vendor.xpvk.driver", side, ""); property_get("debug.vendor.xpvk.driver_app", app, "");
+	if (side[0] && app[0]) { char me[256] = ""; FILE *f = fopen("/proc/self/cmdline", "r"); if (f) { if (!fgets(me, sizeof me, f)) me[0] = 0; fclose(f); } if (!strstr(me, app)) side[0] = 0; }
 	snprintf(file, sizeof file, "vulkan.drv%s.so", side);
 	const char *names[] = { side[0] && !strchr(side, '/') ? file : "vulkan.adreno.so", "vulkan.adreno.so", "vulkan.real.so" };
 	for (size_t i = 0; i < 3 && !real_so; i++) {
