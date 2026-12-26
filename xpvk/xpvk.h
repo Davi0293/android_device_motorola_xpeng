@@ -242,6 +242,9 @@ void xp_cmi_device_destroy(xp_device *d);
 PFN_vkVoidFunction xp_cmi_instance_proc(const char *name);
 PFN_vkVoidFunction xp_cmi_proc(xp_device *d, const char *name, PFN_vkVoidFunction next);
 
+/* qgl.c: extra driver settings for tests (debug.vendor.xpvk.qgl) */
+void xp_qgl_init(void *base);
+
 /* prof.c: GPU time per pass, dispatch and build in the log (debug.vendor.xpvk.prof) */
 void xp_prof_device_init(xp_device *d, PFN_vkGetDeviceProcAddr gdpa, float period, int stats, int all);
 void xp_prof_gone(VkDevice d);

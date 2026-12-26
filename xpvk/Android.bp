@@ -23,6 +23,7 @@ cc_library_shared {
         "lr.c",
         "prof.c",
         "pushd.c",
+        "qgl.c",
         "sets.c",
         "dru.c",
         "bary.c",
