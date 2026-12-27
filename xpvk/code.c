@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// xpvk: the finished machine code of every shader passes here on its way to the GPU, and order.c gives it a better order: fewer empty cycles, same instructions, same results.
+// xpvk: the finished machine code of every shader passes here on its way to the GPU, and order.c gives it a better order: fewer empty cycles, same results.
 //
 // The driver has its shaders compiled by libllvm-qgl.so, or takes them from a pipeline cache through libllvm-glnext.so. Both copy the machine code out of the compiler's output with the
 // same few lines around one memcpy. That memcpy is redirected in their import tables (as qgl.c does with fopen), and the copy from exactly that place is put in order after it was made.
@@ -11,7 +11,8 @@
 // Ordering takes about half a millisecond for a common shader and some for a long one, far less than compiling it, but more than reading it from a cache. So the results stay in memory and go
 // to code_cache/xpvk_order in the app's folder, whenever keep.c writes there; a later start takes them from there. Another build of this library starts anew.
 // debug.vendor.xpvk.order=1: on, =0: off; persist.vendor.xpvk.order is the default for it. To find out what is wrong with a picture: 2 leaves out the work from behind branches, 3 the
-// other registers as well; debug.vendor.xpvk.order_range=0-500 orders only the shaders whose number (made from their code, 0 to 999) is from 0 up to but not 500, and so on
+// other registers as well; both, like debug.vendor.xpvk.trim=0 with 1, leave out what came later: instructions nobody needs go, and work from behind the place where several ways
+// meet runs earlier. debug.vendor.xpvk.order_range=0-500 orders only the shaders whose number (made from their code, 0 to 999) is from 0 up to but not 500, and so on
 #define _GNU_SOURCE
 #define LOG_TAG "xpvk"
 #include "xpvk.h"
@@ -145,12 +146,17 @@ static void *code_dlsym(void *lib, const char *name)
 {
 	void *p = dlsym(lib, name); if (p && name && !strcmp(name, "LoadQCC")) hook(p, 0x14bfcb8, 0, "libllvm-qgl.so"); return p;
 }
+/* a part of the ordering that has a switch of its own; on unless one of them says 0 */
+static int part(const char *name)
+{
+	char a[64], b[64]; snprintf(a, sizeof a, "debug.vendor.xpvk.%s", name); snprintf(b, sizeof b, "persist.vendor.xpvk.%s", name); return property_get_bool(a, property_get_bool(b, 1));
+}
 /* after the driver was loaded, before it is used */
 void xp_code_init(void)
 {
 	int how = property_get_int32("debug.vendor.xpvk.order", property_get_int32("persist.vendor.xpvk.order", 0)); if (how < 1 || how > 3 || property_get_bool("persist.vendor.xpvk.disable", 0)) return;
 	char range[PROPERTY_VALUE_MAX]; property_get("debug.vendor.xpvk.order_range", range, ""); if (range[0] && sscanf(range, "%d-%d", &g_from, &g_to) != 2) { g_from = 0; g_to = 1000; }
-	xpvk_order_steps = how == 1 ? 3 : how == 2 ? 1 : 0;
+	xpvk_order_steps = how == 1 ? 3 : how == 2 ? 1 : 0; if (how == 1 && part("trim")) xpvk_order_steps |= 4 | 8;
 	void *lib = dlopen("libllvm-glnext.so", RTLD_NOW | RTLD_NOLOAD), *load = lib ? dlsym(lib, "LoadACC") : NULL; Dl_info di; if (!load || !dladdr(load, &di)) { ALOGI("libllvm-glnext.so is not there: machine code stays as it is"); return; }
 	g_on = 1; hook(load, 0x1ac358, 1, "libllvm-glnext.so"); xp_import(di.dli_fbase, "dlsym", (void *)code_dlsym); dlclose(lib);	/* the driver itself keeps it */
 }
