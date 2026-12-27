@@ -177,7 +177,7 @@ static int decode(uint64_t w, int at, ins *x)
 		else if (op == 2) { n1 = dim + a + 1; if (o) n2 = dim; }	/* isamm: the sample comes last */
 		else if (op == 3 || (op >= 16 && op <= 23)) { n1 = dim + a + sv + p; if (o) n2 = dim; }	/* sam, gather4, samgp */
 		else if (op == 6) { n1 = dim * 3 + a + sv + p; if (o) n2 = dim; }	/* samgq */
-		else if (op == 14 || op == 15 || op == 24 || op == 25) { n1 = mask & 8 ? 4 : mask & 4 ? 3 : mask & 2 ? 2 : 1; x->mem = 0; if (op >= 24) dh = half; }	/* dsx, dsy */
+		else if (op == 14 || op == 15 || op == 24 || op == 25) { n1 = mask & 8 ? 4 : mask & 4 ? 3 : mask & 2 ? 2 : 1; if (op >= 24) dh = half; }	/* dsx, dsy: keep mem=1 so they stay before (eq)nop and kill */
 		else if (op == 10) n1 = 1;	/* getsize */
 		else return 0;
 		for (unsigned i = 0; i < 4; i++) if (mask >> i & 1 && !wr(x, R(32) + i, dh, 1, 0)) return 0;
