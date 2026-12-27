@@ -1329,8 +1329,8 @@ vendor/firmware/mp_novatek_ts-NT36675-21101302-6044-xpeng.bin:recovery/root/vend
 vendor/firmware/novatek_ts-NT36675-21101302-6044-xpeng.bin:recovery/root/vendor/firmware/novatek_ts-NT36675-21101302-6044-xpeng.bin
 
 # xpeng 6.6 port
-# a660 SQE microcode from linux-firmware (0x016dc112; init.xpeng.rc binds it over the firmware partition's 0x016dc094)
-vendor/firmware/a660_sqe.fw|595a2808c21e048a8d210158565bcfb169f134c9
+# a660 SQE microcode from Qualcomm Adreno 1.907.2 drop (0x016dc120; init.xpeng.rc binds it over the firmware partition's 0x016dc094)
+vendor/firmware/a660_sqe.fw|6e80208b84a46cc87795642fe5385880401e015e
 # the Novatek NT36675 driver asks for tm_novatek_ts_{fw,mp}.bin at probe
 vendor/firmware/novatek_ts-NT36675-21101302-6044-xpeng.bin:vendor/firmware/tm_novatek_ts_fw.bin
 vendor/firmware/mp_novatek_ts-NT36675-21101302-6044-xpeng.bin:vendor/firmware/tm_novatek_ts_mp.bin
