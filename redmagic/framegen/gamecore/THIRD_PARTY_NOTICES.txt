@@ -1,0 +1,18 @@
+ZeroFG — frame generation for mobile GPUs
+https://github.com/ZeroFGLabs/ZeroFG
+Copyright 2026 hy300leosquizz and the ZeroFG contributors
+Version: 1.3.0 (commit ae5de97)
+Used under: Apache-2.0
+Local changes (in zerofg/df_flow.cc and zerofg/hybrid_flow.h):
+- Added HybridFlow flow-only mode (skipping intermediate picture/fallback buffer allocations) to drive an external UBWC graphics fragment synthesis pipeline.
+- Fixed pyramid finest-level and cut-level sizing for portrait and 90-degree-rotated Android buffers using std::max(width, height).
+- Swapped HUD S.H.I.E.L.D. horizontal/vertical gradient weights (hud_params_[2]/[3]) when handling 90-degree-rotated landscape buffers (BufferItem::mTransform & HAL_TRANSFORM_ROT_90).
+- Recorded scene-cut detection (kCut) and Compute->Fragment memory barrier at the end of RecordFlowPart when flow_only_ is active.
+- Preserved flow_image_[0/1] GENERAL layout across consecutive frames (avoiding UNDEFINED discard of temporal warm-start flow on Adreno) and ordered prior fragment-stage reads before RecordFlowPart.
+
+Snapdragon Game Super Resolution 1 (SGSR1)
+https://github.com/SnapdragonStudios/snapdragon-gsr
+Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
+Used under: BSD-3-Clause
+Local changes (in shaders/sgsr_rgba.frag):
+- Adapted the edge-directed Lanczos2 luma upscaling kernel to Vulkan GLSL 450 operating on RGBA8 textures while preserving full RGB chroma, with configurable edge sharpening intensity via push constants.

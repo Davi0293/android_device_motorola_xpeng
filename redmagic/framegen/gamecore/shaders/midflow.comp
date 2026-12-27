@@ -1,0 +1,165 @@
+#version 450
+// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
+// Phase-specific midpoint flow refinement & disocclusion/HUD-edge classifier at flow resolution.
+// Driven by ZeroFG 1.3.0 bidirectional DIS optical flow (https://github.com/ZeroFGLabs/ZeroFG).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D flowT0; // rg = F01 (level px), b = lumaA (0..255)
+layout(set = 0, binding = 1) uniform sampler2D flowT1; // rg = F10 (level px), b = lumaB (0..255)
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D outMid;
+layout(set = 0, binding = 3, r8) uniform writeonly image2D outFail;
+
+layout(push_constant) uniform Push {
+  int flowW, flowH;
+  int scale;
+  float t;
+  int flags; // bit 0: occ weight, bit 1: wide neighbors (r2)
+  float occScale;
+} pc;
+
+const vec2 kTap[5] = vec2[5](vec2(0.0), vec2(-1.04, -0.4), vec2(0.4, -1.04), vec2(1.04, 0.4), vec2(-0.4, 1.04));
+
+vec2 f01At(vec2 q, vec2 invF) {
+  return textureLod(flowT0, (q + 0.5) * invF, 0.0).rg;
+}
+vec2 f10At(vec2 q, vec2 invF) {
+  return textureLod(flowT1, (q + 0.5) * invF, 0.0).rg;
+}
+
+void main() {
+  ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+  if (g.x >= pc.flowW || g.y >= pc.flowH) return;
+
+  vec2 q = vec2(g);
+  vec2 fsz = vec2(pc.flowW, pc.flowH);
+  vec2 invF = 1.0 / fsz;
+  float sc = float(pc.scale);
+  float t = pc.t;
+
+  vec2 f0 = texelFetch(flowT0, g, 0).rg;
+  vec2 f1 = texelFetch(flowT1, g, 0).rg;
+  vec2 m0 = (1.0 - t) * f0 - t * f1;
+
+  vec2 cand[14];
+  int nc = 0;
+  cand[nc++] = m0;
+  cand[nc++] = f0;
+  cand[nc++] = -f1;
+  // Self-advected candidates track fast foreground motion to its position at time t
+  cand[nc++] = f01At(q - t * f0, invF);
+  cand[nc++] = -f10At(q + (1.0 - t) * f1, invF);
+  float r1 = sc >= 8.0 ? 2.5 : 4.0;
+  const vec2 dirs[4] = vec2[4](vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1));
+  for (int k = 0; k < 4; ++k) {
+    vec2 p1 = q + dirs[k] * r1;
+    cand[nc++] = (1.0 - t) * f01At(p1, invF) - t * f10At(p1, invF);
+  }
+  if ((pc.flags & 2) != 0) {
+    float r2 = sc >= 8.0 ? 5.0 : 9.0;
+    for (int k = 0; k < 4; ++k) {
+      vec2 p2 = q + dirs[k] * r2;
+      cand[nc++] = (1.0 - t) * f01At(p2, invF) - t * f10At(p2, invF);
+    }
+  }
+  int zeroIdx = nc;
+  cand[nc++] = vec2(0.0);
+
+  vec2 loLim = min(q, vec2(1.5));
+  vec2 hiLim = max(q, fsz - 2.5);
+  vec2 bestM = m0;
+  float bestScore = 1e9;
+  float bestSad = 1.0;
+  float stillSad = 1.0;
+  float contrast = 0.0;
+
+  for (int i = 0; i < nc; ++i) {
+    vec2 m = cand[i];
+    if (i > 0 && i != zeroIdx) {
+      bool dup = false;
+      for (int j = 0; j < i; ++j) {
+        vec2 dd = m - cand[j];
+        if (dot(dd, dd) < 0.12) { dup = true; break; }
+      }
+      if (dup) continue;
+    }
+
+    vec2 qa = q - t * m;
+    vec2 qb = q + (1.0 - t) * m;
+    vec2 back = clamp(qa, loLim, hiLim) - qa + clamp(qb, loLim, hiLim) - qb;
+    bool oob = any(notEqual(back, vec2(0.0)));
+    qa += back;
+    qb += back;
+
+    float sad = 0.0;
+    float loA = 1.0, hiA = 0.0, loB = 1.0, hiB = 0.0;
+    for (int k = 0; k < 5; ++k) {
+      vec2 o = kTap[k];
+      float ya = textureLod(flowT0, (qa + o + 0.5) * invF, 0.0).b * (1.0 / 255.0);
+      float yb = textureLod(flowT1, (qb + o + 0.5) * invF, 0.0).b * (1.0 / 255.0);
+      sad += abs(ya - yb);
+      if (i == zeroIdx) {
+        loA = min(loA, ya); hiA = max(loA, ya);
+        loB = min(loB, yb); hiB = max(loB, yb);
+      }
+    }
+    sad *= 0.2;
+
+    if (i == zeroIdx) {
+      stillSad = sad;
+      contrast = min(hiA - loA, hiB - loB);
+    }
+
+    float pen = (i == 0 ? 0.0 : i <= 2 ? 0.002 : i <= 4 ? 0.004 : i == zeroIdx ? 0.001 : 0.007);
+    if (oob) pen += 0.015;
+    float score = sad + pen;
+    if (score < bestScore) {
+      bestScore = score;
+      bestSad = sad;
+      bestM = m;
+    }
+  }
+
+  float blendT = t;
+  float flowFail = 0.0;
+  {
+    vec2 qa = q - t * bestM;
+    vec2 qb = q + (1.0 - t) * bestM;
+    bool inA = all(greaterThanEqual(qa, vec2(-0.5))) && all(lessThanEqual(qa, fsz - 0.5));
+    bool inB = all(greaterThanEqual(qb, vec2(-0.5))) && all(lessThanEqual(qb, fsz - 0.5));
+    if (inA && !inB) {
+      if ((pc.flags & 1) != 0) blendT = 0.0;
+      float ea = length(f01At(qa, invF) - bestM);
+      flowFail = smoothstep(2.0, 5.0, ea);
+    } else if (!inA && inB) {
+      if ((pc.flags & 1) != 0) blendT = 1.0;
+      float eb = length(f10At(qb, invF) + bestM);
+      flowFail = smoothstep(2.0, 5.0, eb);
+    } else if (inA && inB) {
+      float ea = length(f01At(qa, invF) - bestM);
+      float eb = length(f10At(qb, invF) + bestM);
+      if ((pc.flags & 1) != 0) {
+        float s2 = max(pc.occScale * pc.occScale, 0.25);
+        float asym = abs(ea - eb);
+        float gate = smoothstep(0.5, 2.0, asym) * (1.0 - smoothstep(1.0, 3.0, min(ea, eb)));
+        float wa = (1.0 - t) * (exp(-ea * ea / s2) + 0.05);
+        float wb = t * (exp(-eb * eb / s2) + 0.05);
+        float occT = wb / max(wa + wb, 1e-5);
+        blendT = mix(t, occT, gate);
+      }
+      // Forward-backward flow breakdown detector (whip-pans, camera snaps, untrackable fast motion):
+      // Smooth motion or clean single-sided disocclusion has min(ea, eb) small -> flowFail = 0.
+      float minErr = min(ea, eb);
+      float loopFail = smoothstep(1.5, 4.5, minErr);
+      float sadFail = smoothstep(0.08, 0.20, bestSad) * smoothstep(0.5, 1.8, minErr);
+      float hardSad = smoothstep(0.18, 0.32, bestSad);
+      flowFail = clamp(max(max(loopFail, sadFail), hardSad), 0.0, 1.0);
+    } else {
+      flowFail = 1.0;
+    }
+  }
+
+  float stillText = smoothstep(0.04, 0.10, contrast - 1.5 * stillSad);
+  imageStore(outMid, g, vec4(bestM, blendT, stillText));
+  imageStore(outFail, g, vec4(flowFail, 0.0, 0.0, 1.0));
+}

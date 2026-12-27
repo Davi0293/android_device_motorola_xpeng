@@ -88,9 +88,30 @@
 (allow vendor_hal_qspmhal_default vendor_xpeng_thermal_prop (property_service (set)))
 (allow vendor_hal_qspmhal_default vendor_xpeng_thermal_prop (file (getattr map open read)))
 
-; --- Frame generation (framegen/framegen_service.cpp), runs in the video processor service's domain ---
-; gppservice reads persist.vendor.gpp.gamecore.enable
+; --- Frame generation (framegen/gamecore + legacy framegen_service.cpp) ---
+; gppservice reads persist.vendor.gpp.gamecore.enable and runs native Vulkan libgppgamecore.so
 (allow vendor_gppservice_202604 vendor_default_prop_202604 (file (getattr map open read)))
+(allow vendor_gppservice_202604 vendor_default_prop_202604 (property_service (set)))
+(allow vendor_gppservice_202604 debug_prop_202604 (file (getattr map open read)))
+(allow vendor_gppservice_202604 graphics_config_prop_202604 (file (getattr map open read)))
+(allow vendor_gppservice_202604 graphics_config_writable_prop_202604 (file (getattr map open read)))
+(allow vendor_gppservice_202604 vendor_display_prop (file (getattr map open read)))
+(allow vendor_gppservice_202604 vendor_gralloc_prop (file (getattr map open read)))
+(allow vendor_gppservice_202604 vendor_gpu_prop (file (getattr map open read)))
+(allow vendor_gppservice_202604 vendor_xpeng_xpvk_prop (file (getattr map open read)))
+(allow vendor_gppservice_202604 vendor_xpeng_thermal_prop (file (getattr map open read)))
+(allow vendor_gppservice_202604 sysfs_202604 (dir (search)))
+(allow vendor_gppservice_202604 vendor_sysfs_kgsl (dir (search)))
+(allow vendor_gppservice_202604 vendor_sysfs_kgsl (lnk_file (getattr read)))
+(allow vendor_gppservice_202604 vendor_sysfs_kgsl (file (getattr open read)))
+(allow vendor_gppservice_202604 vendor_sysfs_kgsl_gpuclk (file (getattr open read)))
+(allow vendor_gppservice_202604 self (capability (sys_nice)))
+(allow vendor_gppservice_202604 self (process (setsched)))
+(allow vendor_gppservice_202604 property_socket_202604 (sock_file (write)))
+(allow vendor_gppservice_202604 init_202604 (unix_stream_socket (connectto)))
+(allow vendor_gppservice_202604 surfaceflinger_202604 (unix_stream_socket (read write getattr)))
+(dontaudit vendor_gppservice_202604 vendor_hal_qspmhal_hwservice (hwservice_manager (find)))
+(dontaudit vendor_gppservice_202604 vendor_perf_service (service_manager (find)))
 ; The GL loader and driver read their settings
 (allow vendor_vppservice graphics_config_prop_202604 (file (getattr map open read)))
 (allow vendor_vppservice graphics_config_writable_prop_202604 (file (getattr map open read)))
