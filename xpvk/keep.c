@@ -82,6 +82,8 @@ static uint64_t key_of(const xp_device *d)
 	return b.h;
 }
 
+uint64_t xp_self_id(void) { build b = { (uintptr_t)xp_self_id, 1, 1 }; dl_iterate_phdr(build_id, &b); return b.h; }
+
 /* ---- the file ---- */
 static void count_start(struct xp_keep *k, uint32_t tries)
 {
@@ -140,7 +142,7 @@ static void *keeper(void *p)
 			seen = atomic_load(&k->made); struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); t.tv_sec += QUIET;
 			while (!k->stop && !pthread_cond_timedwait(&k->cond, &k->lock, &t)) ;
 		} while (!k->stop && atomic_load(&k->made) != seen && ++r < ROUNDS);
-		seen = atomic_load(&k->made); save(d, k);
+		seen = atomic_load(&k->made); save(d, k); xp_code_save();
 		atomic_store(&k->awake, 0); if (atomic_load(&k->made) != seen) atomic_store(&k->awake, 1);
 	}
 	pthread_mutex_unlock(&k->lock);

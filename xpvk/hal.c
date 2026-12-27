@@ -870,6 +870,7 @@ static int load_real(void)
 	m->common.dso = real_so;
 	Dl_info di; int known = dladdr(m, &di);
 	if (known && mine) xp_qgl_init(di.dli_fbase);
+	xp_code_init();
 	int r = m->common.methods->open(&m->common, HWVULKAN_DEVICE_0, (hw_device_t **)&real_dev);
 	if (r) { real_dev = NULL; return r; }
 	if (known) xp_a6xx_init(di.dli_fbase);

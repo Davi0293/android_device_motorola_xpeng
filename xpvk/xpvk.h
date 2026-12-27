@@ -185,7 +185,7 @@ int xp_spv_reads_subpass(const uint32_t *code, size_t nwords);
 /* tile.c: images kept out of the linear layout */
 typedef struct { VkImageCreateInfo ci; VkImageFormatListCreateInfo l; VkFormat f[3]; int listed; } xp_tile_own;
 /* what the patches did in this app, for debug.vendor.xpvk.log=1 (count.c) */
-typedef struct { atomic_uint vert, mats, reordered, frag, comp, other, small, at64, logicop, restrip, relist, relist_off, pipes, noblend, nostencil, noother, images, targets, alias, alias_fast, alias_rt, mut, mut_fast, mut_rt, devices, robust, robust_off, two, kept_kb; } xp_counts;
+typedef struct { atomic_uint vert, mats, reordered, frag, comp, other, small, at64, logicop, restrip, relist, relist_off, pipes, noblend, nostencil, noother, images, targets, alias, alias_fast, alias_rt, mut, mut_fast, mut_rt, devices, robust, robust_off, two, kept_kb, ord_seen, ord_done, ord_hit, ord_was, ord_now, ord_us; } xp_counts;
 extern xp_counts g_cnt;
 void xp_count(atomic_uint *c, unsigned n);
 void xp_count_shader(const uint32_t *w, size_t n);
@@ -208,6 +208,7 @@ VkResult xp_keep_cache(xp_device *d, const VkPipelineCacheCreateInfo *ci, const 
 void xp_keep_gone(xp_device *d, VkPipelineCache c);
 void xp_keep_made(xp_device *d);	/* only with d->keep */
 void xp_keep_end(xp_device *d);
+uint64_t xp_self_id(void);	/* another one for every build of this library */
 
 /* yuv.c: VK_QCOM_ycbcr_degamma */
 PFN_vkVoidFunction xp_yuv_proc(const char *name);
@@ -292,6 +293,11 @@ PFN_vkVoidFunction xp_cmi_proc(xp_device *d, const char *name, PFN_vkVoidFunctio
 
 /* qgl.c: extra driver settings for tests (debug.vendor.xpvk.qgl) */
 void xp_qgl_init(void *base);
+int xp_import(void *base, const char *name, void *to);	/* redirects an import of a loaded library */
+
+/* code.c, order.c: finished machine code in a better order (debug.vendor.xpvk.order) */
+void xp_code_init(void);
+void xp_code_save(void);
 
 /* prof.c: GPU time per pass, dispatch and build in the log (debug.vendor.xpvk.prof) */
 void xp_prof_device_init(xp_device *d, PFN_vkGetDeviceProcAddr gdpa, float period, int stats, int all);

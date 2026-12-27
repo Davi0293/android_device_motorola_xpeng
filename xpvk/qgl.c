@@ -36,12 +36,9 @@ static void trace_init(void)
 	snprintf(n, sizeof n, "/sdcard/Android/data/%s/files/xpvk", app); mkdir(n, 0770); strcat(n, "/trace.txt"); go(n, sec, cnt); ALOGI("trace: %d submits after %d s to %s", cnt, sec, n);
 }
 
-void xp_qgl_init(void *base)
+/* the import name of the library at base goes to another function; 0: it has no such import, or it cannot be changed */
+int xp_import(void *base, const char *name, void *to)
 {
-	trace_init();
-	char a[PROPERTY_VALUE_MAX], b[PROPERTY_VALUE_MAX]; property_get("debug.vendor.xpvk.qgl", a, ""); property_get("debug.vendor.xpvk.qgl1", b, "");
-	if (!a[0] && !b[0]) return;
-	snprintf(g_extra, sizeof g_extra, "%s%s%s\n", a, a[0] && b[0] ? "," : "", b); for (char *p = g_extra; *p; p++) if (*p == ',') *p = '\n';
 	Elf64_Ehdr *e = base; Elf64_Phdr *p = (void *)((char *)base + e->e_phoff); Elf64_Dyn *d = NULL;
 	for (int i = 0; i < e->e_phnum; i++) if (p[i].p_type == PT_DYNAMIC) d = (void *)((char *)base + p[i].p_vaddr);
 	Elf64_Rela *r = NULL; Elf64_Sym *s = NULL; const char *str = NULL; size_t nr = 0;
@@ -51,10 +48,20 @@ void xp_qgl_init(void *base)
 	case DT_SYMTAB: s = (void *)((char *)base + d->d_un.d_ptr); break;
 	case DT_STRTAB: str = (char *)base + d->d_un.d_ptr; break;
 	}
-	if (!r || !s || !str) return;
-	for (size_t i = 0; i < nr; i++) if (!strcmp(str + s[ELF64_R_SYM(r[i].r_info)].st_name, "fopen")) {
+	if (!r || !s || !str) return 0;
+	for (size_t i = 0; i < nr; i++) if (!strcmp(str + s[ELF64_R_SYM(r[i].r_info)].st_name, name)) {
 		void **slot = (void **)((char *)base + r[i].r_offset); size_t ps = getpagesize(); void *page = (void *)((uintptr_t)slot & ~(ps - 1));
-		if (mprotect(page, ps, PROT_READ | PROT_WRITE)) { ALOGE("driver settings: import table not writable"); return; }
-		*slot = (void *)qgl_fopen; mprotect(page, ps, PROT_READ); return;
+		if (mprotect(page, ps, PROT_READ | PROT_WRITE)) { ALOGE("%s: import table not writable", name); return 0; }
+		__atomic_store_n(slot, to, __ATOMIC_RELEASE); mprotect(page, ps, PROT_READ); return 1;
 	}
+	return 0;
+}
+
+void xp_qgl_init(void *base)
+{
+	trace_init();
+	char a[PROPERTY_VALUE_MAX], b[PROPERTY_VALUE_MAX]; property_get("debug.vendor.xpvk.qgl", a, ""); property_get("debug.vendor.xpvk.qgl1", b, "");
+	if (!a[0] && !b[0]) return;
+	snprintf(g_extra, sizeof g_extra, "%s%s%s\n", a, a[0] && b[0] ? "," : "", b); for (char *p = g_extra; *p; p++) if (*p == ',') *p = '\n';
+	xp_import(base, "fopen", (void *)qgl_fopen);
 }

@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+// xpvk: the finished machine code of every shader passes here on its way to the GPU, and order.c gives it a better order: fewer empty cycles, same instructions, same results.
+//
+// The driver has its shaders compiled by libllvm-qgl.so, or takes them from a pipeline cache through libllvm-glnext.so. Both copy the machine code out of the compiler's output with the
+// same few lines around one memcpy. That memcpy is redirected in their import tables (as qgl.c does with fopen), and the copy from exactly that place is put in order after it was made.
+// What the driver keeps in its caches stays as the compiler wrote it, so switching this off leaves nothing behind.
+//
+// In another build of the two libraries the place is somewhere else: the instructions behind the memcpy are compared, and nothing is touched when they differ. What is copied has to have the
+// compiler's own table in front of it that names it as machine code. order.c leaves alone what it does not know and checks its own work.
+//
+// Ordering takes about half a millisecond for a common shader and some for a long one, far less than compiling it, but more than reading it from a cache. So the results stay in memory and go
+// to code_cache/xpvk_order in the app's folder, whenever keep.c writes there; a later start takes them from there. Another build of this library starts anew.
+// debug.vendor.xpvk.order=1: on, =0: off; persist.vendor.xpvk.order is the default for it. To find out what is wrong with a picture: 2 leaves out the work from behind branches, 3 the
+// other registers as well; debug.vendor.xpvk.order_range=0-500 orders only the shaders whose number (made from their code, 0 to 999) is from 0 up to but not 500, and so on
+#define _GNU_SOURCE
+#define LOG_TAG "xpvk"
+#include "xpvk.h"
+#include "order.h"
+#include <cutils/properties.h>
+#include <dlfcn.h>
+#include <elf.h>
+#include <fcntl.h>
+#include <log/log.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { LEAST = 64, BACK = 1 << 14, MOST = 32 << 20 };	/* bytes of code worth a look; how many words in front of the code the table may start; size of the file */
+static const uint64_t END = 0x0300000000000000ull, SYNC = 3ull << 59;
+static int g_on, g_from, g_to = 1000; static void *g_site[2];	/* where the two memcpys return to */
+
+/* ---- results ---- */
+typedef struct { uint64_t a, b; const uint64_t *code; uint32_t n, was, now, used; } item;	/* two hashes of what came in; what goes out, n words; n 0: it stays as it is; its cycles before and after */
+typedef struct { char magic[8]; uint64_t key, size, sum; } head;
+typedef struct { uint64_t a, b; uint32_t n, was, now, pad; } entry;	/* in the file, the code behind it */
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER; static item *g_tab; static size_t g_cap, g_num, g_new; static int g_read;
+
+static uint64_t mix(uint64_t h, uint64_t v) { h = (h ^ v) * 0x9e3779b97f4a7c15ull; return h ^ h >> 29; }
+static uint64_t sum(uint64_t h, const void *p, size_t n) { const uint8_t *b = p; uint64_t w; for (; n >= 8; n -= 8, b += 8) { memcpy(&w, b, 8); h = mix(h, w); } w = n; memcpy(&w, b, n); return mix(h, w ^ (uint64_t)n << 56); }
+
+/* with the lock */
+static item *slot(uint64_t a, uint64_t b) { size_t i = a & (g_cap - 1); while (g_tab[i].a | g_tab[i].b && (g_tab[i].a != a || g_tab[i].b != b)) i = (i + 1) & (g_cap - 1); return &g_tab[i]; }
+static item *put(uint64_t a, uint64_t b, const uint64_t *code, uint32_t n, uint32_t before, uint32_t after)
+{
+	if (g_num * 2 >= g_cap) {
+		size_t was = g_cap, cap = was ? was * 2 : 1024; item *old = g_tab, *t = calloc(cap, sizeof *t); if (!t) return NULL;
+		g_tab = t; g_cap = cap; for (size_t i = 0; i < was; i++) if (old[i].a | old[i].b) *slot(old[i].a, old[i].b) = old[i]; free(old);
+	}
+	item *x = slot(a, b); if (x->a | x->b) return NULL; *x = (item){ a, b, code, n, before, after, 0 }; g_num++; return x;
+}
+static void read_file(void)
+{
+	char p[256]; struct stat st; int fd; g_read = 1; if (!xp_app_file(p, sizeof p, "xpvk_order") || (fd = open(p, O_RDONLY | O_CLOEXEC)) < 0) return;
+	void *m = MAP_FAILED; if (!fstat(fd, &st) && st.st_size > (off_t)sizeof(head) && st.st_size <= MOST + (off_t)sizeof(head)) m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE | MAP_POPULATE, fd, 0);
+	close(fd); if (m == MAP_FAILED) return; const head *h = m; size_t z = (size_t)st.st_size - sizeof *h; const uint8_t *q = (const void *)(h + 1);
+	if (memcmp(h->magic, "xpvkordr", 8) || h->key != xp_self_id() || h->size != z || h->sum != sum(h->key, q, z)) { munmap(m, (size_t)st.st_size); unlink(p); return; }
+	for (size_t at = 0; at + sizeof(entry) <= z;) { const entry *e = (const void *)(q + at); at += sizeof *e; if (e->n > (z - at) / 8) break; put(e->a, e->b, (const void *)(q + at), e->n, e->was, e->now); at += (size_t)e->n * 8; }
+}
+/* writes what there is, if any of it is new: first what this start used, then the rest while it fits. Called by the thread that writes the pipelines (keep.c) */
+void xp_code_save(void)
+{
+	char p[256], tmp[280]; if (!g_on || !xp_app_file(p, sizeof p, "xpvk_order")) return;
+	pthread_mutex_lock(&g_lock); uint8_t *b = NULL; size_t z = 0;
+	if (g_new) {
+		size_t all = 0; for (size_t i = 0; i < g_cap; i++) if (g_tab[i].a | g_tab[i].b) all += sizeof(entry) + (size_t)g_tab[i].n * 8;
+		b = malloc(sizeof(head) + all); for (int used = 1; b && used >= 0; used--) for (size_t i = 0; i < g_cap; i++) { const item *x = &g_tab[i]; size_t n = (size_t)x->n * 8; if (!(x->a | x->b) || (int)x->used != used || z + sizeof(entry) + n > MOST) continue; entry e = { x->a, x->b, x->n, x->was, x->now, 0 }; uint8_t *to = b + sizeof(head) + z; memcpy(to, &e, sizeof e); if (n) memcpy(to + sizeof e, x->code, n); z += sizeof e + n; }
+		if (b) g_new = 0;
+	}
+	pthread_mutex_unlock(&g_lock); if (!b) return;
+	head h = { "xpvkordr", xp_self_id(), z, 0 }; h.sum = sum(h.key, b + sizeof h, z); memcpy(b, &h, sizeof h); z += sizeof h; snprintf(tmp, sizeof tmp, "%s.%d", p, (int)gettid());
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600), ok = fd >= 0; for (size_t at = 0; ok && at < z;) { ssize_t w = write(fd, b + at, z - at); if (w <= 0) ok = 0; else at += (size_t)w; }
+	if (fd >= 0) { close(fd); if (!ok || rename(tmp, p)) unlink(tmp); else if (g_log) xp_log("%s: %zu bytes", p, z); }
+	free(b);
+}
+
+/* ---- one shader ---- */
+/* whether the page that p is in can be read; asks the kernel, which gives an error where a load would end the app */
+static int readable(const void *p)
+{
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; static int fd[2] = { -1, -1 }; char c; int ok = 0; pthread_mutex_lock(&lock);
+	if (fd[0] >= 0 || !pipe2(fd, O_CLOEXEC | O_NONBLOCK)) { ok = write(fd[1], p, 1) == 1; if (ok && read(fd[0], &c, 1) != 1) ok = 0; }
+	pthread_mutex_unlock(&lock); return ok;
+}
+/* The start of the compiler's output for the shader whose machine code is at s, n bytes: a table of parts at [5], [6] of them, five words each: what it is, where, bytes, how many, bytes of
+ * one. The code is part 10, the shader's results part 3. NULL: this is no machine code out of such an output. */
+static const uint32_t *output_of(const uint32_t *s, size_t n)
+{
+	const uintptr_t page = (uintptr_t)getpagesize() - 1; uintptr_t known = (uintptr_t)s & ~page;
+	for (uint32_t i = 12; i < BACK; i++) {
+		const uint32_t *h = s - i; if (((uintptr_t)h & ~page) != known) { known = (uintptr_t)h & ~page; if (!readable(h)) return NULL; }
+		if (h[1] != 0xe74f4751) continue;
+		uint32_t at = h[5], num = h[6], off = i * 4; if (at % 4 || num > 256 || at > off || num * 20 > off - at) continue;
+		const uint32_t *t = h + at / 4; int code = 0, fine = 1; for (uint32_t k = 0; k < num; k++, t += 5) { if (t[0] == 10) code = t[1] == off && t[2] == n && t[4] == 8 && t[3] == n / 8; if (t[0] == 3) fine = t[1] % 4 == 0 && t[1] <= off && t[2] <= off - t[1]; }
+		if (code && fine) return h;
+	}
+	return NULL;
+}
+
+static uint64_t word(const uint32_t *s, int i) { return s[2 * i] | (uint64_t)s[2 * i + 1] << 32; }
+/* s: the compiler's output, d: the copy, which may be memory that the CPU reads slowly: it is only written here */
+static void pass(uint64_t *d, const uint32_t *s, size_t bytes)
+{
+	int words = (int)(bytes / 8), n = words; if (bytes % 8 || (uintptr_t)s % 4 || (uintptr_t)d % 8) return;
+	while (n && words - n < 16 && (word(s, n - 1) & ~SYNC) != END) n--;	/* behind the end there may be a few nops */
+	if (!n || words - n == 16) return;
+	const uint32_t *h = output_of(s, bytes); if (!h) return;
+	uint64_t a = mix(1, (uint64_t)words), b = mix(2, (uint64_t)xpvk_order_steps << 32 | (uint64_t)words); for (int i = 0; i < n; i++) { uint64_t v = word(s, i); a = mix(a, v); b = mix(b ^ v >> 32, v); }
+	const uint32_t *t = h + h[5] / 4; for (uint32_t k = 0; k < h[6]; k++, t += 5) if (t[0] == 3) { a = sum(a, h + t[1] / 4, t[2]); b = mix(b, a); }	/* which registers hold the results */
+	if ((int)(a % 1000) < g_from || (int)(a % 1000) >= g_to) return;
+	pthread_mutex_lock(&g_lock); if (!g_read) read_file();
+	item *x = g_cap ? slot(a, b) : NULL; int hit = x && (x->a | x->b); const uint64_t *code = hit ? x->code : NULL; uint32_t m = 0; int32_t was = 0, now = 0; if (hit) m = x->n, was = (int32_t)x->was, now = (int32_t)x->now, x->used = 1;
+	pthread_mutex_unlock(&g_lock);
+	if (!hit) {
+		struct timespec t0, t1; if (g_log) clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t0);
+		uint64_t *w = malloc((size_t)words * 8); if (!w) return; memcpy(w, s, (size_t)words * 8);
+		if (xpvk_order(w, n, words, h, &was, &now)) { m = (uint32_t)words; while (m > 1 && !w[m - 1]) m--; code = w; } else { free(w); w = NULL; }
+		pthread_mutex_lock(&g_lock); x = put(a, b, code, m, (uint32_t)was, (uint32_t)now); if (x) { x->used = 1; g_new++; } pthread_mutex_unlock(&g_lock);
+		if (g_log) { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t1); xp_count(&g_cnt.ord_us, (unsigned)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000)); }
+		if (m) { memcpy(d, w, (size_t)m * 8); memset(d + m, 0, (size_t)(words - (int)m) * 8); if (!x) free(w); }	/* x NULL: another thread was faster */
+	} else if (m && m <= (uint32_t)words) { memcpy(d, code, (size_t)m * 8); memset(d + m, 0, (size_t)(words - (int)m) * 8); }
+	if (g_log) { xp_count(&g_cnt.ord_seen, 1); if (m) { xp_count(&g_cnt.ord_done, 1); xp_count(&g_cnt.ord_was, (unsigned)was); xp_count(&g_cnt.ord_now, (unsigned)now); } if (hit) xp_count(&g_cnt.ord_hit, 1); }
+}
+
+static void *code_memcpy(void *d, const void *s, size_t n)
+{
+	const void *back = __builtin_return_address(0); memcpy(d, s, n); if (n >= LEAST && (back == g_site[0] || back == g_site[1])) pass(d, s, n); return d;
+}
+
+/* ---- the way in ---- */
+/* the library that symbol is in: its memcpy, if behind the one that returns to at stand the instructions known from 863.1 */
+static void hook(const void *symbol, size_t at, int which, const char *name)
+{
+	static const uint32_t behind[] = { 0xf94006b0, 0x2a1f03e1, 0x8b1002e0, 0xcb100302 };	/* ldr x16, [x21, #8]; mov w1, wzr; add x0, x23, x16; sub x2, x24, x16 */
+	Dl_info di; if (g_site[which] || !symbol || !dladdr(symbol, &di) || !di.dli_fbase) return;
+	const char *base = di.dli_fbase; const Elf64_Ehdr *e = di.dli_fbase; const Elf64_Phdr *p = (const void *)(base + e->e_phoff); int in = 0; for (int i = 0; i < e->e_phnum; i++) in |= p[i].p_type == PT_LOAD && p[i].p_flags & PF_X && at - 4 >= p[i].p_vaddr && at + sizeof behind <= p[i].p_vaddr + p[i].p_filesz;
+	if (!in || memcmp(base + at, behind, sizeof behind) || *(const uint32_t *)(base + at - 4) >> 26 != 0x25) { ALOGI("%s is another build: its machine code stays as it is", name); return; }
+	g_site[which] = (void *)(uintptr_t)(base + at); if (!xp_import(di.dli_fbase, "memcpy", (void *)code_memcpy)) g_site[which] = NULL;
+}
+/* that library loads the compiler when it first needs it */
+static void *code_dlsym(void *lib, const char *name)
+{
+	void *p = dlsym(lib, name); if (p && name && !strcmp(name, "LoadQCC")) hook(p, 0x14bfcb8, 0, "libllvm-qgl.so"); return p;
+}
+/* after the driver was loaded, before it is used */
+void xp_code_init(void)
+{
+	int how = property_get_int32("debug.vendor.xpvk.order", property_get_int32("persist.vendor.xpvk.order", 0)); if (how < 1 || how > 3 || property_get_bool("persist.vendor.xpvk.disable", 0)) return;
+	char range[PROPERTY_VALUE_MAX]; property_get("debug.vendor.xpvk.order_range", range, ""); if (range[0] && sscanf(range, "%d-%d", &g_from, &g_to) != 2) { g_from = 0; g_to = 1000; }
+	xpvk_order_steps = how == 1 ? 3 : how == 2 ? 1 : 0;
+	void *lib = dlopen("libllvm-glnext.so", RTLD_NOW | RTLD_NOLOAD), *load = lib ? dlsym(lib, "LoadACC") : NULL; Dl_info di; if (!load || !dladdr(load, &di)) { ALOGI("libllvm-glnext.so is not there: machine code stays as it is"); return; }
+	g_on = 1; hook(load, 0x1ac358, 1, "libllvm-glnext.so"); xp_import(di.dli_fbase, "dlsym", (void *)code_dlsym); dlclose(lib);	/* the driver itself keeps it */
+}

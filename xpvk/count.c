@@ -30,6 +30,7 @@ static void *counter(void *arg)
 		xp_log("%s: graphics pipelines %u; with state that changes nothing, switched off: blending %u, stencil %u, depth bounds or sample shading %u", app, N(pipes), N(noblend), N(nostencil), N(noother));
 		if (N(relist) || N(restrip)) xp_log("%s: pipelines with primitive restart: on lists %u, taken off %u; on strips and fans %u. Passes that mostly use them are drawn without tiles", app, N(relist), N(relist_off), N(restrip));
 		xp_log("%s: devices %u; robust access asked for by %u, taken off %u; two devices at once: %s; pipelines from the last start: %u KB", app, N(devices), N(robust), N(robust_off), N(two) ? "yes, fast path" : "no", N(kept_kb));
+		if (N(ord_seen)) xp_log("%s: machine code of %u shaders, %u put in a better order: %u cycles instead of %u; %u known from before, the others took %u ms", app, N(ord_seen), N(ord_done), N(ord_now), N(ord_was), N(ord_hit), N(ord_us) / 1000);
 	}
 	return NULL;
 }
