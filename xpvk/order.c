@@ -9,6 +9,7 @@
 //  - spread(): results that only live inside a block go to other registers, so that two uses of the same register do not hold each other up; never more registers than the shader has
 //  - lift(): plain instructions from behind a branch run in the empty cycles in front of it, into registers nobody needs. They cost nothing there and are gone behind it.
 //    The same with work from behind the place where several ways meet, loops included
+//  - weave(): order and registers chosen together, where that comes out better
 //
 // Nothing here guesses. The code is read with a model of the hardware: which registers an instruction reads and writes and in which cycle, how long a result takes, which ones need the sync
 // bits, where the A660 needs empty cycles because of a fault. The rules are those of Mesa's ir3 (ir3_delay.c, ir3_legalize.c), checked against 2,200 shaders of the compiler. A shader stays
@@ -713,6 +714,141 @@ end:
 	free(k.v); free(k.q); free(fix); free(full); free(low); free(store); free(at); return done;
 }
 
+/* ---- order and registers in one go ---- */
+/* arrange() has to keep the registers as they are, spread() the order. Here both are chosen together: the instructions only wait for the values they read, and a value that lives inside the
+ * block gets its register when it is made, out of those that are free by then. Values that have to lie next to each other (a texture's coordinates) get theirs together, when the first of
+ * them is made. What comes into the block or is read behind it stays where it is. When the registers run out this gives up, and the block stays as arrange() made it.
+ * order: the new order as places in id; y: the instructions by place with their new registers.
+ * 0: no way found */
+typedef struct { int32_t def, uses, was, prev, slot; } life;	/* of a value: who makes it, how often it is still to be read, the one before it in the same register, the one before it in the same place, that place */
+typedef struct { vals k; life *l; uint8_t *fix, *full, *low, *set, *done; int32_t *shift, *left, *after; int32_t *us, *at; int32_t *head, *next, *who; int32_t seen[GPRS], due[GPRS]; uint8_t taken[GPRS]; int limit, free_, n; void *mem; uint64_t *reach; int32_t *known, *stack; int32_t epoch; } loom;	/* us: the values that a source
+			 * is made of, from at[number of the source] on; left: what is still to happen in a place; after: the next value in a place that stays; head, next, who: who reads a value; seen: when a
+			 * register was last used; due: the instruction that will write a value that stays there (-1: none): until then the register can be lent */
+/* gives back what the sources of an instruction were the last to read; back: takes that back again. Returns how many registers got free */
+static int release(loom *m, const ins *a, int z, int back)
+{
+	int c = 0; for (int j = 0; j < a->ns; j++, z++) if (m->at[z] >= 0) for (unsigned u = 0; u < a->s[j].n; u++) {
+		int32_t v = m->us[m->at[z] + (int)u], s = m->l[v].slot, r = m->k.v[s].was + m->shift[m->k.v[s].up], *q = m->fix[v] ? &m->l[v].uses : &m->left[s]; if (back) { if (!(*q)++) m->taken[r] = 1, c++; } else if (!--*q) m->taken[r] = 0, c++;
+	}
+	return c;
+}
+/* whether b has to come after a */
+static int behind(loom *m, const dag *g, int a, int b)
+{
+	const size_t w = (size_t)(m->n + 63) / 64; uint64_t *r = m->reach + (size_t)a * w; if (m->known[a] != m->epoch) {
+		m->known[a] = m->epoch; memset(r, 0, w * 8); int sp = 0; m->stack[sp++] = a; r[a / 64] |= 1ull << a % 64; while (sp) { int k = m->stack[--sp]; for (int e = g->head[k]; e >= 0; e = g->e[e].next) { int to = g->e[e].to; if (!m->done[to] && !(r[to / 64] >> to % 64 & 1)) r[to / 64] |= 1ull << to % 64, m->stack[sp++] = to; } }
+	}
+	return (int)(r[b / 64] >> b % 64 & 1);
+}
+/* whether value c can use a register until instruction f writes it: everybody who has to do with c comes before f then (add: sees to that). i: the instruction that is placed now */
+static int lend(loom *m, dag *g, const ins *y, int32_t c, int f, int i, int add)
+{
+	if (f == i) return 0; int w = m->l[c].def; if (w != i && !m->done[w]) { if (w == f || behind(m, g, f, w)) return 0; if (add) { if (!link_(g, w, f, 0)) return 0; m->epoch++; } }
+	for (int q = m->head[c]; q >= 0; q = m->next[q]) { w = m->who[q]; if (m->done[w] || w == i) { if (w == i) return 0; continue; } if (w == f) { if (y[f].rpt || y[f].cat > 4) return 0; continue; } if (behind(m, g, f, w)) return 0; if (add) { if (!link_(g, w, f, 0)) return 0; m->epoch++; } }
+	return 1;
+}
+/* a place for the group t at time now: how far from where it was; NEVER: none. borrow: also registers that are to be written later on */
+static int32_t place(loom *m, dag *g, const ins *y, const state *S, int32_t t, int32_t now, int i, int borrow)
+{
+	const vals *k = &m->k; int lo = m->limit, hi = 0, step = m->full[t] ? 2 : 1, max = step == 1 && m->limit > 192 ? 192 : m->limit; int32_t v = t; do { int u = k->v[v].was; if (u - m->low[v] < lo) lo = u - m->low[v]; if (u > hi) hi = u; v = k->v[v].ring; } while (v != t);
+	int32_t best = NEVER, bs = 1 << 30;
+	for (int s = -(lo / step) * step; hi + s < max; s += step) {
+		int32_t c = 0; int ok = 1; v = t;
+		do { int u = k->v[v].was + s; if (m->taken[u] || (m->due[u] >= 0 && !borrow)) { ok = 0; break; } int32_t d = 12 - (now - m->seen[u]); if (has(&S->sswar, (unsigned)u) || has(&S->war, (unsigned)u) || has(&S->ss, (unsigned)u) || has(&S->sy, (unsigned)u) || has(&S->stwar, (unsigned)u)) d = 24; if (m->due[u] >= 0) d += 12; if (d > c) c = d; v = k->v[v].ring; } while (v != t);
+		if (!ok) continue; c = 4 * c + (lo + s > 0 && !m->taken[lo + s - 1]) + (hi + s + 1 < m->limit && !m->taken[hi + s + 1]); if (c >= bs) continue;
+		if (borrow) { v = t; do { int u = k->v[v].was + s; if (m->due[u] >= 0 && !lend(m, g, y, v, m->due[u], i, 0)) { ok = 0; break; } v = k->v[v].ring; } while (v != t); if (!ok) continue; }
+		bs = c, best = s;
+	}
+	return best;
+}
+static int weave(const ins *x, const int *id, int n, const state *S0, const set *out, unsigned limit, dag *g, int *order, ins *y)
+{
+	const int G = (int)limit; size_t refs = 1, su = 1, units = (size_t)G + 1; const int last = x[id[n - 1]].flow; int r = 0;
+	for (int i = 0; i < n; i++) { const ins *a = &x[id[i]]; if (a->wild) return 0; refs += a->ns; for (int j = 0; j < a->ns; j++) su += a->s[j].n; for (int j = 0; j < a->nd; j++) units += a->d[j].n; }
+	loom m; memset(&m, 0, sizeof m); m.limit = G; state *S = malloc(sizeof *S); int32_t cur[GPRS]; uint8_t *done = calloc((size_t)n * 2, 1), *known = done + n; int32_t *first = malloc(((size_t)n * 2 + 1) * sizeof *first), *dv = first + n;
+	char *p = m.mem = calloc(units * (sizeof(val) + sizeof(life) + 4 * sizeof(int32_t) + 4) + refs * sizeof(int32_t) + su * 3 * sizeof(int32_t), 1); m.n = n; m.done = done; m.epoch = 1;
+	const int borrow = n <= 1024; m.reach = malloc(borrow ? (size_t)n * ((size_t)(n + 63) / 64) * 8 : 8); m.known = calloc((size_t)n * 2, sizeof(int32_t)); m.stack = m.known + n; if (!S || !done || !first || !p || !m.reach || !m.known) goto end;
+	m.k.v = (val *)(void *)p; p += units * sizeof(val); m.l = (life *)(void *)p; p += units * sizeof(life); m.shift = (int32_t *)(void *)p; m.left = m.shift + units; m.head = m.left + units; m.after = m.head + units; m.at = m.after + units; m.us = m.at + refs; m.next = m.us + su; m.who = m.next + su; m.fix = (uint8_t *)(m.who + su); m.full = m.fix + units; m.low = m.full + units; m.set = m.low + units;
+	vals *k = &m.k; val *v = k->v; life *l = m.l; k->nv = G; int nu = 0;
+	for (int u = 0; u < G; u++) { v[u] = (val){ -1, 0, u, u, (uint16_t)u, (uint16_t)u }; l[u] = (life){ -1, 0, -1, -1, u }; cur[u] = u; m.fix[u] = 1; m.head[u] = -1; m.seen[u] = FAR; m.due[u] = -1; m.after[u] = -1; }
+	/* the values, as in spread() */
+	for (int i = 0, z = 0; i < n; i++) {
+		const ins *a = &x[id[i]]; first[i] = z; dv[i] = k->nv; y[i] = *a;
+		for (int j = 0; j < a->ns; j++, z++) {
+			const ref *f = &a->s[j]; if (f->u >= GPRS || !f->n) { m.at[z] = -1; continue; } if (f->u + f->n > G) goto end; m.at[z] = nu; int32_t f0 = cur[f->u];
+			for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { int32_t c = cur[u]; m.us[nu] = c; m.next[nu] = m.head[c]; m.who[nu] = i; m.head[c] = nu++; l[c].uses++; tie(k, f0, c); if (f->at == NOWHERE) m.fix[c] = 1; if (!f->half) m.full[c] = 1; unsigned b = (unsigned)f->off * (f->half ? 1 : 2) + (u - f->u); if (b > m.low[c]) m.low[c] = (uint8_t)b; }
+			for (int q = 0; q < j; q++) if (a->s[q].at == f->at && m.at[first[i] + q] >= 0) { tie(k, f0, m.us[m.at[first[i] + q]]); break; }
+		}
+		for (int j = 0, d0 = k->nv; j < a->nd; j++) {
+			const ref *f = &a->d[j]; if (f->u >= GPRS) continue; if (f->u + f->n > G) goto end; int32_t f0 = k->nv;
+			for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { int32_t c = k->nv++; v[c] = (val){ i, 0, c, c, (uint16_t)u, (uint16_t)u }; l[c] = (life){ i, 0, cur[u], -1, c }; m.head[c] = -1; cur[u] = c; tie(k, f0, c); if (f->at == NOWHERE) m.fix[c] = 1; if (!f->half) m.full[c] = 1; m.low[c] = (uint8_t)(f->off * (f->half ? 1 : 2) + (u - f->u)); }
+			if (j && a->d[0].at == f->at) tie(k, f0, d0);
+		}
+	}
+	for (int u = 0; u < G; u++) if (has(out, (unsigned)u)) m.fix[cur[u]] = 1, l[cur[u]].uses++;	/* read behind the block: never done with */
+	for (int32_t c = 0; c < k->nv; c++) { int32_t t = top_(k, c); if (m.fix[c]) m.fix[t] = 1; if (m.full[c]) m.full[t] = 1; } for (int32_t c = 0; c < k->nv; c++) v[c].up = top_(k, c), m.fix[c] = m.fix[v[c].up];
+	/* values of one group in the same register share a place, one after the other; so do all that stay where they are */
+	for (int32_t c = 0; c < k->nv; c++) { if (c >= G) { int32_t w = l[c].was; while (w >= 0 && !(m.fix[c] ? m.fix[w] : v[w].up == v[c].up)) w = l[w].was; l[c].prev = w; if (w >= 0) l[c].slot = l[w].slot; m.after[c] = -1; if (w >= 0) m.after[w] = c; } m.left[l[c].slot] += l[c].uses + (c >= G); }
+	for (int u = 0; u < G; u++) { m.taken[u] = l[u].uses > 0; m.free_ += !m.taken[u]; if (m.after[u] >= 0) m.due[u] = l[m.after[u]].def; }
+	/* who waits for whom */
+	g->ne = 0; for (int i = 0; i < n; i++) { g->head[i] = -1; g->left[i] = 0; } for (int u = GPRS; u < UNITS; u++) g->lastw[u] = g->lastr[u] = -1;
+	int fence = -1, store = -1, in = -1, ok = 1; int32_t *rn = NULL, *rw = NULL; int nr = 0; rn = malloc((su + refs) * 2 * sizeof *rn); if (!rn) goto end; rw = rn + su + refs;
+	for (int j = 0; j < n && ok; j++) {
+		const ins *b = &x[id[j]]; const int whole = b->fence || b->keep || (j == n - 1 && last);
+		if (whole) { for (int i = fence < 0 ? 0 : fence; i < j; i++) ok &= link_(g, i, j, 0); fence = j; } else if (fence >= 0) ok &= link_(g, fence, j, 0);
+		if (b->ul) for (int q = g->lastr[A0]; q >= 0; q = rn[q]) ok &= link_(g, rw[q], j, 0);
+		for (int i = 0, z = first[j]; i < b->ns; i++, z++) {
+			const ref *f = &b->s[i]; if (m.at[z] >= 0) { for (int u = 0; u < f->n; u++) { int32_t c = m.us[m.at[z] + u]; if (l[c].def >= 0) ok &= link_(g, l[c].def, j, wish(&x[id[l[c].def]], b, 0)); } continue; }
+			if (f->u != CONST) for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { if (g->lastw[u] >= 0) ok &= link_(g, g->lastw[u], j, wish(&x[id[g->lastw[u]]], b, 0)); rn[nr] = g->lastr[u]; rw[nr] = j; g->lastr[u] = nr++; }
+		}
+		int32_t c = dv[j];
+		for (int i = 0; i < b->nd; i++) for (unsigned u = b->d[i].u; u < (unsigned)b->d[i].u + b->d[i].n; u++) {
+			if (u < GPRS) { int32_t w = l[c++].prev; if (w < 0) continue; for (int q = m.head[w]; q >= 0; q = m.next[q]) if (m.who[q] != j) ok &= link_(g, m.who[q], j, 0); if (l[w].def >= 0 && l[w].def != j) ok &= link_(g, l[w].def, j, 0); continue; }
+			for (int q = g->lastr[u]; q >= 0; q = rn[q]) if (rw[q] != j) ok &= link_(g, rw[q], j, 0); if (g->lastw[u] >= 0 && g->lastw[u] != j) ok &= link_(g, g->lastw[u], j, 0); g->lastr[u] = -1; g->lastw[u] = j;
+		}
+		if (b->input) { if (in >= 0) ok &= link_(g, in, j, 0); in = j; }
+		if (b->mem == 2) { for (int i = store < 0 ? 0 : store; i < j; i++) if (x[id[i]].mem) ok &= link_(g, i, j, 0); store = j; } else if (b->mem && store >= 0) ok &= link_(g, store, j, 0);
+	}
+	free(rn); if (!ok) goto end;
+	for (int i = n - 1; i >= 0; i--) { int32_t w = x[id[i]].rpt + 1; for (int q = g->head[i]; q >= 0; q = g->e[q].next) { int32_t e = g->e[q].d + g->prio[g->e[q].to]; if (e > w) w = e; } g->prio[i] = w; }
+	/* one after the other */
+	*S = *S0; int32_t t = 0, c = 0, sfu = FAR, tex = FAR; int from = 0;
+	for (int q = 0; q < n; q++) {
+		while (done[from]) from++;
+		int best = -1; int64_t bv = 0;
+		for (int i = from, some = 0; i < n && some < WINDOW; i++) {
+			if (done[i]) continue; some++; if (g->left[i]) continue; ins *a = &y[i];
+			if (!known[i]) { known[i] = 1; for (int j = 0, z = first[i]; j < a->ns; j++, z++) if (m.at[z] >= 0) { int32_t s = m.shift[v[m.us[m.at[z]]].up]; if (s) rename_(a, &a->s[j], (unsigned)(a->s[j].u + s)); } }
+			const uint8_t nd = a->nd, lost = a->lost; const int slow = a->rpt || a->cat > 4; int fits = 1; if (!slow) release(&m, a, first[i], 0);
+			int32_t d = dv[i], one = -1; for (int j = 0; fits && j < nd; j++) if (x[id[i]].d[j].u < GPRS) { int32_t w = v[d].up; if (!m.fix[w] && !m.set[w] && w != one) { one = w; if (place(&m, g, y, S, w, t, i, 0) == NEVER && (!borrow || place(&m, g, y, S, w, t, i, 1) == NEVER)) fits = 0; } d += x[id[i]].d[j].n; }
+			if (!slow) release(&m, a, first[i], 1); if (!fits) continue;
+			a->nd = a->lost = 0; int f = sync(S, a) | a->keep; int32_t w = later(S, a, t), stall = 0; a->nd = nd; a->lost = lost;
+			if (f & 1 && sfu + SFU_TIME > c) stall = sfu + SFU_TIME - c; if (f & 2 && tex + TEX_TIME > c && tex + TEX_TIME - c > stall) stall = tex + TEX_TIME - c;
+			int64_t e = -(int64_t)(3 * (w - t) + stall + ((f & 1) && (a->cat == 5 || a->cat == 6) && w == t ? 2 : 0)) * 100000 + g->prio[i] * 4;
+			if (best < 0 || e > bv) best = i, bv = e;
+		}
+		if (best < 0) goto end;
+		ins *a = &y[best]; const int slow = a->rpt || a->cat > 4; if (!slow) m.free_ += release(&m, a, first[best], 0);
+		for (int j = 0, d = dv[best]; j < a->nd; j++) if (x[id[best]].d[j].u < GPRS) {
+			int32_t w = v[d].up; const int num = x[id[best]].d[j].n; if (!m.fix[w] && !m.set[w]) {
+				int32_t s = place(&m, g, y, S, w, t, best, 0), e = w; if (s == NEVER && borrow) s = place(&m, g, y, S, w, t, best, 1); if (s == NEVER) goto end; m.set[w] = 1; m.shift[w] = s;
+				do { int u = v[e].was + s; if (m.due[u] >= 0 && !lend(&m, g, y, e, m.due[u], best, 1)) goto end; if (!m.taken[u]) m.taken[u] = 1, m.free_--; e = v[e].ring; } while (e != w);
+			}
+			if (m.shift[w]) rename_(a, &a->d[j], (unsigned)(a->d[j].u + m.shift[w])); d += num;
+		}
+		if (slow) m.free_ += release(&m, a, first[best], 0);
+		int f = sync(S, a) | a->keep; int32_t w = later(S, a, t); c += w - t + a->rpt + 1; if ((f & 1) && (a->cat == 5 || a->cat == 6) && w == t) c++; apply(S, f); issue(S, a, w); t = w + len(a); if (a->sfu || a->local) sfu = c; else if (a->tex || a->ldst) tex = c;
+		for (int j = 0, d = dv[best]; j < a->nd; j++) if (x[id[best]].d[j].u < GPRS) for (unsigned u = 0; u < a->d[j].n; u++, d++) {
+			const unsigned to = a->d[j].u + u; m.seen[to] = t; if (m.fix[d]) { m.due[to] = m.after[d] >= 0 ? l[m.after[d]].def : -1; if (l[d].uses && !m.taken[to]) m.taken[to] = 1, m.free_--; } else if (!--m.left[l[d].slot]) m.taken[to] = 0, m.free_++;
+		}
+		 for (int j = 0; j < a->ns; j++) if (a->s[j].u < GPRS) for (unsigned u = a->s[j].u; u < (unsigned)a->s[j].u + a->s[j].n; u++) m.seen[u] = t;
+		done[best] = 1; order[q] = best; for (int e = g->head[best]; e >= 0; e = g->e[e].next) g->left[g->e[e].to]--;
+	}
+	r = 1;
+end:
+	free(S); free(done); free(first); free(m.mem); free(m.reach); free(m.known); return r;
+}
+
 /* ---- writing it down ---- */
 typedef struct { int32_t i; uint8_t f, nop, jp, wait; } word;	/* the instruction it was (-1: a nop, wait: how long), its sync bits, attached nops */
 
@@ -912,7 +1048,7 @@ static int settle(prog *g, const lists *l)
 	return 1;
 }
 /* A better order for block k, with rounds tries of other registers. S: what the blocks before it leave behind; changed to what this one does */
-typedef struct { dag g; int *id, *new; ins *keep, *other; set out; } desk;
+typedef struct { dag g; int *id, *new; ins *keep, *other; set out; int weave; } desk;
 static void improve(prog *g, int k, lists *l, desk *d, int rounds, state *S)
 {
 	const block *b = &g->b[k]; int m = l->cnt[k], w, *best = l->L[k], jp = g->x[b->s].jp; state T = *S; int32_t c0 = walk(g, best, m, jp, &T, NULL, &w), s0 = m > 2 ? stalls(g, best, m, *S) : 0;
@@ -925,6 +1061,11 @@ static void improve(prog *g, int k, lists *l, desk *d, int rounds, state *S)
 		memcpy(d->id, d->new, (size_t)m * sizeof *d->id);
 	}
 	for (int i = 0; i < m; i++) g->x[best[i]] = d->keep[i];
+	if (d->weave && (c0 > work || s0) && weave(g->x, best, m, S, &d->out, g->top, &d->g, d->new, d->other)) {
+		for (int i = 0; i < m; i++) d->id[i] = best[i], d->keep[i] = g->x[best[i]]; for (int i = 0; i < m; i++) g->x[d->id[i]] = d->other[i], d->new[i] = d->id[d->new[i]];
+		state U = *S; int32_t c1 = walk(g, d->new, m, jp, &U, NULL, &w), s1 = stalls(g, d->new, m, *S);
+		if (3 * c1 + s1 < 3 * c0 + s0) { T = U; memcpy(best, d->new, (size_t)m * sizeof *best); } else for (int i = 0; i < m; i++) g->x[d->id[i]] = d->keep[i];
+	}
 	*S = T;
 }
 
@@ -962,8 +1103,9 @@ static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *
 		int moved = 0; for (int k = p.nb - 1; k >= 0; k--) moved += lift(&g, k, &l);
 		if (!moved || !settle(&g, &l)) break; for (int k = 0; k < p.nb; k++) { if (!l.new[k] || !g.seen[k]) continue; l.new[k] = 0; state S = g.in[k]; improve(&g, k, &l, &d, steps & 1, &S); } if (!settle(&g, &l)) goto end;
 	}
+	if (steps & 16) { d.weave = 1; for (int k = 0; k < p.nb; k++) if (g.seen[k]) { state S = g.in[k]; improve(&g, k, &l, &d, 0, &S); } if (!settle(&g, &l)) goto end; }
 	int at = p.first, m = 0; for (int k = 0; k < p.nb; k++) { int w; state S = g.in[k]; if ((size_t)(m + 2 * l.cnt[k] + 2) > words) goto end; now += walk(&g, l.L[k], l.cnt[k], p.x[p.b[k].s].jp, &S, o + m, &w); pos[k] = at + m; m += w; }
-	if (now < was && at + m > room) { WHY("longer by", was - now, at + m - room); *without = 8; }
+	if (now < was && at + m > room) { WHY("longer by", was - now, at + m - room); *without = steps & 16 ? 16 : 8; }
 	if (now >= was || at + m > room) goto end;
 	for (int i = 0; i < at; i++) nw[i] = c[i], from[i] = -1;
 	for (int j = 0; j < m; j++) {
@@ -982,7 +1124,7 @@ static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *
 	/* read it again as if it were new */
 	int32_t now2 = -1; int fine = parse(&q, nw, at + m); for (int j = 0; fine && j < m; j++) if (o[j].i >= 0 && p.x[o[j].i].wild) { memcpy(q.x[at + j].s, p.x[o[j].i].s, sizeof q.x[0].s); q.x[at + j].ns = p.x[o[j].i].ns; }	/* what spare() found out */
 	if (!fine || !explain(&q, 0, &now2) || now2 != now) { WHY("the new code is not right", 0, now2); goto end; }
-	q.out = p.out; if (!flow(&q, NULL)) goto end; if (!same(&p, &q, from, &l)) { WHY("the new code does something else", 0, l.ne); *without = 8; goto end; }
+	q.out = p.out; if (!flow(&q, NULL)) goto end; if (!same(&p, &q, from, &l)) { WHY("the new code does something else", 0, l.ne); *without = 8 | 16; goto end; }
 	memcpy(c, nw, (size_t)(at + m > n ? at + m : n) * 8); r = 1;
 end:
 	if (before) *before = was; if (after) *after = r ? now : was;
