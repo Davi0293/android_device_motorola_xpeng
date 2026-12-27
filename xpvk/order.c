@@ -121,7 +121,7 @@ static int decode(uint64_t w, int at, ins *x)
 	switch (x->cat) {
 	case 0: {
 		unsigned op = B(55, 58) | BIT(49) << 4; int32_t im = (int32_t)(uint32_t)w; x->rpt = 0;
-		if (op == 0) { x->rpt = (uint8_t)B(40, 42); if (BIT(48)) { x->eq = 1; x->mem = 2; } else x->nopi = 1; return !(uint32_t)w; }	/* (eq)nop: pixels outside the triangle end here; textures stay on their side */
+		if (op == 0) { x->rpt = (uint8_t)B(40, 42); if (BIT(48)) { x->eq = 1; x->fence = 1; x->mem = 2; } else x->nopi = 1; return !(uint32_t)w; }	/* (eq)nop: helper lanes end here; nothing may cross it */
 		if (BIT(48)) return 0;
 		if (op == 5) { x->fence = 0; x->mem = 2; return rdp(x, 53); }	/* kill: textures and memory stay on their side of it */
 		x->flow = 1;
