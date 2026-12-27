@@ -286,7 +286,7 @@ static int spare(ins *x, unsigned u)
 	return 1;
 }
 
-typedef struct { ins *x; block *b; int *blk; state *in; set *live, *need; uint8_t *seen; int n, first, nb; unsigned top; set out; } prog;	/* live: what the blocks behind still read, need: what this one and those behind it read from before; top: registers in use; out: those with the shader's results */
+typedef struct { ins *x; block *b; int *blk; state *in; set *live, *need; uint8_t *seen; int n, first, nb; unsigned top, ftop, htop; set out; } prog;	/* live: what the blocks behind still read, need: what this one and those behind it read from before; top/ftop/htop: registers in use (overall, full, half); out: those with the shader's results */
 static void drop(prog *p) { free(p->x); free(p->b); free(p->blk); free(p->in); free(p->live); free(p->need); free(p->seen); memset(p, 0, sizeof *p); }
 
 /* reads a shader and cuts it into basic blocks. What runs once per draw in front (up to shpe) is left alone. */
@@ -296,7 +296,7 @@ static int parse(prog *p, const uint64_t *c, int n)
 	for (int i = 0; i < n; i++) if ((c[i] & 0xe782000000000000ull) == 0x0402000000000000ull) p->first = i + 1;
 	int f = p->first; p->x = calloc((size_t)n + 1, sizeof(ins)); p->blk = calloc((size_t)n + 2, sizeof(int)); if (!p->x || !p->blk || f >= n) return 0;
 	for (int i = f; i < n; i++) if (!decode(c[i], i, &p->x[i])) { WHY("unknown", i, 0); return 0; }
-	unsigned top = 0; for (int i = f; i < n; i++) { const ins *x = &p->x[i]; for (int j = 0; j < x->nd; j++) if (x->d[j].u < GPRS && x->d[j].u + x->d[j].n > top) top = x->d[j].u + x->d[j].n; for (int j = 0; j < x->ns; j++) if (x->s[j].u < GPRS && x->s[j].u + x->s[j].n > top) top = x->s[j].u + x->s[j].n; }
+	unsigned top = 0, ftop = 0, htop = 0; for (int i = f; i < n; i++) { const ins *x = &p->x[i]; for (int j = 0; j < x->nd; j++) if (x->d[j].u < GPRS) { unsigned e = x->d[j].u + x->d[j].n; if (e > top) top = e; if (x->d[j].half) { if (e > htop) htop = e; } else if (e > ftop) ftop = e; } for (int j = 0; j < x->ns; j++) if (x->s[j].u < GPRS) { unsigned e = x->s[j].u + x->s[j].n; if (e > top) top = e; if (x->s[j].half) { if (e > htop) htop = e; } else if (e > ftop) ftop = e; } }
 	for (int i = f; i < n; i++) if (p->x[i].wild) for (unsigned u = 0; u < top; u += 240) { ins *x = &p->x[i]; if (x->ns == 12) return 0; x->s[x->ns++] = (ref){ (uint16_t)u, (uint8_t)(top - u < 240 ? top - u : 240), 0, 0, x->wild == 2, NOWHERE, 0 }; }
 	/* The A660 has a fault: behind the second of a pair of predt and predf it needs 5 empty cycles, behind prede 7 (Mesa: predtf_nop_quirk, prede_nop_quirk). The compiler writes them as one nop
 	 * right there. That nop counts as an instruction of its own that ends a block, so that it stays where it is and nothing gets in between; code without it is not touched, and none comes out. */
@@ -305,7 +305,7 @@ static int parse(prog *p, const uint64_t *c, int n)
 		int want = op == 15 ? 7 : open ? 5 : 0; open = op != 15; if (!want) continue;
 		ins *y = &p->x[i + 1]; if (i + 1 >= n || !y->nopi || y->rpt + 1 < want) { WHY("no wait behind pred", i, want); return 0; } y->nopi = 0; y->flow = 1;
 	}
-	p->top = (top + 7) & ~7u; int *lead = p->blk; lead[f] = 1;
+	p->ftop = (ftop + 7) & ~7u; p->htop = (htop + 3) & ~3u; p->top = p->ftop > p->htop ? p->ftop : p->htop; int *lead = p->blk; lead[f] = 1;
 	for (int i = f; i < n; i++) { const ins *x = &p->x[i]; if (x->to != -1) { if (x->to < f || x->to >= n) return 0; lead[x->to] = 1; } if (x->flow) lead[i + 1] = 1; if (x->flow && (x->w >> 49 & 1) && (x->w >> 55 & 15) >= 13) lead[i] = 1; if (x->jp) lead[i] = 1; }
 	for (int i = f; i < n; i++) p->nb += lead[i];
 	p->b = calloc((size_t)p->nb, sizeof(block)); p->in = malloc((size_t)p->nb * sizeof(state)); p->seen = calloc((size_t)p->nb, 1); if (!p->b || !p->in || !p->seen) return 0;
@@ -648,11 +648,11 @@ static inline int32_t pinch(int32_t d) { d = (d + 1) / 2; return d >= FAROFF ? 0
 
 /* Goes through the block in the given order and gives results that only this block uses other registers, where that puts more distance between the old content and the new one: then the
  * instructions are freer to move. Only free registers below limit are taken, so it always fits. x: the instructions, changed. out: what is still needed behind the block. 1: something changed */
-static int spread(ins *x, const int *id, int n, const set *out, unsigned limit)
+static int spread(ins *x, const int *id, int n, const set *out, unsigned limit, unsigned ftop, unsigned htop)
 {
 	const int G = (int)limit; int refs = 0, units = G, done = 0;	/* G: registers in use, in units */
 	for (int i = 0; i < n; i++) { const ins *a = &x[id[i]]; refs += a->ns + a->nd; for (int j = 0; j < a->nd; j++) units += a->d[j].n; }
-	vals k; k.nv = G; k.v = malloc(((size_t)units + 1) * sizeof *k.v); k.q = malloc(((size_t)refs + 1) * sizeof *k.q); int32_t cur[GPRS], *at = NULL, *occ[GPRS], *store = NULL; int no[GPRS]; uint8_t *fix = calloc((size_t)units + 1, 1), *full = calloc((size_t)units + 1, 1), *low = calloc((size_t)units + 1, 1);	/* fix, full: by top; low: how far below it the instruction's register is */
+	vals k; k.nv = G; k.v = malloc(((size_t)units + 1) * sizeof *k.v); k.q = malloc(((size_t)refs + 1) * sizeof *k.q); int32_t cur[GPRS], *at = NULL, *occ[GPRS], *store = NULL; int no[GPRS]; uint8_t *fix = calloc((size_t)units + 1, 1), *full = calloc((size_t)units + 1, 1), *low = calloc((size_t)units + 1, 1);	/* fix: by top; full: per-val bit0=half bit1=full; low: how far below it the instruction's register is */
 	store = malloc(((size_t)units * 2 + (size_t)G) * sizeof *store); if (!k.v || !k.q || !fix || !full || !low || !store) goto end;
 	for (int u = 0; u < G; u++) { k.v[u] = (val){ -1, -1, u, u, (uint16_t)u, (uint16_t)u }; cur[u] = u; fix[u] = 1; }
 	int r = 0;
@@ -660,18 +660,18 @@ static int spread(ins *x, const int *id, int n, const set *out, unsigned limit)
 		const ins *a = &x[id[i]]; int slow = a->rpt || a->cat > 4, rs = r;
 		for (int j = 0; j < a->ns; j++, r++) {
 			const ref *f = &a->s[j]; if (f->u >= GPRS || !f->n) { k.q[r] = -1; continue; } int32_t v = k.q[r] = cur[f->u];
-			for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { k.v[cur[u]].end = 2 * i; tie(&k, v, cur[u]); if (f->at == NOWHERE) fix[cur[u]] = 1; if (!f->half) full[cur[u]] = 1; unsigned b = (unsigned)f->off * (f->half ? 1 : 2) + (u - f->u); if (b > low[cur[u]]) low[cur[u]] = (uint8_t)b; }
+			for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { k.v[cur[u]].end = 2 * i; tie(&k, v, cur[u]); if (f->at == NOWHERE) fix[cur[u]] = 1; full[cur[u]] |= f->half ? 1 : 2; unsigned b = (unsigned)f->off * (f->half ? 1 : 2) + (u - f->u); if (b > low[cur[u]]) low[cur[u]] = (uint8_t)b; }
 			for (int m = 0; m < j; m++) if (a->s[m].at == f->at && k.q[rs + m] >= 0) { tie(&k, v, k.q[rs + m]); break; }
 		}
 		int rd_ = r;
 		for (int j = 0; j < a->nd; j++, r++) {
 			const ref *f = &a->d[j]; if (f->u >= GPRS) { k.q[r] = -1; continue; } int32_t v = k.q[r] = k.nv;
-			for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { int32_t c = k.nv++; k.v[c] = (val){ 2 * i + !slow, 2 * i + 1, c, c, (uint16_t)u, (uint16_t)u }; cur[u] = c; tie(&k, v, c); if (f->at == NOWHERE) fix[c] = 1; if (!f->half) full[c] = 1; low[c] = (uint8_t)(f->off * (f->half ? 1 : 2) + (u - f->u)); }
+			for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { int32_t c = k.nv++; k.v[c] = (val){ 2 * i + !slow, 2 * i + 1, c, c, (uint16_t)u, (uint16_t)u }; cur[u] = c; tie(&k, v, c); if (f->at == NOWHERE) fix[c] = 1; full[c] |= f->half ? 1 : 2; low[c] = (uint8_t)(f->off * (f->half ? 1 : 2) + (u - f->u)); }
 			for (int m = 0; m < j; m++) if (a->d[m].at == f->at && k.q[rd_ + m] >= 0) { tie(&k, v, k.q[rd_ + m]); break; }
 		}
 	}
 	for (unsigned u = 0; u < limit; u++) if (has(out, u)) { fix[cur[u]] = 1; k.v[cur[u]].end = NEVER; }
-	for (int32_t v = 0; v < k.nv; v++) { int32_t t = k.v[v].up = top_(&k, v); if (fix[v]) fix[t] = 1; if (full[v]) full[t] = 1; }
+	for (int32_t v = 0; v < k.nv; v++) { int32_t t = k.v[v].up = top_(&k, v); if (fix[v]) fix[t] = 1; }
 	/* what stands in each register, one after the other */
 	for (int u = 0; u < G; u++) no[u] = 0; for (int32_t v = 0; v < k.nv; v++) if (k.v[v].end >= 0) no[k.v[v].u]++;
 	{
@@ -683,12 +683,14 @@ static int spread(ins *x, const int *id, int n, const set *out, unsigned limit)
 	for (int32_t v = 0; v < k.nv; v++) if (k.v[v].end >= 0) occ[k.v[v].u][no[k.v[v].u]++] = v;
 	for (int32_t g = G; g < k.nv; g++) {
 		if (k.v[g].up != g || fix[g]) continue;
-		int lo = G, hi = 0, step = full[g] ? 2 : 1; int32_t v = g; do { int u = k.v[v].u; if (u - low[v] < lo) lo = u - low[v]; if (u > hi) hi = u; v = k.v[v].ring; } while (v != g);
-		int best = 0; int32_t bv = -1; int max = step == 1 && limit > 192 ? 192 : (int)limit;
+		int lo = G, hi = 0, gk = 0; int32_t v = g; do { int u = k.v[v].u; if (u - low[v] < lo) lo = u - low[v]; if (u > hi) hi = u; gk |= full[v]; v = k.v[v].ring; } while (v != g);
+		int best = 0, step = gk & 2 ? 2 : 1; int32_t bv = -1; int max = gk == 1 ? (int)htop : gk == 2 ? (int)ftop : (int)limit;
 		for (int s = -(lo / step) * step; hi + s < max; s += step) {
 			int32_t sum = 0; int ok = 1; v = g;
 			do {
-				const val *a = &k.v[v]; int u = a->u + s, l = 0, h = no[u]; const int32_t *o = occ[u]; while (l < h) { int m = (l + h) / 2; if (k.v[o[m]].def < a->def) l = m + 1; else h = m; }
+				const val *a = &k.v[v]; int u = a->u + s;
+				if ((full[v] & 2 && u >= (int)ftop) || (full[v] & 1 && u >= (int)htop)) { ok = 0; break; }
+				int l = 0, h = no[u]; const int32_t *o = occ[u]; while (l < h) { int m = (l + h) / 2; if (k.v[o[m]].def < a->def) l = m + 1; else h = m; }
 				int b = l - 1; while (b >= 0 && k.v[o[b]].up == g) b--; while (l < no[u] && k.v[o[l]].up == g) l++;
 				if (b >= 0) { if (k.v[o[b]].end >= a->def) { ok = 0; break; } sum += pinch(a->def - k.v[o[b]].end); }
 				if (l < no[u]) { if (k.v[o[l]].def <= a->end) { ok = 0; break; } sum += pinch(k.v[o[l]].def - a->end); }
@@ -721,7 +723,7 @@ end:
  * order: the new order as places in id; y: the instructions by place with their new registers.
  * 0: no way found */
 typedef struct { int32_t def, uses, was, prev, slot; } life;	/* of a value: who makes it, how often it is still to be read, the one before it in the same register, the one before it in the same place, that place */
-typedef struct { vals k; life *l; uint8_t *fix, *full, *low, *set, *done; int32_t *shift, *left, *after; int32_t *us, *at; int32_t *head, *next, *who; int32_t seen[GPRS], due[GPRS]; uint8_t taken[GPRS]; int limit, free_, n; void *mem; uint64_t *reach; int32_t *known, *stack; int32_t epoch; } loom;	/* us: the values that a source
+typedef struct { vals k; life *l; uint8_t *fix, *full, *low, *set, *done; int32_t *shift, *left, *after; int32_t *us, *at; int32_t *head, *next, *who; int32_t seen[GPRS], due[GPRS]; uint8_t taken[GPRS]; int limit, ftop, htop, free_, n; void *mem; uint64_t *reach; int32_t *known, *stack; int32_t epoch; } loom;	/* us: the values that a source
 			 * is made of, from at[number of the source] on; left: what is still to happen in a place; after: the next value in a place that stays; head, next, who: who reads a value; seen: when a
 			 * register was last used; due: the instruction that will write a value that stays there (-1: none): until then the register can be lent */
 /* gives back what the sources of an instruction were the last to read; back: takes that back again. Returns how many registers got free */
@@ -750,22 +752,23 @@ static int lend(loom *m, dag *g, const ins *y, int32_t c, int f, int i, int add)
 /* a place for the group t at time now: how far from where it was; NEVER: none. borrow: also registers that are to be written later on */
 static int32_t place(loom *m, dag *g, const ins *y, const state *S, int32_t t, int32_t now, int i, int borrow)
 {
-	const vals *k = &m->k; int lo = m->limit, hi = 0, step = m->full[t] ? 2 : 1, max = step == 1 && m->limit > 192 ? 192 : m->limit; int32_t v = t; do { int u = k->v[v].was; if (u - m->low[v] < lo) lo = u - m->low[v]; if (u > hi) hi = u; v = k->v[v].ring; } while (v != t);
+	const vals *k = &m->k; int lo = m->limit, hi = 0, gk = 0; int32_t v = t; do { int u = k->v[v].was; if (u - m->low[v] < lo) lo = u - m->low[v]; if (u > hi) hi = u; gk |= m->full[v]; v = k->v[v].ring; } while (v != t);
+	int step = gk & 2 ? 2 : 1, max = gk == 1 ? m->htop : gk == 2 ? m->ftop : m->limit;
 	int32_t best = NEVER, bs = 1 << 30;
 	for (int s = -(lo / step) * step; hi + s < max; s += step) {
 		int32_t c = 0; int ok = 1; v = t;
-		do { int u = k->v[v].was + s; if (m->taken[u] || (m->due[u] >= 0 && !borrow)) { ok = 0; break; } int32_t d = 12 - (now - m->seen[u]); if (has(&S->sswar, (unsigned)u) || has(&S->war, (unsigned)u) || has(&S->ss, (unsigned)u) || has(&S->sy, (unsigned)u) || has(&S->stwar, (unsigned)u)) d = 24; if (m->due[u] >= 0) d += 12; if (d > c) c = d; v = k->v[v].ring; } while (v != t);
+		do { int u = k->v[v].was + s; if ((m->full[v] & 2 && u >= m->ftop) || (m->full[v] & 1 && u >= m->htop) || m->taken[u] || (m->due[u] >= 0 && !borrow)) { ok = 0; break; } int32_t d = 12 - (now - m->seen[u]); if (has(&S->sswar, (unsigned)u) || has(&S->war, (unsigned)u) || has(&S->ss, (unsigned)u) || has(&S->sy, (unsigned)u) || has(&S->stwar, (unsigned)u)) d = 24; if (m->due[u] >= 0) d += 12; if (d > c) c = d; v = k->v[v].ring; } while (v != t);
 		if (!ok) continue; c = 4 * c + (lo + s > 0 && !m->taken[lo + s - 1]) + (hi + s + 1 < m->limit && !m->taken[hi + s + 1]); if (c >= bs) continue;
 		if (borrow) { v = t; do { int u = k->v[v].was + s; if (m->due[u] >= 0 && !lend(m, g, y, v, m->due[u], i, 0)) { ok = 0; break; } v = k->v[v].ring; } while (v != t); if (!ok) continue; }
 		bs = c, best = s;
 	}
 	return best;
 }
-static int weave(const ins *x, const int *id, int n, const state *S0, const set *out, unsigned limit, dag *g, int *order, ins *y)
+static int weave(const ins *x, const int *id, int n, const state *S0, const set *out, unsigned limit, unsigned ftop, unsigned htop, dag *g, int *order, ins *y)
 {
 	const int G = (int)limit; size_t refs = 1, su = 1, units = (size_t)G + 1; const int last = x[id[n - 1]].flow; int r = 0;
 	for (int i = 0; i < n; i++) { const ins *a = &x[id[i]]; if (a->wild) return 0; refs += a->ns; for (int j = 0; j < a->ns; j++) su += a->s[j].n; for (int j = 0; j < a->nd; j++) units += a->d[j].n; }
-	loom m; memset(&m, 0, sizeof m); m.limit = G; state *S = malloc(sizeof *S); int32_t cur[GPRS]; uint8_t *done = calloc((size_t)n * 2, 1), *known = done + n; int32_t *first = malloc(((size_t)n * 2 + 1) * sizeof *first), *dv = first + n;
+	loom m; memset(&m, 0, sizeof m); m.limit = G; m.ftop = (int)ftop; m.htop = (int)htop; state *S = malloc(sizeof *S); int32_t cur[GPRS]; uint8_t *done = calloc((size_t)n * 2, 1), *known = done + n; int32_t *first = malloc(((size_t)n * 2 + 1) * sizeof *first), *dv = first + n;
 	char *p = m.mem = calloc(units * (sizeof(val) + sizeof(life) + 4 * sizeof(int32_t) + 4) + refs * sizeof(int32_t) + su * 3 * sizeof(int32_t), 1); m.n = n; m.done = done; m.epoch = 1;
 	const int borrow = n <= 1024; m.reach = malloc(borrow ? (size_t)n * ((size_t)(n + 63) / 64) * 8 : 8); m.known = calloc((size_t)n * 2, sizeof(int32_t)); m.stack = m.known + n; if (!S || !done || !first || !p || !m.reach || !m.known) goto end;
 	m.k.v = (val *)(void *)p; p += units * sizeof(val); m.l = (life *)(void *)p; p += units * sizeof(life); m.shift = (int32_t *)(void *)p; m.left = m.shift + units; m.head = m.left + units; m.after = m.head + units; m.at = m.after + units; m.us = m.at + refs; m.next = m.us + su; m.who = m.next + su; m.fix = (uint8_t *)(m.who + su); m.full = m.fix + units; m.low = m.full + units; m.set = m.low + units;
@@ -776,17 +779,17 @@ static int weave(const ins *x, const int *id, int n, const state *S0, const set 
 		const ins *a = &x[id[i]]; first[i] = z; dv[i] = k->nv; y[i] = *a;
 		for (int j = 0; j < a->ns; j++, z++) {
 			const ref *f = &a->s[j]; if (f->u >= GPRS || !f->n) { m.at[z] = -1; continue; } if (f->u + f->n > G) goto end; m.at[z] = nu; int32_t f0 = cur[f->u];
-			for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { int32_t c = cur[u]; m.us[nu] = c; m.next[nu] = m.head[c]; m.who[nu] = i; m.head[c] = nu++; l[c].uses++; tie(k, f0, c); if (f->at == NOWHERE) m.fix[c] = 1; if (!f->half) m.full[c] = 1; unsigned b = (unsigned)f->off * (f->half ? 1 : 2) + (u - f->u); if (b > m.low[c]) m.low[c] = (uint8_t)b; }
+			for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { int32_t c = cur[u]; m.us[nu] = c; m.next[nu] = m.head[c]; m.who[nu] = i; m.head[c] = nu++; l[c].uses++; tie(k, f0, c); if (f->at == NOWHERE) m.fix[c] = 1; m.full[c] |= f->half ? 1 : 2; unsigned b = (unsigned)f->off * (f->half ? 1 : 2) + (u - f->u); if (b > m.low[c]) m.low[c] = (uint8_t)b; }
 			for (int q = 0; q < j; q++) if (a->s[q].at == f->at && m.at[first[i] + q] >= 0) { tie(k, f0, m.us[m.at[first[i] + q]]); break; }
 		}
 		for (int j = 0, d0 = k->nv; j < a->nd; j++) {
 			const ref *f = &a->d[j]; if (f->u >= GPRS) continue; if (f->u + f->n > G) goto end; int32_t f0 = k->nv;
-			for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { int32_t c = k->nv++; v[c] = (val){ i, 0, c, c, (uint16_t)u, (uint16_t)u }; l[c] = (life){ i, 0, cur[u], -1, c }; m.head[c] = -1; cur[u] = c; tie(k, f0, c); if (f->at == NOWHERE) m.fix[c] = 1; if (!f->half) m.full[c] = 1; m.low[c] = (uint8_t)(f->off * (f->half ? 1 : 2) + (u - f->u)); }
+			for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { int32_t c = k->nv++; v[c] = (val){ i, 0, c, c, (uint16_t)u, (uint16_t)u }; l[c] = (life){ i, 0, cur[u], -1, c }; m.head[c] = -1; cur[u] = c; tie(k, f0, c); if (f->at == NOWHERE) m.fix[c] = 1; m.full[c] |= f->half ? 1 : 2; m.low[c] = (uint8_t)(f->off * (f->half ? 1 : 2) + (u - f->u)); }
 			if (j && a->d[0].at == f->at) tie(k, f0, d0);
 		}
 	}
 	for (int u = 0; u < G; u++) if (has(out, (unsigned)u)) m.fix[cur[u]] = 1, l[cur[u]].uses++;	/* read behind the block: never done with */
-	for (int32_t c = 0; c < k->nv; c++) { int32_t t = top_(k, c); if (m.fix[c]) m.fix[t] = 1; if (m.full[c]) m.full[t] = 1; } for (int32_t c = 0; c < k->nv; c++) v[c].up = top_(k, c), m.fix[c] = m.fix[v[c].up];
+	for (int32_t c = 0; c < k->nv; c++) { int32_t t = top_(k, c); if (m.fix[c]) m.fix[t] = 1; } for (int32_t c = 0; c < k->nv; c++) v[c].up = top_(k, c), m.fix[c] = m.fix[v[c].up];
 	/* values of one group in the same register share a place, one after the other; so do all that stay where they are */
 	for (int32_t c = 0; c < k->nv; c++) { if (c >= G) { int32_t w = l[c].was; while (w >= 0 && !(m.fix[c] ? m.fix[w] : v[w].up == v[c].up)) w = l[w].was; l[c].prev = w; if (w >= 0) l[c].slot = l[w].slot; m.after[c] = -1; if (w >= 0) m.after[w] = c; } m.left[l[c].slot] += l[c].uses + (c >= G); }
 	for (int u = 0; u < G; u++) { m.taken[u] = l[u].uses > 0; m.free_ += !m.taken[u]; if (m.after[u] >= 0) m.due[u] = l[m.after[u]].def; }
@@ -926,21 +929,22 @@ static int take(const prog *g, int a, int b, lists *l, const state *S, int i, in
 	int *L = l->L[b], n = l->cnt[b]; set dirty; clear(&dirty);
 	for (int m = 0; m < n && m < 64; m++) {
 		ins *z = &x[L[m]]; if (z->flow || z->fence || z->keep) break;
-		int can = (!far || l->ne < l->ecap) && z->cat >= 1 && z->cat <= 3 && !z->input && !z->ul && !z->wild && z->nd && z->rpt < w, full = 0, pred = 0; unsigned lo = UNITS, hi = 0;
+		int can = (!far || l->ne < l->ecap) && z->cat >= 1 && z->cat <= 3 && !z->input && !z->ul && !z->wild && z->nd && z->rpt < w, full = 0, half = 0, pred = 0; unsigned lo = UNITS, hi = 0;
 		for (int j = 0; can && j < z->ns; j++) for (unsigned u = z->s[j].u; u < (unsigned)z->s[j].u + z->s[j].n; u++) if (u != CONST && (has(&dirty, u) || (u >= A0 && u < P0) || l->lastw[u] >= i || (far && has(&wr, u)))) can = 0;
-		for (int j = 0; can && j < z->nd; j++) { unsigned u = z->d[j].u; if (u >= SHARED && u < P0) can = 0; pred |= u >= P0;  full |= !z->d[j].half; if (u < lo) lo = u; if (u + z->d[j].n > hi) hi = u + z->d[j].n; }
+		for (int j = 0; can && j < z->nd; j++) { unsigned u = z->d[j].u; if (u >= SHARED && u < P0) can = 0; pred |= u >= P0; if (u < GPRS) { full |= !z->d[j].half; half |= z->d[j].half; } if (u < lo) lo = u; if (u + z->d[j].n > hi) hi = u + z->d[j].n; }
 		if (can) {
 			/* who reads the result, until when, and what else is written meanwhile */
 			set D, busy, lastd; clear(&D); clear(&busy); clear(&lastd); for (int j = 0; j < z->nd; j++) add(&D, z->d[j].u, z->d[j].n); set left = D; int free_ = 1, j; for (j = 0; j < m; j++) for (int q = 0; q < x[L[j]].nd; q++) add(&busy, x[L[j]].d[q].u, x[L[j]].d[q].n);
 			for (int q = 0; q < z->nd; q++) if (z->d[q].at == NOWHERE) free_ = 0;
 			for (j = m + 1; j < n; j++) {
-				const ins *y = &x[L[j]]; for (int q = 0; q < y->ns; q++) { const ref *r = &y->s[q]; if (!any(&left, r->u, r->n)) continue; for (unsigned u = r->u; u < (unsigned)r->u + r->n; u++) if (!has(&left, u)) free_ = 0; if (r->at == NOWHERE) free_ = 0; for (int c = 0; c < y->ns; c++) if (y->s[c].at == r->at && !any(&left, y->s[c].u, y->s[c].n)) free_ = 0; }
+				const ins *y = &x[L[j]]; for (int q = 0; q < y->ns; q++) { const ref *r = &y->s[q]; if (!any(&left, r->u, r->n)) continue; if (r->u < GPRS) { full |= !r->half; half |= r->half; } for (unsigned u = r->u; u < (unsigned)r->u + r->n; u++) if (!has(&left, u)) free_ = 0; if (r->at == NOWHERE) free_ = 0; for (int c = 0; c < y->ns; c++) if (y->s[c].at == r->at && !any(&left, y->s[c].u, y->s[c].n)) free_ = 0; }
 				for (int q = 0; q < y->nd; q++) del(&left, y->d[q].u, y->d[q].n);
 				uint64_t o = 0; for (int q = 0; q < UNITS / 64; q++) o |= left.w[q]; if (!o) { if (y->rpt || y->cat > 4) for (int q = 0; q < y->nd; q++) add(&lastd, y->d[q].u, y->d[q].n); break; }	/* read for the last time at j or before; what j writes comes after its reads, except with repeat */
 				for (int q = 0; q < y->nd; q++) add(&busy, y->d[q].u, y->d[q].n);
 			}
 			for (unsigned u = lo; u < hi; u++) if (has(&left, u) && (has(&g->live[b], u) || has(&l->more[b], u))) free_ = 0;	/* read behind b as well: it has to stay where it is */
-			int32_t bl = i; int best = 0, found = 0, step = full ? 2 : 1, from = free_ ? (pred ? (int)P0 : (int)(lo % (unsigned)step)) : (int)lo, to = free_ ? (pred ? (int)P0 + 4 : full || g->top < 192 ? (int)g->top : 192) : (int)hi;
+			int lim = pred ? (int)P0 + 4 : full && half ? (int)(g->ftop < g->htop ? g->ftop : g->htop) : full ? (int)g->ftop : (int)g->htop;
+			int32_t bl = i; int best = 0, found = 0, step = full ? 2 : 1, from = free_ ? (pred ? (int)P0 : (int)(lo % (unsigned)step)) : (int)lo, to = free_ ? lim : (int)hi;
 			for (int r = from; r + (int)(hi - lo) <= to; r += step) {
 				int32_t la = -1; int ok = 1; for (unsigned u = lo; ok && u < hi; u++) { if (!has(&D, u)) continue; unsigned v = u + (unsigned)r - lo; int own = r == (int)lo && once && !has(&rd, v) && !has(&wr, v) && !has(&before, v);	/* own: z itself is the last one to read the old value there */
 					if ((has(&g->live[a], v) && !own) || has(&l->more[a], v) || has(&busy, v) || (r != (int)lo && has(&lastd, v)) || (far && has(&wr, v)) || l->last[v] >= i) ok = 0; else if (l->last[v] > la) la = l->last[v]; }
@@ -1027,7 +1031,7 @@ static int follow(const pair *c, int k, int depth, const nm *va, const nm *vb)
 static int by_place(const void *a, const void *b) { int x = ((const early *)a)->now, y = ((const early *)b)->now; return x < y ? -1 : x > y; }
 static int same(const prog *a, const prog *b, const int32_t *from, lists *l)
 {
-	if (a->nb != b->nb || b->top > a->top) return 0; nm *v = malloc(sizeof *v * UNITS * 2); int32_t *now = malloc((size_t)a->n * sizeof *now); int ok = v && now; const pair c = { a, b, from, l->from1, l, now };
+	if (a->nb != b->nb || b->ftop > a->ftop || b->htop > a->htop) return 0; nm *v = malloc(sizeof *v * UNITS * 2); int32_t *now = malloc((size_t)a->n * sizeof *now); int ok = v && now; const pair c = { a, b, from, l->from1, l, now };
 	if (ok && l->ne) { for (int i = 0; i < a->n; i++) now[i] = -1; for (int i = b->first; i < b->n; i++) if (from[i] >= 0) now[from[i]] = i; for (int j = 0; j < l->ne; j++) if ((l->e[j].now = now[l->e[j].id]) < 0) ok = 0; qsort(l->e, (size_t)l->ne, sizeof *l->e, by_place); }
 	for (int k = 0; ok && k < a->nb; k++) {
 		if (k && l->from1[k]) continue; nm *w = v + UNITS; for (unsigned u = 0; u < UNITS; u++) w[u] = v[u] = unknown(7, u); if (l->ne) ahead(&c, k, w);
@@ -1055,13 +1059,13 @@ static void improve(prog *g, int k, lists *l, desk *d, int rounds, state *S)
 	int32_t work = 0; for (int i = 0; i < m; i++) work += g->x[best[i]].rpt + 1; if (m < 3 || (c0 <= work && !s0)) { *S = T; return; }	/* nothing to gain */
 	memcpy(d->id, best, (size_t)m * sizeof *d->id); for (int i = 0; i < m; i++) d->keep[i] = g->x[best[i]]; d->out = g->live[k]; merge(&d->out, &l->more[k]);
 	for (int round = 0; round <= rounds && (c0 > work || s0); round++) {
-		if (round && !spread(g->x, d->id, m, &d->out, g->top)) break;
+		if (round && !spread(g->x, d->id, m, &d->out, g->top, g->ftop, g->htop)) break;
 		state U = *S; if (arrange(g, d->id, m, &U, &d->g, d->new) < 0) break; U = *S; int32_t c1 = walk(g, d->new, m, jp, &U, NULL, &w), s1 = stalls(g, d->new, m, *S);
 		if (3 * c1 + s1 < 3 * c0 + s0) { c0 = c1; s0 = s1; T = U; memcpy(best, d->new, (size_t)m * sizeof *best); for (int i = 0; i < m; i++) d->keep[i] = g->x[best[i]]; }
 		memcpy(d->id, d->new, (size_t)m * sizeof *d->id);
 	}
 	for (int i = 0; i < m; i++) g->x[best[i]] = d->keep[i];
-	if (d->weave && (c0 > work || s0) && weave(g->x, best, m, S, &d->out, g->top, &d->g, d->new, d->other)) {
+	if (d->weave && (c0 > work || s0) && weave(g->x, best, m, S, &d->out, g->top, g->ftop, g->htop, &d->g, d->new, d->other)) {
 		for (int i = 0; i < m; i++) d->id[i] = best[i], d->keep[i] = g->x[best[i]]; for (int i = 0; i < m; i++) g->x[d->id[i]] = d->other[i], d->new[i] = d->id[d->new[i]];
 		state U = *S; int32_t c1 = walk(g, d->new, m, jp, &U, NULL, &w), s1 = stalls(g, d->new, m, *S);
 		if (3 * c1 + s1 < 3 * c0 + s0) { T = U; memcpy(best, d->new, (size_t)m * sizeof *best); } else for (int i = 0; i < m; i++) g->x[d->id[i]] = d->keep[i];
