@@ -6,7 +6,7 @@ ST="${SHADER_TOOLS:-/media/davixpeng/500/claude/prebuilts/android-ndk-r27c/shade
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-for name in fullscreen.vert midflow.comp warp.frag sgsr_rgba.frag copy.frag; do
+for name in fullscreen.vert fast_down.comp fast_hud.comp fast_cut.comp midflow.comp warp.frag sgsr_rgba.frag copy.frag; do
   "$ST/glslc" --target-env=vulkan1.3 -O "$DIR/$name" -o "$TMP/$name.spv"
   "$ST/spirv-val" --target-env vulkan1.3 "$TMP/$name.spv"
 done
@@ -16,6 +16,9 @@ import struct, sys, os
 tmp, out = sys.argv[1], sys.argv[2]
 items = [
   ("fullscreen.vert.spv", "kFullscreenVertSpv"),
+  ("fast_down.comp.spv", "kFastDownCompSpv"),
+  ("fast_hud.comp.spv", "kFastHudCompSpv"),
+  ("fast_cut.comp.spv", "kFastCutCompSpv"),
   ("midflow.comp.spv", "kMidFlowCompSpv"),
   ("warp.frag.spv", "kWarpFragSpv"),
   ("sgsr_rgba.frag.spv", "kSgsrRgbaFragSpv"),

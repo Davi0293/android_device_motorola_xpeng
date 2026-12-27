@@ -1,14 +1,26 @@
 #version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 // SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
-// Phase-specific midpoint flow refinement & disocclusion/HUD-edge classifier at flow resolution.
-// Driven by ZeroFG 1.3.0 bidirectional DIS optical flow (https://github.com/ZeroFGLabs/ZeroFG).
+// Compact, I-cache-friendly fp16 midpoint flow refinement, disocclusion/breakdown classifier, scene-cut, and HUD S.H.I.E.L.D. baking.
+// Handles c_cut here at flow res (41K threads) so warp.frag needs ZERO SSBOs and enables Adreno hardware texture prefetch!
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = 0, binding = 0) uniform sampler2D flowT0; // rg = F01 (level px), b = lumaA (0..255)
 layout(set = 0, binding = 1) uniform sampler2D flowT1; // rg = F10 (level px), b = lumaB (0..255)
-layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D outMid;
-layout(set = 0, binding = 3, r8) uniform writeonly image2D outFail;
+layout(set = 0, binding = 2, rg16f) uniform writeonly image2D outMid;  // rg = bestM (level px)
+layout(set = 0, binding = 3, rgba8) uniform writeonly image2D outAux;  // r = blendT, g = flowFail, b = hudW, a = stillText
+layout(std430, set = 0, binding = 4) readonly buffer HudBuf {
+  float dens[];
+};
+layout(std430, set = 0, binding = 5) readonly buffer CleanBuf {
+  uvec4 c_args;
+  uint c_count;
+  uint c_pad[3];
+  uint c_corr[6];
+  int c_cut;
+  uint c_pad2;
+};
 
 layout(push_constant) uniform Push {
   int flowW, flowH;
@@ -16,150 +28,171 @@ layout(push_constant) uniform Push {
   float t;
   int flags; // bit 0: occ weight, bit 1: wide neighbors (r2)
   float occScale;
+  int hudCW, hudCH;
 } pc;
 
 const vec2 kTap[5] = vec2[5](vec2(0.0), vec2(-1.04, -0.4), vec2(0.4, -1.04), vec2(1.04, 0.4), vec2(-0.4, 1.04));
 
-vec2 f01At(vec2 q, vec2 invF) {
-  return textureLod(flowT0, (q + 0.5) * invF, 0.0).rg;
-}
-vec2 f10At(vec2 q, vec2 invF) {
-  return textureLod(flowT1, (q + 0.5) * invF, 0.0).rg;
+f16vec2 f01At(vec2 q, vec2 invF) { return f16vec2(textureLod(flowT0, (q + 0.5) * invF, 0.0).rg); }
+f16vec2 f10At(vec2 q, vec2 invF) { return f16vec2(textureLod(flowT1, (q + 0.5) * invF, 0.0).rg); }
+
+float16_t bakeHudWeight(ivec2 g) {
+  int CW = pc.hudCW, CH = pc.hudCH;
+  if (CW <= 0 || CH <= 0) return 0.0hf;
+  int n = CW * CH;
+  if (pc.scale <= 4) {
+    ivec2 c = min(g, ivec2(CW - 1, CH - 1));
+    return clamp(float16_t(dens[n + c.y * CW + c.x]), 0.0hf, 1.0hf);
+  }
+  ivec2 c0 = min(g * 2, ivec2(CW - 1, CH - 1));
+  ivec2 c1 = min(c0 + 1, ivec2(CW - 1, CH - 1));
+  float16_t w00 = float16_t(dens[n + c0.y * CW + c0.x]);
+  float16_t w10 = float16_t(dens[n + c0.y * CW + c1.x]);
+  float16_t w01 = float16_t(dens[n + c1.y * CW + c0.x]);
+  float16_t w11 = float16_t(dens[n + c1.y * CW + c1.x]);
+  return clamp((w00 + w10 + w01 + w11) * 0.25hf, 0.0hf, 1.0hf);
 }
 
 void main() {
   ivec2 g = ivec2(gl_GlobalInvocationID.xy);
   if (g.x >= pc.flowW || g.y >= pc.flowH) return;
 
+  // Scene cut: encode sentinel flow (16384.0 in RG16F) so warp.frag outputs exact nearest real frame with ZERO SSBOs!
+  if (c_cut != 0) {
+    imageStore(outMid, g, vec4(16384.0, 0.0, 0.0, 0.0));
+    imageStore(outAux, g, vec4(pc.t < 0.5 ? 0.0 : 1.0, 0.0, 0.0, 0.0));
+    return;
+  }
+
   vec2 q = vec2(g);
   vec2 fsz = vec2(pc.flowW, pc.flowH);
   vec2 invF = 1.0 / fsz;
-  float sc = float(pc.scale);
   float t = pc.t;
+  float16_t th = float16_t(t);
+  float16_t omt = 1.0hf - th;
 
-  vec2 f0 = texelFetch(flowT0, g, 0).rg;
-  vec2 f1 = texelFetch(flowT1, g, 0).rg;
-  vec2 m0 = (1.0 - t) * f0 - t * f1;
-
-  vec2 cand[14];
-  int nc = 0;
-  cand[nc++] = m0;
-  cand[nc++] = f0;
-  cand[nc++] = -f1;
-  // Self-advected candidates track fast foreground motion to its position at time t
-  cand[nc++] = f01At(q - t * f0, invF);
-  cand[nc++] = -f10At(q + (1.0 - t) * f1, invF);
-  float r1 = sc >= 8.0 ? 2.5 : 4.0;
-  const vec2 dirs[4] = vec2[4](vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1));
-  for (int k = 0; k < 4; ++k) {
-    vec2 p1 = q + dirs[k] * r1;
-    cand[nc++] = (1.0 - t) * f01At(p1, invF) - t * f10At(p1, invF);
-  }
-  if ((pc.flags & 2) != 0) {
-    float r2 = sc >= 8.0 ? 5.0 : 9.0;
-    for (int k = 0; k < 4; ++k) {
-      vec2 p2 = q + dirs[k] * r2;
-      cand[nc++] = (1.0 - t) * f01At(p2, invF) - t * f10At(p2, invF);
-    }
-  }
-  int zeroIdx = nc;
-  cand[nc++] = vec2(0.0);
+  f16vec2 f0 = f16vec2(texelFetch(flowT0, g, 0).rg);
+  f16vec2 f1 = f16vec2(texelFetch(flowT1, g, 0).rg);
+  f16vec2 m0 = omt * f0 - th * f1;
 
   vec2 loLim = min(q, vec2(1.5));
   vec2 hiLim = max(q, fsz - 2.5);
-  vec2 bestM = m0;
-  float bestScore = 1e9;
-  float bestSad = 1.0;
-  float stillSad = 1.0;
-  float contrast = 0.0;
 
-  for (int i = 0; i < nc; ++i) {
-    vec2 m = cand[i];
-    if (i > 0 && i != zeroIdx) {
-      bool dup = false;
-      for (int j = 0; j < i; ++j) {
-        vec2 dd = m - cand[j];
-        if (dot(dd, dd) < 0.12) { dup = true; break; }
+  // 1. Evaluate zero motion first (stillSad + true local contrast for stillText guard)
+  float16_t stillSad = 0.0hf;
+  float16_t loA = 255.0hf, hiA = 0.0hf, loB = 255.0hf, hiB = 0.0hf;
+  for (int k = 0; k < 5; ++k) {
+    vec2 uv = (q + kTap[k] + 0.5) * invF;
+    float16_t ya = float16_t(textureLod(flowT0, uv, 0.0).b);
+    float16_t yb = float16_t(textureLod(flowT1, uv, 0.0).b);
+    stillSad += abs(ya - yb);
+    loA = min(loA, ya); hiA = max(hiA, ya);
+    loB = min(loB, yb); hiB = max(hiB, yb);
+  }
+  stillSad *= float16_t(0.2 / 255.0);
+  float16_t contrast = min(hiA - loA, hiB - loB) * float16_t(1.0 / 255.0);
+  float16_t stillText = smoothstep(0.04hf, 0.10hf, contrast - 1.5hf * stillSad);
+
+  f16vec2 bestM = f16vec2(0.0hf);
+  float16_t bestSad = stillSad;
+  float16_t bestScore = stillSad + 0.001hf;
+
+  if (dot(m0, m0) >= 0.04hf || stillSad >= 0.012hf) {
+    float r1 = pc.scale >= 8 ? 2.5 : 4.0;
+    float r2 = pc.scale >= 8 ? 5.0 : 9.0;
+    const vec2 dirs[4] = vec2[4](vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1));
+
+    int maxIter = (pc.flags & 2) != 0 ? 13 : 9;
+    for (int i = 0; i < maxIter; ++i) {
+      if (i == 5 && bestSad <= 0.018hf) break;
+      if (i == 9 && bestSad <= 0.045hf) break;
+
+      f16vec2 m;
+      float16_t penBase;
+      if (i == 0) { m = m0; penBase = 0.0hf; }
+      else if (i == 1) { m = f0; penBase = 0.002hf; }
+      else if (i == 2) { m = -f1; penBase = 0.002hf; }
+      else if (i == 3) { m = f01At(q - t * vec2(f0), invF); penBase = 0.004hf; }
+      else if (i == 4) { m = -f10At(q + (1.0 - t) * vec2(f1), invF); penBase = 0.004hf; }
+      else if (i < 9) {
+        vec2 p1 = q + dirs[i - 5] * r1;
+        m = omt * f01At(p1, invF) - th * f10At(p1, invF);
+        penBase = 0.007hf;
+      } else {
+        vec2 p2 = q + dirs[i - 9] * r2;
+        m = omt * f01At(p2, invF) - th * f10At(p2, invF);
+        penBase = 0.007hf;
       }
-      if (dup) continue;
-    }
 
-    vec2 qa = q - t * m;
-    vec2 qb = q + (1.0 - t) * m;
-    vec2 back = clamp(qa, loLim, hiLim) - qa + clamp(qb, loLim, hiLim) - qb;
-    bool oob = any(notEqual(back, vec2(0.0)));
-    qa += back;
-    qb += back;
-
-    float sad = 0.0;
-    float loA = 1.0, hiA = 0.0, loB = 1.0, hiB = 0.0;
-    for (int k = 0; k < 5; ++k) {
-      vec2 o = kTap[k];
-      float ya = textureLod(flowT0, (qa + o + 0.5) * invF, 0.0).b * (1.0 / 255.0);
-      float yb = textureLod(flowT1, (qb + o + 0.5) * invF, 0.0).b * (1.0 / 255.0);
-      sad += abs(ya - yb);
-      if (i == zeroIdx) {
-        loA = min(loA, ya); hiA = max(loA, ya);
-        loB = min(loB, yb); hiB = max(loB, yb);
+      if (i > 0) {
+        f16vec2 dd = m - bestM;
+        if (dot(dd, dd) < 0.14hf) continue;
       }
-    }
-    sad *= 0.2;
 
-    if (i == zeroIdx) {
-      stillSad = sad;
-      contrast = min(hiA - loA, hiB - loB);
-    }
+      vec2 mf = vec2(m);
+      vec2 qa = q - t * mf;
+      vec2 qb = q + (1.0 - t) * mf;
+      vec2 back = clamp(qa, loLim, hiLim) - qa + clamp(qb, loLim, hiLim) - qb;
+      float16_t pen = penBase + (any(notEqual(back, vec2(0.0))) ? 0.015hf : 0.0hf);
+      qa += back;
+      qb += back;
 
-    float pen = (i == 0 ? 0.0 : i <= 2 ? 0.002 : i <= 4 ? 0.004 : i == zeroIdx ? 0.001 : 0.007);
-    if (oob) pen += 0.015;
-    float score = sad + pen;
-    if (score < bestScore) {
-      bestScore = score;
-      bestSad = sad;
-      bestM = m;
+      float16_t sad = 0.0hf;
+      for (int k = 0; k < 5; ++k) {
+        vec2 o = kTap[k];
+        float16_t ya = float16_t(textureLod(flowT0, (qa + o + 0.5) * invF, 0.0).b);
+        float16_t yb = float16_t(textureLod(flowT1, (qb + o + 0.5) * invF, 0.0).b);
+        sad += abs(ya - yb);
+      }
+      sad *= float16_t(0.2 / 255.0);
+      float16_t score = sad + pen;
+      if (score < bestScore) {
+        bestScore = score;
+        bestSad = sad;
+        bestM = m;
+      }
     }
   }
 
-  float blendT = t;
-  float flowFail = 0.0;
+  float16_t blendT = th;
+  float16_t flowFail = 0.0hf;
   {
-    vec2 qa = q - t * bestM;
-    vec2 qb = q + (1.0 - t) * bestM;
+    vec2 bm = vec2(bestM);
+    vec2 qa = q - t * bm;
+    vec2 qb = q + (1.0 - t) * bm;
     bool inA = all(greaterThanEqual(qa, vec2(-0.5))) && all(lessThanEqual(qa, fsz - 0.5));
     bool inB = all(greaterThanEqual(qb, vec2(-0.5))) && all(lessThanEqual(qb, fsz - 0.5));
     if (inA && !inB) {
-      if ((pc.flags & 1) != 0) blendT = 0.0;
-      float ea = length(f01At(qa, invF) - bestM);
-      flowFail = smoothstep(2.0, 5.0, ea);
+      if ((pc.flags & 1) != 0) blendT = 0.0hf;
+      float16_t ea = length(f01At(qa, invF) - bestM);
+      flowFail = smoothstep(2.0hf, 5.0hf, ea);
     } else if (!inA && inB) {
-      if ((pc.flags & 1) != 0) blendT = 1.0;
-      float eb = length(f10At(qb, invF) + bestM);
-      flowFail = smoothstep(2.0, 5.0, eb);
+      if ((pc.flags & 1) != 0) blendT = 1.0hf;
+      float16_t eb = length(f10At(qb, invF) + bestM);
+      flowFail = smoothstep(2.0hf, 5.0hf, eb);
     } else if (inA && inB) {
-      float ea = length(f01At(qa, invF) - bestM);
-      float eb = length(f10At(qb, invF) + bestM);
+      float16_t ea = length(f01At(qa, invF) - bestM);
+      float16_t eb = length(f10At(qb, invF) + bestM);
       if ((pc.flags & 1) != 0) {
-        float s2 = max(pc.occScale * pc.occScale, 0.25);
-        float asym = abs(ea - eb);
-        float gate = smoothstep(0.5, 2.0, asym) * (1.0 - smoothstep(1.0, 3.0, min(ea, eb)));
-        float wa = (1.0 - t) * (exp(-ea * ea / s2) + 0.05);
-        float wb = t * (exp(-eb * eb / s2) + 0.05);
-        float occT = wb / max(wa + wb, 1e-5);
-        blendT = mix(t, occT, gate);
+        float16_t s2 = max(float16_t(pc.occScale * pc.occScale), 0.25hf);
+        float16_t asym = abs(ea - eb);
+        float16_t gate = smoothstep(0.5hf, 2.0hf, asym) * (1.0hf - smoothstep(1.0hf, 3.0hf, min(ea, eb)));
+        float16_t wa = omt * (exp(-ea * ea / s2) + 0.05hf);
+        float16_t wb = th * (exp(-eb * eb / s2) + 0.05hf);
+        float16_t occT = wb / max(wa + wb, 1e-4hf);
+        blendT = mix(th, occT, gate);
       }
-      // Forward-backward flow breakdown detector (whip-pans, camera snaps, untrackable fast motion):
-      // Smooth motion or clean single-sided disocclusion has min(ea, eb) small -> flowFail = 0.
-      float minErr = min(ea, eb);
-      float loopFail = smoothstep(1.5, 4.5, minErr);
-      float sadFail = smoothstep(0.08, 0.20, bestSad) * smoothstep(0.5, 1.8, minErr);
-      float hardSad = smoothstep(0.18, 0.32, bestSad);
-      flowFail = clamp(max(max(loopFail, sadFail), hardSad), 0.0, 1.0);
+      float16_t minErr = min(ea, eb);
+      float16_t loopFail = smoothstep(1.5hf, 4.5hf, minErr);
+      float16_t sadFail = smoothstep(0.08hf, 0.20hf, bestSad) * smoothstep(0.5hf, 1.8hf, minErr);
+      float16_t hardSad = smoothstep(0.18hf, 0.32hf, bestSad);
+      flowFail = clamp(max(max(loopFail, sadFail), hardSad), 0.0hf, 1.0hf);
     } else {
-      flowFail = 1.0;
+      flowFail = 1.0hf;
     }
   }
 
-  float stillText = smoothstep(0.04, 0.10, contrast - 1.5 * stillSad);
-  imageStore(outMid, g, vec4(bestM, blendT, stillText));
-  imageStore(outFail, g, vec4(flowFail, 0.0, 0.0, 1.0));
+  float16_t hudW = bakeHudWeight(g);
+  imageStore(outMid, g, vec4(vec2(bestM), 0.0, 0.0));
+  imageStore(outAux, g, vec4(float(clamp(blendT, 0.0hf, 1.0hf)), float(flowFail), float(hudW), float(stillText)));
 }

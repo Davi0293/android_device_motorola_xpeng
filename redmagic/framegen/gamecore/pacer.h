@@ -128,11 +128,15 @@ class LowLatencyPacer {
     int64_t period = clk.valid ? clk.periodNs : 8'333'333LL;
     if (period < 5'000'000LL) period = 6'944'444LL;
 
-    // Fixed even mode for tests (debug.framegen.off & 1)
-    constexpr int64_t kSfMarginNs = 5'000'000LL;  // SF compose deadline (~3.5ms) + p95 GPU jitter (~1.5ms)
+    // SurfaceFlinger's early compose deadline on Moto g200 (measured via dumpsys SurfaceFlinger):
+    //   120 Hz (8.35 ms period): GL early SF duration = 10.33 ms, early SF duration = 12.33 ms
+    //    90 Hz (11.14 ms period): GL early SF duration = 13.11 ms, early SF duration = 15.11 ms
+    // Using period + 4.5 ms beats SF's commit deadline across 60/90/120/144 Hz so S_1 never misses its target vsync
+    // and collides with R_B on the next vsync (which caused SF to drop S_1 and display 79-80 fps instead of locked 120).
+    const int64_t sfMarginNs = period + 4'500'000LL;
     if (offFlags & 1) {
       int n = std::clamp(maxGenLevel + 1, 1, kMaxOutPerGame);
-      int64_t base = nextVsyncAfter(arrivedNs + int64_t(genCostNs_) + kSfMarginNs, clk, period);
+      int64_t base = nextVsyncAfter(arrivedNs + int64_t(genCostNs_) + sfMarginNs, clk, period);
       if (lastQueuedNs_ > 0 && base < lastQueuedNs_ + period) base = lastQueuedNs_ + period;
       out.count = n;
       for (int i = 0; i < n; ++i) {
@@ -143,9 +147,9 @@ class LowLatencyPacer {
       return out;
     }
 
-    // Earliest vsync where S_1 will be GPU-ready before SF's compose deadline (kSfMarginNs)
-    int cushion = getPropInt("debug.framegen.cushion", 0);  // 0 = ultra-low latency, 1 = +1 vsync cushion
-    int64_t readyEst = arrivedNs + int64_t(genCostNs_) + kSfMarginNs + int64_t(cushion) * period;
+    // Earliest vsync where S_1 will be GPU-ready before SF's commit deadline (sfMarginNs)
+    int cushion = getPropInt("debug.framegen.cushion", 0);
+    int64_t readyEst = arrivedNs + int64_t(genCostNs_) + sfMarginNs + int64_t(cushion) * period;
     int64_t firstV = nextVsyncAfter(readyEst, clk, period);
 
     // Keep strictly monotonic vsync slots relative to previous queued batch
@@ -156,8 +160,8 @@ class LowLatencyPacer {
       if (firstV < minNext) firstV = minNext;
     }
 
-    // STRICT LATENCY CAP: never let SF queue grow past ~1 game interval + 1.5 vsyncs (prevents FIFO pileup!)
-    int64_t maxAhead = std::max(int64_t(intervalNs_), 2 * period) + (period * 3) / 2 + int64_t(cushion) * period;
+    // STRICT LATENCY CAP: never let SF queue grow past ~1 game interval + SF commit pipeline + 1 vsync
+    int64_t maxAhead = std::max(int64_t(intervalNs_), 2 * period) + sfMarginNs + period + int64_t(cushion) * period;
     if (firstV - arrivedNs > maxAhead) {
       // We fell behind (GPU spike / thermal drop): emit Real B immediately and re-anchor!
       dropped_++;
@@ -190,7 +194,7 @@ class LowLatencyPacer {
     whole_ = isWhole;
 
     // Expected arrival of NEXT game frame + its first-frame readiness
-    int64_t nextExpectedReady = arrivedNs + int64_t(intervalNs_) + int64_t(genCostNs_) + kSfMarginNs + int64_t(cushion) * period;
+    int64_t nextExpectedReady = arrivedNs + int64_t(intervalNs_) + int64_t(genCostNs_) + sfMarginNs + int64_t(cushion) * period;
 
     if (isWhole) {
       int n = std::clamp(int(whole), 1, maxTotal);

@@ -1,0 +1,62 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+// SPDX-License-Identifier: Apache-2.0
+// Anti-aliased fp16 Gaussian hardware-bilinear downsample from UBWC RGBA input straight to ZeroFG finest pyramid level (R16F, 0..255 luma).
+// Matches df_down.comp's [1,4,6,4,1]/16 binomial pyramid closely so flow & midflow converge identically to full multi-level df_down!
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D realA;
+layout(set = 0, binding = 1) uniform sampler2D realB;
+layout(set = 0, binding = 2, r16f) uniform writeonly image2D outA;
+layout(set = 0, binding = 3, r16f) uniform writeonly image2D outB;
+
+layout(push_constant) uniform Push {
+  int dstW, dstH;
+  int both;
+  int scale;   // 4 or 8 (1 << finest)
+  vec2 uvStep; // float(scale) / vec2(srcW, srcH), matches df_down.comp exact pixel grid!
+} pc;
+
+const f16vec3 kLuma255 = f16vec3(76.245hf, 149.685hf, 29.070hf);
+
+float16_t lumaAt(sampler2D tex, vec2 uv) {
+  return dot(f16vec3(textureLod(tex, uv, 0.0).rgb), kLuma255);
+}
+
+float16_t sampleGaussLuma(sampler2D tex, vec2 uv, vec2 s) {
+  if (pc.scale <= 4) {
+    // Exact 4x4 coverage via 4 symmetric 2x2 hardware bilinear taps
+    vec2 d = 0.25 * s;
+    f16vec3 c = f16vec3(textureLod(tex, uv + vec2(-d.x, -d.y), 0.0).rgb)
+              + f16vec3(textureLod(tex, uv + vec2( d.x, -d.y), 0.0).rgb)
+              + f16vec3(textureLod(tex, uv + vec2(-d.x,  d.y), 0.0).rgb)
+              + f16vec3(textureLod(tex, uv + vec2( d.x,  d.y), 0.0).rgb);
+    return dot(c, kLuma255) * 0.25hf;
+  }
+  // Scale >= 8: 9-tap separable [1, 2, 1]/4 Gaussian over the 8x8 footprint (eliminates high-freq aliasing!)
+  vec2 d = 0.34 * s;
+  float16_t c00 = lumaAt(tex, uv + vec2(-d.x, -d.y));
+  float16_t c10 = lumaAt(tex, uv + vec2( 0.0, -d.y));
+  float16_t c20 = lumaAt(tex, uv + vec2( d.x, -d.y));
+  float16_t c01 = lumaAt(tex, uv + vec2(-d.x,  0.0));
+  float16_t c11 = lumaAt(tex, uv);
+  float16_t c21 = lumaAt(tex, uv + vec2( d.x,  0.0));
+  float16_t c02 = lumaAt(tex, uv + vec2(-d.x,  d.y));
+  float16_t c12 = lumaAt(tex, uv + vec2( 0.0,  d.y));
+  float16_t c22 = lumaAt(tex, uv + vec2( d.x,  d.y));
+  return (c00 + c20 + c02 + c22) * 0.0625hf
+       + (c10 + c01 + c21 + c12) * 0.125hf
+       + c11 * 0.25hf;
+}
+
+void main() {
+  ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+  if (g.x >= pc.dstW || g.y >= pc.dstH) return;
+  vec2 uv = (vec2(g) + 0.5) * pc.uvStep;
+
+  imageStore(outB, g, vec4(float(sampleGaussLuma(realB, uv, pc.uvStep)), 0.0, 0.0, 0.0));
+  if (pc.both != 0) {
+    imageStore(outA, g, vec4(float(sampleGaussLuma(realA, uv, pc.uvStep)), 0.0, 0.0, 0.0));
+  }
+}

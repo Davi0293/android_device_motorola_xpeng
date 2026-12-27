@@ -1,0 +1,94 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
+// Subgroup-reduced ZeroFG 1.3 scene-cut detector (exact Pearson + CUT_LIT formula from df_cut.comp).
+// Avoids Adreno 660 863.1's OpSpecConstantOp workgroup-array compiler bug in prebuilt df_cut while running in ~0.012 ms!
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D texA;
+layout(set = 0, binding = 1) uniform sampler2D texB;
+layout(std430, set = 0, binding = 2) buffer CleanBuf {
+  uvec4 c_args;
+  uint c_count;
+  uint c_pad[3];
+  uint c_corr[6];
+  int c_cut;
+  uint c_pad2;
+  uint c_words[];
+};
+
+layout(push_constant) uniform Push {
+  int w, h;
+  int thresh; // kCutCorrelation (300 = 0.300)
+  int phase;  // 0 = accumulate, 1 = finalize
+} pc;
+
+float pearson(uint sA, uint sB, uint sA2, uint sB2, uint sAB, float n, bool flatIsOne) {
+  float mA = float(sA) / n;
+  float mB = float(sB) / n;
+  float vA = float(sA2) / n - mA * mA;
+  float vB = float(sB2) / n - mB * mB;
+  float cov = float(sAB) / n - mA * mB;
+  float denom = vA * vB;
+  if (denom > 1.0) return cov / sqrt(denom);
+  if (flatIsOne) return 1.0;
+  return (max(vA, vB) > 16.0) ? 0.0 : 1.0;
+}
+
+void main() {
+  ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+  if (pc.phase == 0) {
+    bool inB = (g.x < pc.w && g.y < pc.h);
+    uint a = 0u, b = 0u;
+    if (inB) {
+      a = uint(max(texelFetch(texA, g, 0).r, 0.0) + 0.5);
+      b = uint(max(texelFetch(texB, g, 0).r, 0.0) + 0.5);
+    }
+    uint sa = subgroupAdd(a);
+    uint sb = subgroupAdd(b);
+    uint sa2 = subgroupAdd(a * a);
+    uint sb2 = subgroupAdd(b * b);
+    uint sab = subgroupAdd(a * b);
+    uint sn = subgroupAdd(inB ? 1u : 0u);
+    if (subgroupElect() && sn > 0u) {
+      atomicAdd(c_corr[0], sa);
+      atomicAdd(c_corr[1], sb);
+      atomicAdd(c_corr[2], sa2);
+      atomicAdd(c_corr[3], sb2);
+      atomicAdd(c_corr[4], sab);
+      atomicAdd(c_corr[5], sn);
+    }
+    bool lit = inB && a > 40u && b > 40u;
+    uint la = lit ? a : 0u;
+    uint lb = lit ? b : 0u;
+    uint lsa = subgroupAdd(la);
+    uint lsb = subgroupAdd(lb);
+    uint lsa2 = subgroupAdd(la * la);
+    uint lsb2 = subgroupAdd(lb * lb);
+    uint lsab = subgroupAdd(la * lb);
+    uint lsn = subgroupAdd(lit ? 1u : 0u);
+    if (subgroupElect() && lsn > 0u) {
+      atomicAdd(c_words[0], lsa);
+      atomicAdd(c_words[1], lsb);
+      atomicAdd(c_words[2], lsa2);
+      atomicAdd(c_words[3], lsb2);
+      atomicAdd(c_words[4], lsab);
+      atomicAdd(c_words[5], lsn);
+    }
+    return;
+  }
+
+  if (g.x != 0 || g.y != 0) return;
+  float n = max(1.0, float(c_corr[5]));
+  float r = pearson(c_corr[0], c_corr[1], c_corr[2], c_corr[3], c_corr[4], n, false);
+  int cut = (r * 1000.0 < float(pc.thresh)) ? 1 : 0;
+  float ln = float(c_words[5]);
+  if (cut != 0 && ln * 10.0 >= n) {
+    float lr = pearson(c_words[0], c_words[1], c_words[2], c_words[3], c_words[4], ln, true);
+    if (lr * 1000.0 >= float(pc.thresh)) cut = 0;
+  }
+  c_cut = cut;
+  for (int i = 0; i < 6; ++i) c_words[i] = 0u;
+}

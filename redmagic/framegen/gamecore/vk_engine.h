@@ -102,6 +102,7 @@ class VkEngine {
 
   bool createPipelines();
   bool createInternalImages(uint32_t flowW, uint32_t flowH, uint32_t inW, uint32_t inH, bool needUpscale);
+  void updateStaticDescriptors();
   void destroyInternalImages();
   void freeCached(CachedAhb& c);
   void clearCache();
@@ -152,7 +153,7 @@ class VkEngine {
   zerofg::HybridFlowInfo flowInfo_{};
 
   InternalImg midImg_{};
-  InternalImg midFail_{};
+  InternalImg midAux_{};
   InternalImg warpTmp_{};
 
   uint32_t inW_ = 0, inH_ = 0, outW_ = 0, outH_ = 0;

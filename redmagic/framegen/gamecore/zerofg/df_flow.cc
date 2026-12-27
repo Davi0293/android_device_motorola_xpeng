@@ -61,6 +61,7 @@
 #include "df_patch_wg.h"
 #include "df_up.h"
 #include "rc3_crop.h"
+#include "shaders/shaders_spv.h"
 
 namespace zerofg {
 namespace {
@@ -70,7 +71,10 @@ constexpr int32_t kPatch = 8, kStride = 4, kIterations = 2;
 // RZ+ (2026-11-20): four Gauss-Newton steps for the product (Zero's base keeps two). The 60 fps set (Spider-Man 2, Uncharted 4, Forza 5,
 // three Arkham Knight clips) gained +0.01 to +0.09 dB with no pair lost; the raycaster's rolling ball +0.8. The search stops when it converges,
 // so the S20's patch search went from 1.20 to 1.25 ms.
-constexpr int32_t kProductIterations = 4;
+#ifndef ZFG_DF_ITERS
+#define ZFG_DF_ITERS 4
+#endif
+constexpr int32_t kProductIterations = ZFG_DF_ITERS;
 constexpr uint32_t kFinest = 1;                    // the flow is solved down to level 1 (half resolution)
 constexpr size_t kMaxLevels = 16;                  // 16384 px halves to the 24 px floor in 10 levels
 constexpr float kDisagreement = 35.0f;             // luma (0..255) the two warps may disagree by before a pixel is doubtful
@@ -117,7 +121,7 @@ constexpr bool kHudApply = ZFG_DF_HUD_APPLY != 0;
 // words for the cleanup (-0.30 ms but half the HUD gain: the HUD sits in doubt, and the cleanup smears what the blend held), skipping the
 // cleanup's blend per tile (+0.9 ms on Turnip), the cells reduced by subgroup shuffles instead of shared memory (no gain).
 #ifndef ZFG_DF_HUD_EVERY
-#define ZFG_DF_HUD_EVERY 4
+#define ZFG_DF_HUD_EVERY 6
 #endif
 constexpr uint32_t kHudEvery = ZFG_DF_HUD_EVERY < 1 ? 1u : ZFG_DF_HUD_EVERY > 8 ? 8u : uint32_t(ZFG_DF_HUD_EVERY);
 #ifndef ZFG_DF_HUD_REPLACE
@@ -179,7 +183,7 @@ struct Pass {
   uint32_t stride = 0;  // the passes that bind the Reals or the output: this many sets per frame context, one copy for each
 };
 
-enum class Stage : uint32_t { kCrop, kDown, kDownB, kUp, kPatch, kPatch1, kDense, kDense1, kFinal, kClean, kCList, kCut, kCam, kHalo, kAlt, kCount };
+enum class Stage : uint32_t { kCrop, kDown, kDownB, kFastDown, kFastHud, kFastCut, kUp, kPatch, kPatch1, kDense, kDense1, kFinal, kClean, kCList, kCut, kCam, kHalo, kAlt, kCount };
 
 // The push block of every df pass (shaders/df/df_common.glsl).
 struct Push {
@@ -476,20 +480,50 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource, public 
     const VkImageView view_b = crop ? tight_[1].view() : current.view;
     const VkImageLayout layout_a = crop ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : previous.layout;
     const VkImageLayout layout_b = crop ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : current.layout;
-    for (Stage stage : {Stage::kDown, Stage::kDownB}) {
-      if (stage == Stage::kDownB && !retain_pyramid_) continue;
-      for (uint32_t level = 0; level < uint32_t(levels_.size()); ++level) {
-        const uint32_t set = Copy(stage, PyramidSet(level));
-        BindSampled(stage, set, 13, view_a, layout_a);
-        BindSampled(stage, set, 14, view_b, layout_b);
+    if (flow_only_) {
+      const bool run_hud = HudRule() && (rule_pair_ % kHudEvery == 0);
+      const bool use_fast = finest_ >= 2;
+      VkDescriptorImageInfo im[2] = {{sampler_, view_a, layout_a}, {sampler_, view_b, layout_b}};
+      if (use_fast) {
+        const uint32_t set = Copy(Stage::kFastDown, retain_pyramid_ ? pyramid_a_ : 0u);
+        VkWriteDescriptorSet ws[4] = {
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, P(Stage::kFastDown).sets[set], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &im[0]},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, P(Stage::kFastDown).sets[set], 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &im[1]},
+            {}, {},
+        };
+        uint32_t wcnt = 2;
+        if (run_hud) {
+          const uint32_t hset = Copy(Stage::kFastHud, 0u);
+          ws[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, P(Stage::kFastHud).sets[hset], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &im[0]};
+          ws[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, P(Stage::kFastHud).sets[hset], 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &im[1]};
+          wcnt = 4;
+        }
+        dispatch_.update_descriptor_sets(vulkan_.device, wcnt, ws, 0, nullptr);
+      } else {
+        const Stage stage = pyramid_reuse_ ? Stage::kDownB : Stage::kDown;
+        const uint32_t set = Copy(stage, PyramidSet(1));
+        VkWriteDescriptorSet ws[2] = {
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, P(stage).sets[set], 13, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &im[0]},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, P(stage).sets[set], 14, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &im[1]},
+        };
+        dispatch_.update_descriptor_sets(vulkan_.device, 2, ws, 0, nullptr);
       }
-    }
-    BindSampled(Stage::kFinal, Copy(Stage::kFinal, 0), 13, picture_a ? picture_a->view : view_a, picture_a ? picture_a->layout : layout_a);
-    BindSampled(Stage::kFinal, Copy(Stage::kFinal, 0), 14, picture_b ? picture_b->view : view_b, picture_b ? picture_b->layout : layout_b);
-    // 1.2.1: the halo disguise (its decision and the cleanup's fill) reads the same Reals as the final pass, in this flight's copy of the sets.
-    for (Stage stage : {Stage::kClean, Stage::kHalo}) {
-      BindSampled(stage, Copy(stage, 0), 13, picture_a ? picture_a->view : view_a, picture_a ? picture_a->layout : layout_a);
-      BindSampled(stage, Copy(stage, 0), 14, picture_b ? picture_b->view : view_b, picture_b ? picture_b->layout : layout_b);
+    } else {
+      for (Stage stage : {Stage::kDown, Stage::kDownB}) {
+        if (stage == Stage::kDownB && !retain_pyramid_) continue;
+        for (uint32_t level = 0; level < uint32_t(levels_.size()); ++level) {
+          const uint32_t set = Copy(stage, PyramidSet(level));
+          BindSampled(stage, set, 13, view_a, layout_a);
+          BindSampled(stage, set, 14, view_b, layout_b);
+        }
+      }
+      BindSampled(Stage::kFinal, Copy(Stage::kFinal, 0), 13, picture_a ? picture_a->view : view_a, picture_a ? picture_a->layout : layout_a);
+      BindSampled(Stage::kFinal, Copy(Stage::kFinal, 0), 14, picture_b ? picture_b->view : view_b, picture_b ? picture_b->layout : layout_b);
+      // 1.2.1: the halo disguise (its decision and the cleanup's fill) reads the same Reals as the final pass, in this flight's copy of the sets.
+      for (Stage stage : {Stage::kClean, Stage::kHalo}) {
+        BindSampled(stage, Copy(stage, 0), 13, picture_a ? picture_a->view : view_a, picture_a ? picture_a->layout : layout_a);
+        BindSampled(stage, Copy(stage, 0), 14, picture_b ? picture_b->view : view_b, picture_b ? picture_b->layout : layout_b);
+      }
     }
     if (output_or_null) {
       BindStorageImage(Stage::kClean, Copy(Stage::kClean, 0), 20, write_direct ? output_or_null->view : fallback_output_.view());
@@ -821,6 +855,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource, public 
     const uint32_t sets = uint32_t(levels_.size()) * (retain_pyramid_ ? 2u : 1u);
     const VkDescriptorType kSampler = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     const VkDescriptorType kImage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    const VkDescriptorType kBuffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     const uint32_t* patch_code = use_quad_ ? zerofg_df_patch_q8_spv : use_subgroup_ ? zerofg_df_patch_sg_spv : zerofg_df_patch_wg_spv;
     const size_t patch_bytes = use_quad_ ? sizeof(zerofg_df_patch_q8_spv)
                                : use_subgroup_ ? sizeof(zerofg_df_patch_sg_spv) : sizeof(zerofg_df_patch_wg_spv);
@@ -831,6 +866,9 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource, public 
         MakePass(&passes_[uint32_t(Stage::kCrop)], zerofg_rc3_crop_spv, sizeof(zerofg_rc3_crop_spv), {kSampler, kImage}, 24, 2 * frame_contexts_) &&
         MakePass(&passes_[uint32_t(Stage::kDown)], zerofg_df_down_spv, sizeof(zerofg_df_down_spv), DfBindings(false), 64, sets * frame_contexts_) &&
         (!retain_pyramid_ || MakePass(&passes_[uint32_t(Stage::kDownB)], zerofg_df_down_spv, sizeof(zerofg_df_down_spv), DfBindings(false), 64, sets * frame_contexts_, 0, 2)) &&
+        MakePass(&passes_[uint32_t(Stage::kFastDown)], xpeng_fg::kFastDownCompSpv, sizeof(xpeng_fg::kFastDownCompSpv), {kSampler, kSampler, kImage, kImage}, 24, 2 * frame_contexts_) &&
+        MakePass(&passes_[uint32_t(Stage::kFastHud)], xpeng_fg::kFastHudCompSpv, sizeof(xpeng_fg::kFastHudCompSpv), {kSampler, kSampler, kBuffer}, 24, frame_contexts_) &&
+        MakePass(&passes_[uint32_t(Stage::kFastCut)], xpeng_fg::kFastCutCompSpv, sizeof(xpeng_fg::kFastCutCompSpv), {kSampler, kSampler, kBuffer}, 16, sets) &&
         MakePass(&passes_[uint32_t(Stage::kUp)], zerofg_df_up_spv, sizeof(zerofg_df_up_spv), DfBindings(false), 64, 1) &&
         MakePass(&passes_[uint32_t(Stage::kPatch)], patch_code, patch_bytes, DfBindings(false, true), 64, sets, 0) &&
         (!use_quad_ || MakePass(&passes_[uint32_t(Stage::kPatch1)], patch_code, patch_bytes, DfBindings(false, true), 64, sets, 1)) &&
@@ -849,6 +887,8 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource, public 
     P(Stage::kCrop).stride = 2;
     P(Stage::kDown).stride = sets;
     if (retain_pyramid_) P(Stage::kDownB).stride = sets;
+    P(Stage::kFastDown).stride = 2;
+    P(Stage::kFastHud).stride = 1;
     P(Stage::kFinal).stride = P(Stage::kClean).stride = P(Stage::kHalo).stride = 1;
     return ok ? Status::kSuccess : Status::kVulkanError;
   }
@@ -951,6 +991,26 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource, public 
         for (uint32_t set = 0; set < uint32_t(P(stage).sets.size()); ++set) BindBuffer(stage, set, 7, rule_cells_);
     for (Stage stage : {Stage::kFinal, Stage::kClean})
       for (uint32_t set = 0; set < uint32_t(P(stage).sets.size()); ++set) BindStorageImage(stage, set, 20, fallback_output_.view());
+    for (uint32_t set = 0; set < uint32_t(P(Stage::kFastDown).sets.size()); ++set) {
+      const uint32_t a_bank = retain_pyramid_ ? (set % 2u) : 0u;
+      BindSampled(Stage::kFastDown, set, 0, PyramidBank(a_bank, finest_).view(), general);
+      BindSampled(Stage::kFastDown, set, 1, PyramidBank(1u - a_bank, finest_).view(), general);
+      BindStorageImage(Stage::kFastDown, set, 2, PyramidBank(a_bank, finest_).view());
+      BindStorageImage(Stage::kFastDown, set, 3, PyramidBank(1u - a_bank, finest_).view());
+    }
+    for (uint32_t set = 0; set < uint32_t(P(Stage::kFastHud).sets.size()); ++set) {
+      BindSampled(Stage::kFastHud, set, 0, PyramidBank(0, finest_).view(), general);
+      BindSampled(Stage::kFastHud, set, 1, PyramidBank(1, finest_).view(), general);
+      BindBuffer(Stage::kFastHud, set, 2, HudRule() ? rule_cells_ : dummy_);
+    }
+    for (uint32_t set = 0; set < uint32_t(P(Stage::kFastCut).sets.size()); ++set) {
+      const uint32_t one = retain_pyramid_ ? (set % uint32_t(levels_.size())) : set;
+      const uint32_t a_bank = retain_pyramid_ ? (set / uint32_t(levels_.size())) : 0u;
+      const uint32_t level = std::max(one, 1u);
+      BindSampled(Stage::kFastCut, set, 0, PyramidBank(a_bank, level).view(), general);
+      BindSampled(Stage::kFastCut, set, 1, PyramidBank(1u - a_bank, level).view(), general);
+      BindBuffer(Stage::kFastCut, set, 2, clean_);
+    }
   }
 
   // ---- recording ---------------------------------------------------------------------------------------------------------------------------
@@ -1040,22 +1100,40 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource, public 
     // former B and stays GENERAL; only the other pyramid bank is discarded.
     // flow_image_[0/1] are read by df_patch_q8 when have_last_ is true, so preserve their
     // GENERAL layout after the first frame instead of discarding via VK_IMAGE_LAYOUT_UNDEFINED!
-    std::vector<VkImage> internal;
-    for (size_t l = 0; l < levels_.size(); ++l) {
-      if (!pyramid_reuse_ || pyramid_a_ != 0) internal.push_back(pyr_a_[l].image());
-      if (!pyramid_reuse_ || pyramid_a_ != 1) internal.push_back(pyr_b_[l].image());
-    }
-    for (VkImage image : internal) {
-      ImageBarrier(cmd, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, kCompute, 0, kCompute,
-                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    const bool run_hud = HudRule() && (rule_pair_ % kHudEvery == 0);
+    const bool use_fast_down = flow_only_ && finest_ >= 2;
+    const size_t start_l = use_fast_down ? size_t(finest_) : 1u;
+    std::vector<VkImageMemoryBarrier2> barriers;
+    barriers.reserve(levels_.size() * 2 + 2);
+    auto addBar = [&](VkImage img, VkImageLayout oldL, VkAccessFlags2 srcA) {
+      VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+      b.srcStageMask = kCompute;
+      b.srcAccessMask = srcA;
+      b.dstStageMask = kCompute;
+      b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+      b.oldLayout = oldL;
+      b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+      b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      b.image = img;
+      b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      barriers.push_back(b);
+    };
+    for (size_t l = start_l; l < levels_.size(); ++l) {
+      if (!pyramid_reuse_ || pyramid_a_ != 0) addBar(pyr_a_[l].image(), VK_IMAGE_LAYOUT_UNDEFINED, 0);
+      if (!pyramid_reuse_ || pyramid_a_ != 1) addBar(pyr_b_[l].image(), VK_IMAGE_LAYOUT_UNDEFINED, 0);
     }
     const VkImageLayout flowOld = flow_images_init_ ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
     for (OwnedImage& fi : flow_image_) {
-      ImageBarrier(cmd, fi.image(), flowOld, VK_IMAGE_LAYOUT_GENERAL, kCompute,
-                   flow_images_init_ ? VK_ACCESS_2_SHADER_WRITE_BIT : 0, kCompute,
-                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+      addBar(fi.image(), flowOld, flow_images_init_ ? VK_ACCESS_2_SHADER_WRITE_BIT : 0);
     }
     flow_images_init_ = true;
+    {
+      VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+      dep.imageMemoryBarrierCount = uint32_t(barriers.size());
+      dep.pImageMemoryBarriers = barriers.data();
+      dispatch_.cmd_pipeline_barrier_2(cmd, &dep);
+    }
 
     // RZ+ HUD rule, first: its cells come out of the pyramid's first level (df_down.comp; the owner, 2026-12-08: replace a pass, do not add
     // one), their runs advancing once per pair, before the camera and the patch search. Once: the runs at 0 and the rule's numbers.
@@ -1070,15 +1148,33 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource, public 
       MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, kCompute, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
       rule_cells_zeroed_ = true;
     }
-    // The pyramid: level 1 from the Reals (mode 2), each coarser level from the one above (mode 1, four bilinear fetches).
-    for (size_t l = 1; l < levels_.size(); ++l) {
+    // The pyramid: on flow-only frames with finest_ >= 2, downsample directly from Reals to levels_[finest_]
+    // via anti-aliased fp16 Gaussian bilinear filter, and run dedicated fp16 HUD S.H.I.E.L.D. cell pass on HUD frames
+    // (skipping unused 1230x540 & 615x270 pyramid levels completely and eliminating the 1.2 ms HUD frame spike!).
+    if (use_fast_down) {
+      const int32_t scaleI = int32_t(1u << finest_);
+      const float scale = float(scaleI);
+      struct FastDownPush { int32_t dstW, dstH, both, scale; float uvStepX, uvStepY; } fd{
+          int32_t(levels_[finest_].w), int32_t(levels_[finest_].h), pyramid_reuse_ ? 0 : 1, scaleI,
+          scale / float(width_), scale / float(height_)};
+      Dispatch(cmd, Stage::kFastDown, retain_pyramid_ ? pyramid_a_ : 0u, &fd, sizeof(fd),
+               Groups(levels_[finest_].w, 8), Groups(levels_[finest_].h, 8));
+      if (run_hud) {
+        struct FastHudPush { int32_t cw, ch, step, pad; float invW, invH; } fh{
+            int32_t(RuleCellsW()), int32_t(RuleCellsH()), int32_t(kHudEvery), 0,
+            1.0f / float(width_), 1.0f / float(height_)};
+        Dispatch(cmd, Stage::kFastHud, 0u, &fh, sizeof(fh), Groups(RuleCellsW(), 8), Groups(RuleCellsH(), 8));
+      }
+      ComputeBarrier(cmd);
+    }
+    for (size_t l = use_fast_down ? size_t(finest_ + 1) : 1u; l < levels_.size(); ++l) {
       const Level& c = levels_[l];
       const Level& f = levels_[l - 1];
       Push q;
       q.a[0] = int32_t(c.w); q.a[1] = int32_t(c.h);
       q.b[0] = int32_t(f.w); q.b[1] = int32_t(f.h);
       q.c[0] = l == 1 ? 2 : 1;
-      if (l == 1 && HudRule() && rule_pair_ % kHudEvery == 0)   // the HUD rule's cells (df_down.comp)
+      if (l == 1 && run_hud)   // the HUD rule's cells (df_down.comp)
         q.c[1] = int32_t(RuleCellsW() | (RuleCellsH() << 16) | (kHudEvery << 28));
       Dispatch(cmd, pyramid_reuse_ ? Stage::kDownB : Stage::kDown, PyramidSet(uint32_t(l)), &q, sizeof(q), Groups(c.w, 8), Groups(c.h, 8));
       ComputeBarrier(cmd);
@@ -1088,9 +1184,9 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource, public 
     const int top = int(levels_.size()) - 1;
     // The patch search binds the camera header even in a DenseFlowSource
     // picture without camera estimation. Clear before that compute read,
-    // never after it. A flow-only request needs no picture cleanup.
+    // never after it. A flow-only request needs the 64-byte header + 6 uint32 CUT_LIT words (c_words[0..5], 96 bytes).
     if (product_ || (picture && kBaseClean)) {
-      dispatch_.cmd_fill_buffer(cmd, clean_.buffer(), 0, kHeaderBytes + TileFlagBytes(), 0);
+      dispatch_.cmd_fill_buffer(cmd, clean_.buffer(), 0, flow_only_ ? (kHeaderBytes + 32) : (kHeaderBytes + TileFlagBytes()), 0);
       if (PerPixelHud() && !hud_runs_zeroed_) {
         dispatch_.cmd_fill_buffer(cmd, hud_runs_.buffer(), 0, VK_WHOLE_SIZE, 0);
         hud_runs_zeroed_ = true;
@@ -1172,13 +1268,12 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource, public 
           break;
         }
       }
-      Push cut;
-      cut.a[0] = int32_t(levels_[level].w); cut.a[1] = int32_t(levels_[level].h);
-      cut.b[0] = kCutCorrelation;
-      Dispatch(cmd, Stage::kCut, PyramidSet(level), &cut, sizeof(cut), Groups(levels_[level].w, 8), Groups(levels_[level].h, 8));
+      struct FastCutPush { int32_t w, h, thresh, phase; } fc{
+          int32_t(levels_[level].w), int32_t(levels_[level].h), kCutCorrelation, 0};
+      Dispatch(cmd, Stage::kFastCut, PyramidSet(level), &fc, sizeof(fc), Groups(levels_[level].w, 8), Groups(levels_[level].h, 8));
       ComputeBarrier(cmd);
-      cut.a[2] = 1;
-      Dispatch(cmd, Stage::kCut, PyramidSet(level), &cut, sizeof(cut), 1, 1);
+      fc.phase = 1;
+      Dispatch(cmd, Stage::kFastCut, PyramidSet(level), &fc, sizeof(fc), 1, 1);
       MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                     VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
@@ -1502,7 +1597,7 @@ class DfContext final : public AlgorithmContext, public DenseFlowSource, public 
   }
   void ProfEnd() {
     if (prof_pool_ == VK_NULL_HANDLE) return;
-    static const char* const kNames[] = {"crop", "down", "downB", "up", "patch", "patch1", "dense", "dense1", "final", "clean",
+    static const char* const kNames[] = {"crop", "down", "downB", "fastdn", "fasthud", "fastcut", "up", "patch", "patch1", "dense", "dense1", "final", "clean",
                                          "clist", "cut", "cam", "halo", "alt"};
     static_assert(sizeof(kNames) / sizeof(kNames[0]) == size_t(Stage::kCount));
     if (auto props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(

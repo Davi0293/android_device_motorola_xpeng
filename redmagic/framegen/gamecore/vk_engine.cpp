@@ -25,15 +25,15 @@ struct MidPush {
   float t;
   int32_t flags;
   float occScale;
+  int32_t hudCW, hudCH;
 };
 
 struct WarpPush {
-  int32_t W, H, flowW, flowH;
-  int32_t scale;
-  int32_t hudCW, hudCH, flags;
+  float flowToUvAx, flowToUvAy;
+  float flowToUvBx, flowToUvBy;
   float t;
   float disThresh;
-  float disWidth;
+  float invDisSpan;
   float slow;
 };
 
@@ -60,6 +60,31 @@ void imgBarrier(VkCommandBuffer cmd, VkImage img, VkImageLayout oldL, VkImageLay
   VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
   dep.imageMemoryBarrierCount = 1;
   dep.pImageMemoryBarriers = &b;
+  vkCmdPipelineBarrier2(cmd, &dep);
+}
+
+void imgBarrier2(VkCommandBuffer cmd,
+                 VkImage img0, VkImageLayout oldL0, VkImageLayout newL0,
+                 VkImage img1, VkImageLayout oldL1, VkImageLayout newL1,
+                 VkPipelineStageFlags2 srcS, VkAccessFlags2 srcA,
+                 VkPipelineStageFlags2 dstS, VkAccessFlags2 dstA) {
+  VkImageMemoryBarrier2 bs[2]{};
+  for (int i = 0; i < 2; ++i) {
+    bs[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    bs[i].srcStageMask = srcS;
+    bs[i].srcAccessMask = srcA;
+    bs[i].dstStageMask = dstS;
+    bs[i].dstAccessMask = dstA;
+    bs[i].oldLayout = i == 0 ? oldL0 : oldL1;
+    bs[i].newLayout = i == 0 ? newL0 : newL1;
+    bs[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bs[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bs[i].image = i == 0 ? img0 : img1;
+    bs[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  }
+  VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+  dep.imageMemoryBarrierCount = 2;
+  dep.pImageMemoryBarriers = bs;
   vkCmdPipelineBarrier2(cmd, &dep);
 }
 
@@ -268,16 +293,18 @@ bool VkEngine::createPipelines() {
     return mod;
   };
 
-  // 1. Midflow compute pipeline (4 bindings: flowT0, flowT1, outMid, outFail)
+  // 1. Midflow compute pipeline (6 bindings: flowT0, flowT1, outMid RG16F, outAux RGBA8, HudBuf, CleanBuf)
   {
-    VkDescriptorSetLayoutBinding b[4] = {
+    VkDescriptorSetLayoutBinding b[6] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
     };
     VkDescriptorSetLayoutCreateInfo dci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dci.bindingCount = 4;
+    dci.bindingCount = 6;
     dci.pBindings = b;
     if (vkCreateDescriptorSetLayout(dev_, &dci, nullptr, &midDsl_) != VK_SUCCESS) return false;
     VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(MidPush)};
@@ -341,18 +368,16 @@ bool VkEngine::createPipelines() {
     return r == VK_SUCCESS;
   };
 
-  // 2. Warp graphics pipeline (4 samplers + 2 storage buffers)
+  // 2. Warp graphics pipeline (4 samplers, ZERO SSBOs -> enables Adreno hardware initial_tex prefetch!)
   {
-    VkDescriptorSetLayoutBinding b[6] = {
+    VkDescriptorSetLayoutBinding b[4] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
     };
     VkDescriptorSetLayoutCreateInfo dci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dci.bindingCount = 6;
+    dci.bindingCount = 4;
     dci.pBindings = b;
     if (vkCreateDescriptorSetLayout(dev_, &dci, nullptr, &warpDsl_) != VK_SUCCESS) {
       vkDestroyShaderModule(dev_, vs, nullptr);
@@ -498,11 +523,11 @@ bool VkEngine::createInternalImages(uint32_t flowW, uint32_t flowH, uint32_t inW
     return true;
   };
 
-  if (!makeImg(midImg_, flowW, flowH, VK_FORMAT_R16G16B16A16_SFLOAT,
+  if (!makeImg(midImg_, flowW, flowH, VK_FORMAT_R16G16_SFLOAT,
                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false)) {
     return false;
   }
-  if (!makeImg(midFail_, flowW, flowH, VK_FORMAT_R8_UNORM,
+  if (!makeImg(midAux_, flowW, flowH, VK_FORMAT_R8G8B8A8_UNORM,
                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false)) {
     return false;
   }
@@ -525,8 +550,42 @@ void VkEngine::destroyInternalImages() {
     i = {};
   };
   freeOne(midImg_);
-  freeOne(midFail_);
+  freeOne(midAux_);
   freeOne(warpTmp_);
+}
+
+void VkEngine::updateStaticDescriptors() {
+  // Pre-write all invariant descriptor bindings across all kSlots once on configure(),
+  // so per-frame analyseAndGenerate() / generate() only updates the 2 dynamic realA/realB views!
+  VkDescriptorImageInfo midIm[4] = {
+      {flowInfo_.linear_sampler, flowInfo_.flow0, VK_IMAGE_LAYOUT_GENERAL},
+      {flowInfo_.linear_sampler, flowInfo_.flow1, VK_IMAGE_LAYOUT_GENERAL},
+      {VK_NULL_HANDLE, midImg_.view, VK_IMAGE_LAYOUT_GENERAL},
+      {VK_NULL_HANDLE, midAux_.view, VK_IMAGE_LAYOUT_GENERAL},
+  };
+  VkDescriptorBufferInfo hudBuf{flowInfo_.hud, 0, VK_WHOLE_SIZE};
+  VkDescriptorImageInfo warpStaticIm[2] = {
+      {linearSampler_, midImg_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {linearSampler_, midAux_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+  };
+  VkDescriptorBufferInfo cleanBuf{flowInfo_.clean, 0, VK_WHOLE_SIZE};
+  VkDescriptorImageInfo postIm{linearSampler_, warpTmp_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+
+  for (uint32_t i = 0; i < kSlots; ++i) {
+    auto& s = slots_[i];
+    VkWriteDescriptorSet ws[9] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &midIm[0], nullptr, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &midIm[1], nullptr, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &midIm[2], nullptr, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &midIm[3], nullptr, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &hudBuf, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 5, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &cleanBuf, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpStaticIm[0], nullptr, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpStaticIm[1], nullptr, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &postIm, nullptr, nullptr},
+    };
+    vkUpdateDescriptorSets(dev_, needUpscale_ ? 9 : 8, ws, 0, nullptr);
+  }
 }
 
 bool VkEngine::configure(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH,
@@ -558,6 +617,7 @@ bool VkEngine::configure(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t out
     LOGE("createInternalImages failed");
     return false;
   }
+  updateStaticDescriptors();
   inW_ = inW;
   inH_ = inH;
   outW_ = outW;
@@ -783,46 +843,24 @@ bool VkEngine::analyseAndGenerate(CachedAhb* a, uint64_t seqA, CachedAhb* b, uin
     return false;
   }
 
-  // Update midflow + warp (+ optional post) descriptors before recording
-  VkDescriptorImageInfo midIm[4] = {
-      {flowInfo_.linear_sampler, flowInfo_.flow0, VK_IMAGE_LAYOUT_GENERAL},
-      {flowInfo_.linear_sampler, flowInfo_.flow1, VK_IMAGE_LAYOUT_GENERAL},
-      {VK_NULL_HANDLE, midImg_.view, VK_IMAGE_LAYOUT_GENERAL},
-      {VK_NULL_HANDLE, midFail_.view, VK_IMAGE_LAYOUT_GENERAL},
-  };
-  VkWriteDescriptorSet mws[4] = {
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &midIm[0], nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &midIm[1], nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &midIm[2], nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &midIm[3], nullptr, nullptr},
-  };
-  VkDescriptorImageInfo warpIm[4] = {
+  // Only the 2 dynamic realA/realB bindings change per frame (+ postSet -> warpTmp_ if upscaling).
+  VkDescriptorImageInfo warpIm[2] = {
       {linearSampler_, a->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {linearSampler_, b->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-      {linearSampler_, midImg_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-      {linearSampler_, midFail_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
   };
-  VkDescriptorBufferInfo warpBuf[2] = {
-      {flowInfo_.clean, 0, VK_WHOLE_SIZE},
-      {flowInfo_.hud, 0, VK_WHOLE_SIZE},
-  };
-  VkWriteDescriptorSet wws[6] = {
+  VkWriteDescriptorSet wws[2] = {
       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpIm[0], nullptr, nullptr},
       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpIm[1], nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpIm[2], nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &warpBuf[0], nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &warpBuf[1], nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 5, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpIm[3], nullptr, nullptr},
   };
   if (needUpscale_) {
     VkDescriptorImageInfo postIm{linearSampler_, warpTmp_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet pws{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 0, 0, 1,
-                             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &postIm, nullptr, nullptr};
-    VkWriteDescriptorSet all[11] = {mws[0], mws[1], mws[2], mws[3], wws[0], wws[1], wws[2], wws[3], wws[4], wws[5], pws};
-    vkUpdateDescriptorSets(dev_, 11, all, 0, nullptr);
+    VkWriteDescriptorSet all[3] = {
+        wws[0], wws[1],
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &postIm, nullptr, nullptr},
+    };
+    vkUpdateDescriptorSets(dev_, 3, all, 0, nullptr);
   } else {
-    VkWriteDescriptorSet all[10] = {mws[0], mws[1], mws[2], mws[3], wws[0], wws[1], wws[2], wws[3], wws[4], wws[5]};
-    vkUpdateDescriptorSets(dev_, 10, all, 0, nullptr);
+    vkUpdateDescriptorSets(dev_, 2, wws, 0, nullptr);
   }
 
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -863,38 +901,24 @@ bool VkEngine::analyseAndGenerate(CachedAhb* a, uint64_t seqA, CachedAhb* b, uin
     return false;
   }
 
-  // 2. Ensure ZeroFG compute writes (flow0/flow1/clean/hud) are visible to midflow & warp
-  {
-    VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-    mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-    mb.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dep.memoryBarrierCount = 1;
-    dep.pMemoryBarriers = &mb;
-    vkCmdPipelineBarrier2(s.cmd, &dep);
-  }
-
-  // 3. Midflow refinement compute pass (at flow resolution)
-  imgBarrier(s.cmd, midImg_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0,
-             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-  imgBarrier(s.cmd, midFail_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0,
-             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+  // 2. Midflow refinement + HUD baking compute pass (RecordFlow already issued the compute->compute/fragment memory barrier!)
+  imgBarrier2(s.cmd,
+              midImg_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+              midAux_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0,
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
   vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, midPipe_);
   vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, midPl_, 0, 1, &s.midSet, 0, nullptr);
-  MidPush mp{int32_t(flowInfo_.flow_w), int32_t(flowInfo_.flow_h), int32_t(flowInfo_.flow_scale), t, 3 /*occWeight|wideNeighbors*/, 2.0f};
+  MidPush mp{int32_t(flowInfo_.flow_w), int32_t(flowInfo_.flow_h), int32_t(flowInfo_.flow_scale), t,
+             3 /*occWeight|wideNeighbors*/, 2.0f, int32_t(flowInfo_.hud_cw), int32_t(flowInfo_.hud_ch)};
   vkCmdPushConstants(s.cmd, midPl_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(mp), &mp);
   vkCmdDispatch(s.cmd, (flowInfo_.flow_w + 7) / 8, (flowInfo_.flow_h + 7) / 8, 1);
 
-  imgBarrier(s.cmd, midImg_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-  imgBarrier(s.cmd, midFail_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+  imgBarrier2(s.cmd,
+              midImg_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              midAux_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
   // 4. Acquire output buffer from foreign queue (SurfaceFlinger) + UBWC fragment warp (+ optional SGSR1)
   imgBarrier(s.cmd, out->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -914,9 +938,9 @@ bool VkEngine::analyseAndGenerate(CachedAhb* a, uint64_t seqA, CachedAhb* b, uin
   VkRect2D sc{{0, 0}, {warpW, warpH}};
   vkCmdSetViewport(s.cmd, 0, 1, &vp);
   vkCmdSetScissor(s.cmd, 0, 1, &sc);
-  WarpPush wp{int32_t(warpW), int32_t(warpH), int32_t(flowInfo_.flow_w), int32_t(flowInfo_.flow_h),
-              int32_t(flowInfo_.flow_scale), int32_t(flowInfo_.hud_cw), int32_t(flowInfo_.hud_ch),
-              15 /*hud+fallback+still+blendT*/, t, 0.07f, 0.10f, slow};
+  const float sx = float(flowInfo_.flow_scale) / float(warpW);
+  const float sy = float(flowInfo_.flow_scale) / float(warpH);
+  WarpPush wp{-t * sx, -t * sy, (1.0f - t) * sx, (1.0f - t) * sy, t, 0.11f, 5.0f, slow};
   vkCmdPushConstants(s.cmd, warpPl_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(wp), &wp);
   vkCmdDraw(s.cmd, 3, 1, 0, 0);
   vkCmdEndRenderPass(s.cmd);
@@ -1003,49 +1027,25 @@ bool VkEngine::generate(CachedAhb* a, CachedAhb* b, CachedAhb* out, float t, flo
     return false;
   }
 
-  // Update midflow compute descriptors
-  VkDescriptorImageInfo midIm[4] = {
-      {flowInfo_.linear_sampler, flowInfo_.flow0, VK_IMAGE_LAYOUT_GENERAL},
-      {flowInfo_.linear_sampler, flowInfo_.flow1, VK_IMAGE_LAYOUT_GENERAL},
-      {VK_NULL_HANDLE, midImg_.view, VK_IMAGE_LAYOUT_GENERAL},
-      {VK_NULL_HANDLE, midFail_.view, VK_IMAGE_LAYOUT_GENERAL},
-  };
-  VkWriteDescriptorSet mws[4] = {
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &midIm[0], nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &midIm[1], nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &midIm[2], nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.midSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &midIm[3], nullptr, nullptr},
-  };
-
-  // Update warp fragment descriptors
-  VkDescriptorImageInfo warpIm[4] = {
+  // Only update dynamic realA/realB bindings (all midSet/warpStatic/postSet bindings are pre-written in configure()).
+  VkDescriptorImageInfo warpIm[2] = {
       {linearSampler_, a->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {linearSampler_, b->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-      {linearSampler_, midImg_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-      {linearSampler_, midFail_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
   };
-  VkDescriptorBufferInfo warpBuf[2] = {
-      {flowInfo_.clean, 0, VK_WHOLE_SIZE},
-      {flowInfo_.hud, 0, VK_WHOLE_SIZE},
-  };
-  VkWriteDescriptorSet wws[6] = {
+  VkWriteDescriptorSet wws[2] = {
       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpIm[0], nullptr, nullptr},
       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpIm[1], nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpIm[2], nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &warpBuf[0], nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &warpBuf[1], nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.warpSet, 5, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpIm[3], nullptr, nullptr},
   };
-
   if (needUpscale_) {
+    // Re-bind postSet -> warpTmp_.view in case presentReal() overwrote this slot's postSet with b->view!
     VkDescriptorImageInfo postIm{linearSampler_, warpTmp_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet pws{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 0, 0, 1,
-                             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &postIm, nullptr, nullptr};
-    VkWriteDescriptorSet all[11] = {mws[0], mws[1], mws[2], mws[3], wws[0], wws[1], wws[2], wws[3], wws[4], wws[5], pws};
-    vkUpdateDescriptorSets(dev_, 11, all, 0, nullptr);
+    VkWriteDescriptorSet all[3] = {
+        wws[0], wws[1],
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &postIm, nullptr, nullptr},
+    };
+    vkUpdateDescriptorSets(dev_, 3, all, 0, nullptr);
   } else {
-    VkWriteDescriptorSet all[10] = {mws[0], mws[1], mws[2], mws[3], wws[0], wws[1], wws[2], wws[3], wws[4], wws[5]};
-    vkUpdateDescriptorSets(dev_, 10, all, 0, nullptr);
+    vkUpdateDescriptorSets(dev_, 2, wws, 0, nullptr);
   }
 
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -1068,25 +1068,24 @@ bool VkEngine::generate(CachedAhb* a, CachedAhb* b, CachedAhb* out, float t, flo
     vkCmdPipelineBarrier2(s.cmd, &dep);
   }
 
-  // 1. Midflow refinement compute pass (at flow resolution)
-  imgBarrier(s.cmd, midImg_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0,
-             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-  imgBarrier(s.cmd, midFail_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0,
-             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+  // 1. Midflow refinement + HUD baking compute pass (at flow resolution)
+  imgBarrier2(s.cmd,
+              midImg_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+              midAux_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0,
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
   vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, midPipe_);
   vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, midPl_, 0, 1, &s.midSet, 0, nullptr);
-  MidPush mp{int32_t(flowInfo_.flow_w), int32_t(flowInfo_.flow_h), int32_t(flowInfo_.flow_scale), t, 3 /*occWeight|wideNeighbors*/, 2.0f};
+  MidPush mp{int32_t(flowInfo_.flow_w), int32_t(flowInfo_.flow_h), int32_t(flowInfo_.flow_scale), t,
+             3 /*occWeight|wideNeighbors*/, 2.0f, int32_t(flowInfo_.hud_cw), int32_t(flowInfo_.hud_ch)};
   vkCmdPushConstants(s.cmd, midPl_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(mp), &mp);
   vkCmdDispatch(s.cmd, (flowInfo_.flow_w + 7) / 8, (flowInfo_.flow_h + 7) / 8, 1);
 
-  imgBarrier(s.cmd, midImg_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-  imgBarrier(s.cmd, midFail_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+  imgBarrier2(s.cmd,
+              midImg_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              midAux_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
   // Acquire output buffer from foreign queue (SurfaceFlinger)
   uint32_t foreignQ = hasForeignQueue_ ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED;
@@ -1109,9 +1108,9 @@ bool VkEngine::generate(CachedAhb* a, CachedAhb* b, CachedAhb* out, float t, flo
   VkRect2D sc{{0, 0}, {warpW, warpH}};
   vkCmdSetViewport(s.cmd, 0, 1, &vp);
   vkCmdSetScissor(s.cmd, 0, 1, &sc);
-  WarpPush wp{int32_t(warpW), int32_t(warpH), int32_t(flowInfo_.flow_w), int32_t(flowInfo_.flow_h),
-              int32_t(flowInfo_.flow_scale), int32_t(flowInfo_.hud_cw), int32_t(flowInfo_.hud_ch),
-              15 /*hud+fallback+still+blendT*/, t, 0.07f, 0.10f, slow};
+  const float sx = float(flowInfo_.flow_scale) / float(warpW);
+  const float sy = float(flowInfo_.flow_scale) / float(warpH);
+  WarpPush wp{-t * sx, -t * sy, (1.0f - t) * sx, (1.0f - t) * sy, t, 0.11f, 5.0f, slow};
   vkCmdPushConstants(s.cmd, warpPl_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(wp), &wp);
   vkCmdDraw(s.cmd, 3, 1, 0, 0);
   vkCmdEndRenderPass(s.cmd);

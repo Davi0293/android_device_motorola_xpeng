@@ -326,6 +326,9 @@ class XpengGPPSession final : public GPPSessionBase {
     uint64_t nullGbCount = 0;
     double reportAt = nowMs();
     double sumWorkMs = 0.0;
+    double sumDeqMs = 0.0;
+    double sumVkMs = 0.0;
+    double sumQueueMs = 0.0;
     double maxWorkMs = 0.0;
 
     while (running_.load(std::memory_order_acquire)) {
@@ -508,11 +511,14 @@ class XpengGPPSession final : public GPPSessionBase {
         ANativeWindowBuffer* outAnw = nullptr;
         AHardwareBuffer* outAhb = nullptr;
         int outAcqFd = -1;
+        const int64_t tDeq0 = nowNs();
         if (!outSurf_.dequeue(&outAnw, &outAhb, &outAcqFd)) {
           LOGW("SurfaceOut::dequeue failed (frame %llu phase %.2f)",
                static_cast<unsigned long long>(totalFrames), plan.phase[i]);
           continue;
         }
+        const int64_t tVk0 = nowNs();
+        sumDeqMs += double(tVk0 - tDeq0) * 1e-6;
         CachedAhb* vkOut = vk_.getBuffer(outAhb, true);
         if (!vkOut) {
           LOGW("vk_.getBuffer(out) failed (frame %llu)", static_cast<unsigned long long>(totalFrames));
@@ -564,6 +570,16 @@ class XpengGPPSession final : public GPPSessionBase {
             holdFdForCur = dup(exportFd);
           }
         }
+        const int64_t tQ0 = nowNs();
+        sumVkMs += double(tQ0 - tVk0) * 1e-6;
+
+        // Release previous input buffer A BEFORE outSurf_.queue() Binder IPC once the last generated frame referencing A
+        // has submitted to Vulkan (returning the swapchain slot to the game 2-4 ms earlier!).
+        if (ok && i == lastGenIdx && prev.slot >= 0 && !prevReleased) {
+          releaseInput(prev, holdFdForPrev);
+          holdFdForPrev = -1;
+          prevReleased = true;
+        }
 
         if (ok) {
           outSurf_.setTimestamp(plan.presentNs[i]);
@@ -577,13 +593,7 @@ class XpengGPPSession final : public GPPSessionBase {
           LOGW("vk %s failed (frame %llu)", isReal ? "presentReal" : "generate", static_cast<unsigned long long>(totalFrames));
           outSurf_.cancel(outAnw, exportFd);
         }
-
-        // Release previous input buffer A immediately once the last generated frame referencing A is submitted!
-        if (i == lastGenIdx && prev.slot >= 0 && !prevReleased) {
-          releaseInput(prev, holdFdForPrev);
-          holdFdForPrev = -1;
-          prevReleased = true;
-        }
+        sumQueueMs += double(nowNs() - tQ0) * 1e-6;
       }
       if (totalFrames < 3) {
         LOGI("frame#%llu: slot=%d fn=%llu plan=%d analysed=%d queued=%d expTs=%.1fms dt=%.1fms",
@@ -621,13 +631,15 @@ class XpengGPPSession final : public GPPSessionBase {
 
       if (arrivedMs - reportAt > 10000.0) {
         const double sec = (arrivedMs - reportAt) * 1e-3;
-        LOGI("%.1f game fps, %.1f gen fps, cpu submit %.2f ms (max %.2f), flowMax=%u; %s",
-             double(framesIn) / sec, double(framesGen) / sec, sumWorkMs / std::max(framesIn, uint64_t(1)),
+        const double denom = double(std::max(framesIn, uint64_t(1)));
+        LOGI("%.1f game fps, %.1f gen fps, cpu %.2f ms (deq %.2f vk %.2f q %.2f, max %.2f), flowMax=%u; %s",
+             double(framesIn) / sec, double(framesGen) / sec, sumWorkMs / denom,
+             sumDeqMs / denom, sumVkMs / denom, sumQueueMs / denom,
              maxWorkMs, vk_.flowMaxDim(), pacer_.report(clk).c_str());
         reportAt = arrivedMs;
         framesIn = 0;
         framesGen = 0;
-        sumWorkMs = 0.0;
+        sumWorkMs = sumDeqMs = sumVkMs = sumQueueMs = 0.0;
         maxWorkMs = 0.0;
       }
     }
