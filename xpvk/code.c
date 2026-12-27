@@ -105,8 +105,8 @@ static uint64_t word(const uint32_t *s, int i) { return s[2 * i] | (uint64_t)s[2
 static void pass(uint64_t *d, const uint32_t *s, size_t bytes)
 {
 	int words = (int)(bytes / 8), n = words; if (bytes % 8 || (uintptr_t)s % 4 || (uintptr_t)d % 8) return;
-	while (n && words - n < 16 && (word(s, n - 1) & ~SYNC) != END) n--;	/* behind the end there may be a few nops */
-	if (!n || words - n == 16) return;
+	while (n && words - n < 16 && (word(s, n - 1) & ~(SYNC | 1ull << 44 | 7ull << 40)) == 0) n--;	/* behind the end there may be a few nops; never skip real instructions (e.g. merged GS chsh/chmask epilogue) */
+	if (!n || (word(s, n - 1) & ~SYNC) != END) return;
 	const uint32_t *h = output_of(s, bytes); if (!h) return;
 	uint64_t a = mix(1, (uint64_t)words), b = mix(2, (uint64_t)xpvk_order_steps << 32 | (uint64_t)words); for (int i = 0; i < n; i++) { uint64_t v = word(s, i); a = mix(a, v); b = mix(b ^ v >> 32, v); }
 	const uint32_t *t = h + h[5] / 4; for (uint32_t k = 0; k < h[6]; k++, t += 5) if (t[0] == 3) { a = sum(a, h + t[1] / 4, t[2]); b = mix(b, a); }	/* which registers hold the results */
