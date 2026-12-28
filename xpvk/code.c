@@ -103,33 +103,35 @@ static const uint32_t *output_of(const uint32_t *s, size_t n)
 }
 
 static uint64_t word(const uint32_t *s, int i) { return s[2 * i] | (uint64_t)s[2 * i + 1] << 32; }
-/* s: the compiler's output, d: the copy, which may be memory that the CPU reads slowly: it is only written here */
-static void pass(uint64_t *d, const uint32_t *s, size_t bytes)
+/* s: the compiler's output, d: where it goes, maybe memory that the CPU writes slowly: so only once, here (1) or by the caller (0: it goes there as it is) */
+static int pass(uint64_t *d, const uint32_t *s, size_t bytes)
 {
-	int words = (int)(bytes / 8), n = words; if (bytes % 8 || (uintptr_t)s % 4 || (uintptr_t)d % 8) return;
+	int words = (int)(bytes / 8), n = words; if (bytes % 8 || (uintptr_t)s % 4 || (uintptr_t)d % 8) return 0;
 	while (n && words - n < 16 && (word(s, n - 1) & ~(SYNC | 1ull << 44 | 7ull << 40)) == 0) n--;	/* behind the end there may be a few nops; never skip real instructions (e.g. merged GS chsh/chmask epilogue) */
-	if (!n || (word(s, n - 1) & ~SYNC) != END) return;
-	const uint32_t *h = output_of(s, bytes); if (!h) return;
+	if (!n || (word(s, n - 1) & ~SYNC) != END) return 0;
+	const uint32_t *h = output_of(s, bytes); if (!h) return 0;
 	uint64_t a = mix(1, (uint64_t)words), b = mix(2, (uint64_t)xpvk_order_steps << 32 | (uint64_t)words); for (int i = 0; i < n; i++) { uint64_t v = word(s, i); a = mix(a, v); b = mix(b ^ v >> 32, v); }
 	const uint32_t *t = h + h[5] / 4; for (uint32_t k = 0; k < h[6]; k++, t += 5) if (t[0] == 3) { a = sum(a, h + t[1] / 4, t[2]); b = mix(b, a); }	/* which registers hold the results */
-	if ((int)(a % 1000) < g_from || (int)(a % 1000) >= g_to) return;
+	if ((int)(a % 1000) < g_from || (int)(a % 1000) >= g_to) return 0;
 	pthread_mutex_lock(&g_lock); if (!g_read) read_file();
 	item *x = g_cap ? slot(a, b) : NULL; int hit = x && (x->a | x->b); const uint64_t *code = hit ? x->code : NULL; uint32_t m = 0; int32_t was = 0, now = 0; if (hit) m = x->n, was = (int32_t)x->was, now = (int32_t)x->now, x->used = 1;
 	pthread_mutex_unlock(&g_lock);
 	if (!hit) {
 		struct timespec t0, t1; if (g_log) clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t0);
-		uint64_t *w = malloc((size_t)words * 8); if (!w) return; memcpy(w, s, (size_t)words * 8);
+		uint64_t *w = malloc((size_t)words * 8); if (!w) return 0; memcpy(w, s, (size_t)words * 8);
 		if (xpvk_order(w, n, words, h, &was, &now)) { m = (uint32_t)words; while (m > 1 && !w[m - 1]) m--; code = w; } else { free(w); w = NULL; }
 		pthread_mutex_lock(&g_lock); x = put(a, b, code, m, (uint32_t)was, (uint32_t)now); if (x) { x->used = 1; g_new++; } pthread_mutex_unlock(&g_lock);
 		if (g_log) { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t1); xp_count(&g_cnt.ord_us, (unsigned)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000)); }
 		if (m) { memcpy(d, w, (size_t)m * 8); memset(d + m, 0, (size_t)(words - (int)m) * 8); if (!x) free(w); }	/* x NULL: another thread was faster */
-	} else if (m && m <= (uint32_t)words) { memcpy(d, code, (size_t)m * 8); memset(d + m, 0, (size_t)(words - (int)m) * 8); }
+	} else if (m > (uint32_t)words) m = 0;
+	else if (m) { memcpy(d, code, (size_t)m * 8); memset(d + m, 0, (size_t)(words - (int)m) * 8); }
 	if (g_log) { xp_count(&g_cnt.ord_seen, 1); if (m) { xp_count(&g_cnt.ord_done, 1); xp_count(&g_cnt.ord_was, (unsigned)was); xp_count(&g_cnt.ord_now, (unsigned)now); } if (hit) xp_count(&g_cnt.ord_hit, 1); }
+	return m != 0;
 }
 
 static void *code_memcpy(void *d, const void *s, size_t n)
 {
-	const void *back = __builtin_return_address(0); memcpy(d, s, n); if (n >= LEAST && (back == g_site[0] || back == g_site[1])) pass(d, s, n); return d;
+	const void *back = __builtin_return_address(0); if (n < LEAST || (back != g_site[0] && back != g_site[1]) || !pass(d, s, n)) memcpy(d, s, n); return d;
 }
 
 /* ---- the way in ---- */

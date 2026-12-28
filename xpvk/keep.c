@@ -6,6 +6,7 @@
 // - an app's cache that is made empty is made from it. A cache that the app fills itself is left alone.
 // A thread of low priority writes the file once no pipeline was made for QUIET seconds, and only if there is something new. A call that makes pipelines pays one
 // atomic add. Android empties code_cache when the app or the system is updated; the key in the file covers the rest: driver, this library, driver settings.
+// All of it is written every time, so the next time waits until this one was at most a hundredth of the time that passed (up to a minute).
 // A start that does not get as far as the first quiet moment is counted; after TRIES of them the file goes, should what is in it be the reason.
 // Not for the menus Android draws, it keeps their pipelines itself. debug.vendor.xpvk.keep=0: off
 #define LOG_TAG "xpvk"
@@ -134,15 +135,16 @@ static void save(xp_device *d, struct xp_keep *k)
 static void *keeper(void *p)
 {
 	xp_device *d = p; struct xp_keep *k = d->keep; setpriority(PRIO_PROCESS, (id_t)gettid(), 10); pthread_setname_np(pthread_self(), "xpvk-keep");
-	pthread_mutex_lock(&k->lock);
+	int rest = QUIET; pthread_mutex_lock(&k->lock);
 	while (!k->stop) {
 		if (!atomic_load(&k->awake)) { pthread_cond_wait(&k->cond, &k->lock); continue; }
 		unsigned seen; int r = 0;
 		do {
-			seen = atomic_load(&k->made); struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); t.tv_sec += QUIET;
+			seen = atomic_load(&k->made); struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); t.tv_sec += r ? QUIET : rest;
 			while (!k->stop && !pthread_cond_timedwait(&k->cond, &k->lock, &t)) ;
 		} while (!k->stop && atomic_load(&k->made) != seen && ++r < ROUNDS);
-		seen = atomic_load(&k->made); save(d, k); xp_code_save();
+		struct timespec a, b; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a); seen = atomic_load(&k->made); save(d, k); xp_code_save(); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
+		const int64_t ms = (int64_t)(b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000; rest = ms / 10 > 60 ? 60 : ms / 10 > QUIET ? (int)(ms / 10) : QUIET;
 		atomic_store(&k->awake, 0); if (atomic_load(&k->made) != seen) atomic_store(&k->awake, 1);
 	}
 	pthread_mutex_unlock(&k->lock);
