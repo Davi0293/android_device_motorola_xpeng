@@ -10,6 +10,7 @@
 //  - lift(): plain instructions from behind a branch run in the empty cycles in front of it, into registers nobody needs. They cost nothing there and are gone behind it.
 //    The same with work from behind the place where several ways meet, loops included
 //  - weave(): order and registers chosen together, where that comes out better
+// A wait in the middle of a group of texture reads costs more than the empty cycles it fills: waits() counts them, and no block gets more than it had.
 //
 // Nothing here guesses. The code is read with a model of the hardware: which registers an instruction reads and writes and in which cycle, how long a result takes, which ones need the sync
 // bits, where the A660 needs empty cycles because of a fault. The rules are those of Mesa's ir3 (ir3_delay.c, ir3_legalize.c), checked against 2,200 shaders of the compiler. A shader stays
@@ -576,10 +577,10 @@ static int explain(prog *p, int note, int32_t *cycles)
 }
 
 /* ---- a new order inside a block ---- */
-enum { WINDOW = 96, EDGES = 24, SFU_TIME = 10, TEX_TIME = 24 };
+enum { WINDOW = 96, EDGES = 24, SFU_TIME = 10, TEX_TIME = 24, CUT = 96 };
 
 typedef struct { int32_t to, next; int16_t d; } edge;	/* to must come after; d: how far apart it would like to be */
-typedef struct { edge *e; int ne, cap; int32_t *head, *left, *prio; int32_t *lastw, *lastr; } dag;	/* lastr: chains of readers since the last write, by unit */
+typedef struct { edge *e; int ne, cap; int32_t *head, *left, *prio; int32_t *lastw, *lastr; int care; } dag;	/* lastr: chains of readers since the last write, by unit; care: look after texture reads, see waits() */
 
 static int link_(dag *g, int a, int b, int d)
 {
@@ -587,6 +588,19 @@ static int link_(dag *g, int a, int b, int d)
 	if (g->head[a] >= 0 && g->e[g->head[a]].to == b) { if (d > g->e[g->head[a]].d) g->e[g->head[a]].d = (int16_t)d; return 1; }
 	g->e[g->ne] = (edge){ b, g->head[a], (int16_t)d }; g->head[a] = g->ne++; g->left[b]++; return 1;
 }
+/* Texture reads (and other memory) that are sent off one after the other overlap, and other waves run until the results are there. A wait between them cuts them in two groups: an (sy) waits
+ * for all results, an (ss) until all reads so far have picked up their coordinates, and during that no other wave seems to run either. On the phone such a wait cost more than all the
+ * empty cycles that were filled: Solar Bay's SharpenFilter, nine reads, took 12 % fewer cycles and 12 % more time with one (ss) between them, and a model with these rules says 10 % more.
+ * So an order never has more such waits than the one before it, and the reads stay in the compiler's order, since neighbours in the picture come from the cache. This counts the waits. */
+static inline int some(const set *s) { uint64_t o = 0; for (int i = 0; i < UNITS / 64; i++) o |= s->w[i]; return !!o; }
+static inline int reads(const ins *x) { return x->tex || (x->ldst && !x->local && x->mem == 1); }
+static int waits(const prog *p, const int *id, int n, state S)
+{
+	int c = 0; for (int i = 0; i < n; i++) { const ins *q = &p->x[id[i]]; int f = sync(&S, q) | q->keep; c += (f && some(&S.sy) && (f & 2 || some(&S.war))); apply(&S, f); issue(&S, q, 0); }
+	return c + some(&S.sy);
+}
+/* what it costs to put an instruction with the sync bits f next. more: how many reads are still to come in this block */
+static inline int32_t cut(const state *S, int f, int more) { return !some(&S->sy) ? 0 : f & 2 ? (more ? CUT : 0) : some(&S->war) ? CUT : 0; }
 /* how long until the result of a can be used by b */
 static int wish(const ins *a, const ins *b, int cyc) { return a->sfu || a->local ? SFU_TIME : a->tex || a->ldst ? TEX_TIME : (b->cat == 0 || b->cat >= 4 ? 7 : 4) + cyc; }
 
@@ -595,7 +609,7 @@ static int wish(const ins *a, const ins *b, int cyc) { return a->sfu || a->local
 static int32_t arrange(const prog *p, int *id, int n, state *S, dag *g, int *out)
 {
 	const ins *x = p->x; g->ne = 0; for (int i = 0; i < n; i++) { g->head[i] = -1; g->left[i] = 0; } for (int u = 0; u < UNITS; u++) g->lastw[u] = -1, g->lastr[u] = -1;
-	int fence = -1, store = -1, in = -1, lastfixed = x[id[n - 1]].flow;
+	int fence = -1, store = -1, in = -1, lastfixed = x[id[n - 1]].flow, read = -1, more = 0;
 	/* the readers of a unit since its last write, as lists */
 	typedef struct { int32_t who, next; } rl; size_t units = 1; for (int j = 0; j < n; j++) for (int i = 0; i < x[id[j]].ns; i++) units += x[id[j]].s[i].n; rl *r = malloc(units * sizeof *r); int nr = 0; if (!r) return -1; int ok = 1;
 	for (int j = 0; j < n && ok; j++) {
@@ -612,6 +626,7 @@ static int32_t arrange(const prog *p, int *id, int n, state *S, dag *g, int *out
 			g->lastr[u] = -1; g->lastw[u] = j;
 		}
 		if (b->input) { if (in >= 0) ok &= link_(g, in, j, 0); in = j; }
+		if (g->care && b->tex) { if (read >= 0) ok &= link_(g, read, j, 0); read = j; } more += reads(b);	/* neighbours in the picture stay together */
 		if (b->mem == 2) { for (int i = store < 0 ? 0 : store; i < j; i++) if (x[id[i]].mem) ok &= link_(g, i, j, 0); store = j; } else if (b->mem && store >= 0) ok &= link_(g, store, j, 0);
 	}
 	free(r); if (!ok) return -1;
@@ -624,12 +639,13 @@ static int32_t arrange(const prog *p, int *id, int n, state *S, dag *g, int *out
 			if (done[i]) continue; seen++; if (g->left[i]) continue;
 			const ins *q = &x[id[i]]; int f = sync(S, q) | q->keep; int32_t w = later(S, q, t), stall = 0;
 			if (f & 1 && sfu + SFU_TIME > c) stall = sfu + SFU_TIME - c; if (f & 2 && tex + TEX_TIME > c && tex + TEX_TIME - c > stall) stall = tex + TEX_TIME - c;
+			if (f && g->care) stall += cut(S, f, more);
 			int64_t v = -(int64_t)(3 * (w - t) + stall + ((f & 1) && (q->cat == 5 || q->cat == 6) && w == t ? 2 : 0)) * 100000 + g->prio[i] * 4;
 			if (best < 0 || v > bv) best = i, bv = v, bf = f, bt = w;
 		}
 		if (best < 0) { free(done); return -1; }
 		const ins *q = &x[id[best]]; c += bt - t + q->rpt + 1; if ((bf & 1) && (q->cat == 5 || q->cat == 6) && bt == t) c++; apply(S, bf); issue(S, q, bt); t = bt + len(q); if (q->sfu || q->local) sfu = c; else if (q->tex || q->ldst) tex = c;
-		done[best] = 1; out[m] = id[best]; for (int k = g->head[best]; k >= 0; k = g->e[k].next) g->left[g->e[k].to]--;
+		more -= reads(q); done[best] = 1; out[m] = id[best]; for (int k = g->head[best]; k >= 0; k = g->e[k].next) g->left[g->e[k].to]--;
 	}
 	free(done); return c;
 }
@@ -795,7 +811,7 @@ static int weave(const ins *x, const int *id, int n, const state *S0, const set 
 	for (int u = 0; u < G; u++) { m.taken[u] = l[u].uses > 0; m.free_ += !m.taken[u]; if (m.after[u] >= 0) m.due[u] = l[m.after[u]].def; }
 	/* who waits for whom */
 	g->ne = 0; for (int i = 0; i < n; i++) { g->head[i] = -1; g->left[i] = 0; } for (int u = GPRS; u < UNITS; u++) g->lastw[u] = g->lastr[u] = -1;
-	int fence = -1, store = -1, in = -1, ok = 1; int32_t *rn = NULL, *rw = NULL; int nr = 0; rn = malloc((su + refs) * 2 * sizeof *rn); if (!rn) goto end; rw = rn + su + refs;
+	int fence = -1, store = -1, in = -1, ok = 1, read = -1, more = 0; int32_t *rn = NULL, *rw = NULL; int nr = 0; rn = malloc((su + refs) * 2 * sizeof *rn); if (!rn) goto end; rw = rn + su + refs;
 	for (int j = 0; j < n && ok; j++) {
 		const ins *b = &x[id[j]]; const int whole = b->fence || b->keep || (j == n - 1 && last);
 		if (whole) { for (int i = fence < 0 ? 0 : fence; i < j; i++) ok &= link_(g, i, j, 0); fence = j; } else if (fence >= 0) ok &= link_(g, fence, j, 0);
@@ -810,6 +826,7 @@ static int weave(const ins *x, const int *id, int n, const state *S0, const set 
 			for (int q = g->lastr[u]; q >= 0; q = rn[q]) if (rw[q] != j) ok &= link_(g, rw[q], j, 0); if (g->lastw[u] >= 0 && g->lastw[u] != j) ok &= link_(g, g->lastw[u], j, 0); g->lastr[u] = -1; g->lastw[u] = j;
 		}
 		if (b->input) { if (in >= 0) ok &= link_(g, in, j, 0); in = j; }
+		if (g->care && b->tex) { if (read >= 0) ok &= link_(g, read, j, 0); read = j; } more += reads(b);
 		if (b->mem == 2) { for (int i = store < 0 ? 0 : store; i < j; i++) if (x[id[i]].mem) ok &= link_(g, i, j, 0); store = j; } else if (b->mem && store >= 0) ok &= link_(g, store, j, 0);
 	}
 	free(rn); if (!ok) goto end;
@@ -827,6 +844,7 @@ static int weave(const ins *x, const int *id, int n, const state *S0, const set 
 			if (!slow) release(&m, a, first[i], 1); if (!fits) continue;
 			a->nd = a->lost = 0; int f = sync(S, a) | a->keep; int32_t w = later(S, a, t), stall = 0; a->nd = nd; a->lost = lost;
 			if (f & 1 && sfu + SFU_TIME > c) stall = sfu + SFU_TIME - c; if (f & 2 && tex + TEX_TIME > c && tex + TEX_TIME - c > stall) stall = tex + TEX_TIME - c;
+			if (f && g->care) stall += cut(S, f, more);
 			int64_t e = -(int64_t)(3 * (w - t) + stall + ((f & 1) && (a->cat == 5 || a->cat == 6) && w == t ? 2 : 0)) * 100000 + g->prio[i] * 4;
 			if (best < 0 || e > bv) best = i, bv = e;
 		}
@@ -845,7 +863,7 @@ static int weave(const ins *x, const int *id, int n, const state *S0, const set 
 			const unsigned to = a->d[j].u + u; m.seen[to] = t; if (m.fix[d]) { m.due[to] = m.after[d] >= 0 ? l[m.after[d]].def : -1; if (l[d].uses && !m.taken[to]) m.taken[to] = 1, m.free_--; } else if (!--m.left[l[d].slot]) m.taken[to] = 0, m.free_++;
 		}
 		 for (int j = 0; j < a->ns; j++) if (a->s[j].u < GPRS) for (unsigned u = a->s[j].u; u < (unsigned)a->s[j].u + a->s[j].n; u++) m.seen[u] = t;
-		done[best] = 1; order[q] = best; for (int e = g->head[best]; e >= 0; e = g->e[e].next) g->left[g->e[e].to]--;
+		more -= reads(a); done[best] = 1; order[q] = best; for (int e = g->head[best]; e >= 0; e = g->e[e].next) g->left[g->e[e].to]--;
 	}
 	r = 1;
 end:
@@ -1055,24 +1073,29 @@ static int settle(prog *g, const lists *l)
 typedef struct { dag g; int *id, *new; ins *keep, *other; set out; int weave; } desk;
 static void improve(prog *g, int k, lists *l, desk *d, int rounds, state *S)
 {
-	const block *b = &g->b[k]; int m = l->cnt[k], w, *best = l->L[k], jp = g->x[b->s].jp; state T = *S; int32_t c0 = walk(g, best, m, jp, &T, NULL, &w), s0 = m > 2 ? stalls(g, best, m, *S) : 0;
+	const block *b = &g->b[k]; int m = l->cnt[k], w, *best = l->L[k], jp = g->x[b->s].jp; state T = *S; int32_t c0 = walk(g, best, m, jp, &T, NULL, &w), s0 = m > 2 ? stalls(g, best, m, *S) : 0, care = d->g.care, v0 = care && m > 2 ? waits(g, best, m, *S) : 0, v1 = 0;
 	int32_t work = 0; for (int i = 0; i < m; i++) work += g->x[best[i]].rpt + 1; if (m < 3 || (c0 <= work && !s0)) { *S = T; return; }	/* nothing to gain */
 	memcpy(d->id, best, (size_t)m * sizeof *d->id); for (int i = 0; i < m; i++) d->keep[i] = g->x[best[i]]; d->out = g->live[k]; merge(&d->out, &l->more[k]);
 	for (int round = 0; round <= rounds && (c0 > work || s0); round++) {
 		if (round && !spread(g->x, d->id, m, &d->out, g->top, g->ftop, g->htop)) break;
-		state U = *S; if (arrange(g, d->id, m, &U, &d->g, d->new) < 0) break; U = *S; int32_t c1 = walk(g, d->new, m, jp, &U, NULL, &w), s1 = stalls(g, d->new, m, *S);
-		if (3 * c1 + s1 < 3 * c0 + s0) { c0 = c1; s0 = s1; T = U; memcpy(best, d->new, (size_t)m * sizeof *best); for (int i = 0; i < m; i++) d->keep[i] = g->x[best[i]]; }
+		state U = *S; if (arrange(g, d->id, m, &U, &d->g, d->new) < 0) break; U = *S; int32_t c1 = walk(g, d->new, m, jp, &U, NULL, &w), s1 = stalls(g, d->new, m, *S); if (care) v1 = waits(g, d->new, m, *S);
+		if (v1 <= v0 && 3 * c1 + s1 < 3 * c0 + s0) { c0 = c1; s0 = s1; v0 = v1; T = U; memcpy(best, d->new, (size_t)m * sizeof *best); for (int i = 0; i < m; i++) d->keep[i] = g->x[best[i]]; }
 		memcpy(d->id, d->new, (size_t)m * sizeof *d->id);
 	}
 	for (int i = 0; i < m; i++) g->x[best[i]] = d->keep[i];
 	if (d->weave && (c0 > work || s0) && weave(g->x, best, m, S, &d->out, g->top, g->ftop, g->htop, &d->g, d->new, d->other)) {
 		for (int i = 0; i < m; i++) d->id[i] = best[i], d->keep[i] = g->x[best[i]]; for (int i = 0; i < m; i++) g->x[d->id[i]] = d->other[i], d->new[i] = d->id[d->new[i]];
-		state U = *S; int32_t c1 = walk(g, d->new, m, jp, &U, NULL, &w), s1 = stalls(g, d->new, m, *S);
-		if (3 * c1 + s1 < 3 * c0 + s0) { T = U; memcpy(best, d->new, (size_t)m * sizeof *best); } else for (int i = 0; i < m; i++) g->x[d->id[i]] = d->keep[i];
+		state U = *S; int32_t c1 = walk(g, d->new, m, jp, &U, NULL, &w), s1 = stalls(g, d->new, m, *S); if (care) v1 = waits(g, d->new, m, *S);
+		if (v1 <= v0 && 3 * c1 + s1 < 3 * c0 + s0) { T = U; memcpy(best, d->new, (size_t)m * sizeof *best); } else for (int i = 0; i < m; i++) g->x[d->id[i]] = d->keep[i];
 	}
 	*S = T;
 }
 
+/* waits() over a whole shader, with what each block finds when the ones before it are through; those of the compiler's own code if l is NULL */
+static int total(const prog *p, const lists *l, int *id)
+{
+	int c = 0; for (int k = 0; k < p->nb; k++) { if (!p->seen[k]) continue; int m = 0; if (!l) for (int i = p->b[k].s; i < p->b[k].s + p->b[k].n; i++) if (!p->x[i].nopi) id[m++] = i; c += waits(p, l ? l->L[k] : id, l ? l->cnt[k] : m, p->in[k]); } return c;
+}
 static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *before, int32_t *after, int steps, int *without)	/* without: did not work out, but may without these steps */
 {
 	prog p, q, g; int r = 0; memset(&q, 0, sizeof q); memset(&g, 0, sizeof g); int32_t was = 0, now = 0; desk d; memset(&d, 0, sizeof d); lists l; memset(&l, 0, sizeof l); int32_t *from = NULL; int *ord = NULL, *pos = NULL; word *o = NULL; uint64_t *nw = NULL; ins *mine = NULL; uint8_t *gone = NULL; set *live[2] = { NULL, NULL };
@@ -1086,6 +1109,7 @@ static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *
 	d.new = d.id + most; d.other = d.keep + most;  l.new = l.from1 + nb; d.g.left = d.g.head + most; d.g.prio = d.g.left + most; d.g.lastr = d.g.lastw + UNITS; l.lastw = l.last + UNITS; memcpy(mine, p.x, N * sizeof *mine); g = p; g.x = mine;	/* the same program with registers of my own */
 	for (int k = 0; k < p.nb; k++) for (int e = 0; e < p.b[k].ns; e++) if (l.from1[p.b[k].succ[e]] < 2) l.from1[p.b[k].succ[e]]++;
 	for (int k = 0; k < p.nb; k++) { l.from1[k] = k && l.from1[k] == 1; if (has(&p.need[k], A0)) trim = 0; }	/* a0.x is loaded in the block that uses it, always */
+	d.g.care = steps >> 5 & 1;
 	/* less work first */
 	if (trim) {
 		for (int i = p.first; i < n; i++) if (mine[i].ul) mine[i].ul = 0, mine[i].w &= ~(1ull << 45);	/* set again at the end */
@@ -1110,6 +1134,7 @@ static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *
 	if (steps & 16) { d.weave = 1; for (int k = 0; k < p.nb; k++) if (g.seen[k]) { state S = g.in[k]; improve(&g, k, &l, &d, 0, &S); } if (!settle(&g, &l)) goto end; }
 	int at = p.first, m = 0; for (int k = 0; k < p.nb; k++) { int w; state S = g.in[k]; if ((size_t)(m + 2 * l.cnt[k] + 2) > words) goto end; now += walk(&g, l.L[k], l.cnt[k], p.x[p.b[k].s].jp, &S, o + m, &w); pos[k] = at + m; m += w; }
 	if (now < was && at + m > room) { WHY("longer by", was - now, at + m - room); *without = steps & 16 ? 16 : 8; }
+	if (d.g.care && now < was) { int more = total(&g, &l, NULL) - total(&p, NULL, d.id); if (more > 0 && was - now < more * CUT) { WHY("more waits", was - now, more); *without = steps & 16 ? 16 : steps & 8 ? 8 : steps & 2 ? 2 : steps & 1; goto end; } }	/* a register chosen in one block can hold up another */
 	if (now >= was || at + m > room) goto end;
 	for (int i = 0; i < at; i++) nw[i] = c[i], from[i] = -1;
 	for (int j = 0; j < m; j++) {
