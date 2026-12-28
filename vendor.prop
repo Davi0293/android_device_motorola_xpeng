@@ -784,3 +784,12 @@ ro.wallpaper.dark.factor=0.011
 # Ray queries in software (xpvk/accel.c, xpvk/spv_rq.c): VK_KHR_acceleration_structure and VK_KHR_ray_query are offered
 persist.vendor.xpvk.rt=1
 
+# RedMagic 5G / telephony UI and state machine (Settings SimUtils.isSupport5G and VendorGsmCdmaPhoneBase.isSupporting5g
+# both gate on persist.vendor.radio.5g_mode_pref != -1; without it, Enable 5G, 5G preferred network modes, and VoNR are hidden)
+persist.vendor.radio.5g_mode_pref=0
+persist.vendor.radio.5g_icon_rule=D
+persist.vendor.radio.nsa_cell_size=10
+persist.vendor.radio.signalDelay=5
+persist.vendor.radio.testTimerA=30
+persist.vendor.radio.testTimerB=30
+ro.vendor.feature.zte_feature_support_dual_5g=true

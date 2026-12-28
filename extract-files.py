@@ -92,9 +92,11 @@ blob_fixups: blob_fixups_user_type = {
     # xpeng 6.6: the post-boot script is executable on its own (QTI's 5.10 one, vendor/bin/init.kernel.post_boot.sh)
     'vendor/etc/init/hw/init.qti.kernel.rc': blob_fixup()
         .regex_replace(r'/vendor/bin/sh /vendor/bin/init\.kernel\.post_boot\.sh', '/vendor/bin/init.kernel.post_boot.sh'),
-    # xpeng 6.6: the rmnet modules come from vendor_dlkm (vendor_modprobe.sh), not /vendor/lib/modules/5.4-gki
+    # xpeng 6.6: the rmnet modules come from vendor_dlkm (vendor_modprobe.sh), not /vendor/lib/modules/5.4-gki;
+    # Android 17 init rejects services without an explicit user (netmgrd drops privileges itself via ds_change_user_cap)
     'vendor/etc/init/netmgrd.rc': blob_fixup()
-        .regex_replace(r'[^\n]*/vendor/lib/modules/5\.4-gki[^\n]*\n', ''),
+        .regex_replace(r'[^\n]*/vendor/lib/modules/5\.4-gki[^\n]*\n', '')
+        .regex_replace(r'(service vendor\.netmgrd [^\n]+\n    class main)\n', r'\1\n    user root\n'),
     'vendor/lib64/libwvhidl.so': blob_fixup()
         .add_needed('libcrypto_shim.so'),
     'vendor/lib64/sensors.moto.so': blob_fixup()
