@@ -745,8 +745,9 @@ ro.vendor.feature.zte_feature_ccc_bat_temp_cntrl=true
 ro.vendor.feature.zte_feature_efective_freezer=true
 ro.vendor.feature.zte_feature_default_smart_rr_switch=0
 ro.vendor.feature.zte_strategy_control_judgment=true
-ro.vendor.feature.fps_fallback_brightness_threshold=56
-ro.vendor.feature.fps_fallback_dark_brightness_threshold=56
+ro.vendor.feature.fps_fallback_brightness_threshold=0
+ro.vendor.feature.fps_fallback_dark_brightness_threshold=0
+ro.vendor.feature.refresh_rate_fallback_max_time=2000
 ro.vendor.feature.rr_non_smart_mode_locked_value=6:144
 ro.vendor.feature.camera_support_google_lens=true
 ro.vendor.feature.disable_white_weaken=true
@@ -782,3 +783,4 @@ vendor.gpp.max_internal_pending_buffercnt=6
 ro.wallpaper.dark.factor=0.011
 # Ray queries in software (xpvk/accel.c, xpvk/spv_rq.c): VK_KHR_acceleration_structure and VK_KHR_ray_query are offered
 persist.vendor.xpvk.rt=1
+
