@@ -224,21 +224,31 @@ on property:sys.thermal.wifi.5G=0
 
 # The chip's own GPU limit (device tree: 95 C on both sensors) is what really holds Diablo back: at full load it is there within
 # 20 seconds. Diablo alone may go to 105. Never take it away: the GPU sensors have no emergency shutdown behind it.
+# In Game Space Rise (gaming) and Diablo (performance), also unlock the top two LLCC steps (933/1000 MHz = 15258 MB/s)
+# and raise the DDR bwmon floor to 1555 MHz (step 7) for faster memory ramp, restoring stock defaults on exit.
 on property:vendor.xpeng.thermal_active=performance
     write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss0_zone}/trip_point_0_temp 105000
     write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss1_zone}/trip_point_0_temp 105000
+    write /sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/max_freq 1000000
+    write /sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/min_freq 1555000
 
 on property:vendor.xpeng.thermal_active=gaming
     write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss0_zone}/trip_point_0_temp 95000
     write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss1_zone}/trip_point_0_temp 95000
+    write /sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/max_freq 1000000
+    write /sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/min_freq 1555000
 
 on property:vendor.xpeng.thermal_active=balanced
     write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss0_zone}/trip_point_0_temp 95000
     write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss1_zone}/trip_point_0_temp 95000
+    write /sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/max_freq 806000
+    write /sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/min_freq 200000
 
 on property:vendor.xpeng.thermal_active=cool
     write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss0_zone}/trip_point_0_temp 95000
     write /sys/class/thermal/thermal_zone${vendor.thermal.gpuss1_zone}/trip_point_0_temp 95000
+    write /sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/max_freq 806000
+    write /sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/min_freq 200000
 
 # RedMagic keeps the chosen icon shape when a theme without shapes (it sets the first property to nothing) follows one with them.
 # It then finds no mask of that name, and every icon without an own picture in the theme gets square. Ask the theme service for
