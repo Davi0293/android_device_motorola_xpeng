@@ -31,7 +31,7 @@ typedef struct {
 	uint64_t w;		/* the instruction without its sync bits, jump mark and attached nops */
 	uint8_t cat, rpt, nop;	/* nop: attached to it (cat2 and cat3 without repeat) */
 	uint8_t ss, sy, jp;
-	uint8_t flow, nopi, eq, ul, fence, mem, input, can_nop, sfu, tex, ldst, local, war, lost, half_dst, wild;	/* local: memory of the work group, whose loads need (ss) like a special function; mem: 1 reads, 2 writes memory; input: reads varyings; war: reads its sources some time after issue; wild: reads r<a0.x + n>, any register;
+	uint8_t flow, nopi, eq, ul, fence, mem, input, can_nop, sfu, tex, ldst, local, war, lost, half_dst, wild, into, sure;	/* local: memory of the work group, whose loads need (ss) like a special function; mem: 1 reads, 2 writes memory; input: reads varyings; war: reads its sources some time after issue; wild: reads r<a0.x + n>, any register; into: writes it; sure: below() knows which ones that can be;
 			 * lost: its last result is none: nobody says whether that register keeps its value, so nothing may count on it */
 	uint8_t nd, ns; ref d[8], s[12];
 	uint8_t keep, was;	/* was: a nop's length. keep: sync bits the compiler set and the model sees no reason for: they stay */
@@ -146,9 +146,10 @@ static int decode(uint64_t w, int at, ins *x)
 			if (sub == 2) { for (unsigned i = 0; i < 4; i++) if (!rd(x, R(0) + i, sh, 1, 0, 0) || !wr(x, i ? R(8 * i) : R(32), dh, 1, i)) return 0; return 1; }
 			return 0;
 		}
-		if (op || BIT(49)) return 0;	/* movmsk; r<a0.x + n> = */
-		x->rpt = (uint8_t)B(40, 41); unsigned d = B(32, 39); if (d >> 2 == 61) dh = 0;
-		if (!wrs(x, R(32), dh)) return 0;
+		if (op) return 0;	/* movmsk */
+		x->rpt = (uint8_t)B(40, 41); unsigned d = B(32, 39);
+		if (BIT(49)) { if (x->rpt || BIT(11) || BIT(31) || d >= GPRS / 2 || !rd(x, 61 << 2, 0, 1, 0, 0)) return 0; x->into = (uint8_t)(1 + dh); x->half_dst = (uint8_t)dh; }	/* r<a0.x + n> = */
+		else { if (d >> 2 == 61) dh = 0; if (!wrs(x, R(32), dh)) return 0; }
 		if (k == 2) return 1; if (k == 1) return rdc(x); if (k) return 0;
 		if (BIT(31)) return 0;	/* movs */
 		if (BIT(11)) { if (!BIT(10)) x->wild = (uint8_t)(1 + sh); return (BIT(10) || !x->rpt) && rd(x, 61 << 2, 0, 1, 0, 0) && (!BIT(10) || rdc(x)); }
@@ -156,15 +157,17 @@ static int decode(uint64_t w, int at, ins *x)
 	case 2: {
 		unsigned op = B(53, 58), d = B(32, 39); int full = (int)BIT(52), r1 = (int)BIT(43), r2 = (int)BIT(51), dh = (unsigned)full == BIT(46) && d <= 0xf7 && d >> 2 != 61; x->ul = (uint8_t)BIT(45); x->rpt = (uint8_t)B(40, 41); x->can_nop = !x->rpt;
 		if (!x->rpt) { x->nop = (uint8_t)(r1 | r2 << 1); x->w &= ~(1ull << 43 | 1ull << 51); r1 = r2 = 0; }
-		if (op == 60 || op == 63 || op == 58) return 0;	/* setrm, msad, mgen.b: never seen */
+		if (op == 63) return 0;	/* msad: never seen */
 		if (!wrs(x, R(32), dh)) return 0;
 		if (op == 57) { x->input = 1; if (!src16(x, 0, !full, r1)) return 0; unsigned v = B(16, 31), k = v >> 11 & 7; return k ? src16(x, 16, !full, r2) : BIT(50) ? rds(x, R(16), !full, r2, 0) : rd(x, R(16), !full, 2, 0, 0); }	/* bary.f reads the two weights */
 		if (!src16(x, 0, !full, r1)) return 0;
-		if (op == 4 || op == 6 || (op >= 9 && op <= 13) || op == 26 || op == 30 || (op >= 51 && op <= 53) || op == 61) return 1;	/* one source */
+		if (op == 4 || op == 6 || (op >= 9 && op <= 13) || op == 26 || op == 30 || (op >= 51 && op <= 53) || op == 60 || op == 61) return 1;	/* one source; 60 finds the lowest bit that is set (Mesa's name for it, setrm, is wrong), 58 makes a mask */
 		return src16(x, 16, !full, r2); }
 	case 3: {
 		static const uint16_t fulls = 0xaaba; unsigned op = B(55, 58), alt = BIT(13), d = B(32, 39); int full = fulls >> op & 1, r1 = (int)BIT(43), r2 = (int)BIT(15), r3 = (int)BIT(29), dh; x->ul = (uint8_t)BIT(45); x->rpt = (uint8_t)B(40, 41); x->can_nop = !x->rpt;
 		if (!x->rpt) { x->nop = (uint8_t)(r1 | r2 << 1); x->w &= ~(1ull << 43 | 1ull << 15); r1 = r2 = r3 = 0; }
+		if (alt && !op) {	/* one of three that make the upper half of a product: Mesa has no name for it. Three full registers, the last one read late, like a mad */
+			if (x->rpt || BIT(11) || BIT(12) || BIT(27) || BIT(28) || BIT(42) || BIT(46) || d > 0xbf) return 0; return wrs(x, R(32), 0) && src13(x, 0, 0, 0, 0, 0) && rds(x, R(47), 0, 0, 0) && src13(x, 16, 0, 0, 1, 0); }
 		if (alt) { if (op < 8 || op > 13) return 0; if (op == 13) return 0; full = (int)BIT(42); }	/* dp4acc: later */
 		dh = (unsigned)full == BIT(46) && d <= 0xf7;
 		int late = !alt && op <= 7;
@@ -185,11 +188,12 @@ static int decode(uint64_t w, int at, ins *x)
 		else return 0;
 		for (unsigned i = 0; i < 4; i++) if (mask >> i & 1 && !wr(x, R(32) + i, dh, 1, 0)) return 0;
 		if (!rd(x, R(1), half, n1, 0, 0) || (n2 && !rd(x, R(9), half, n2, 0, 0))) return 0;
-		if (BIT(51) && op != 14 && op != 15 && op != 24 && op != 25) { unsigned m = B(29, 31); if (m < 6 && !rd(x, R(21), m == 0 || m == 4, 2, 0, 0)) return 0; if ((m == 1 || m == 3 || m == 7) && !rd(x, 61 << 2 | 1, 0, 1, 0, 0)) return 0; }
-		return 1; }
+		if (BIT(51) && op != 14 && op != 15 && op != 24 && op != 25) { unsigned m = B(29, 31); if (m < 6 && !rd(x, R(21), m == 0 || m == 4, op == 0 && m != 0 && m != 4 ? 1 : 2, 0, 0)) return 0; if ((m == 1 || m == 3 || m == 7) && !rd(x, 61 << 2 | 1, 0, 1, 0, 0)) return 0; }
+		return 1; }	/* isam needs no sampler: the compiler leaves that one of the two registers as it is */
 	case 6: {
 		x->ldst = 1; x->war = 1; unsigned ty = B(49, 51), op = B(54, 58); int h = halftype(ty);
 		int by = BIT(23) && B(20, 22) == 6 && B(52, 53) == 2 && BIT(8) && (B(14, 19) == 0x1d || B(14, 19) == 0x06);	/* stib.b, ldib.b with a number added to the address, in bits 4, 5 and 54 to 58 */
+		if (!op && BIT(0) && BIT(23) && !BIT(22) && !BIT(40) && !BIT(52) && !BIT(53)) { x->mem = 1; unsigned n = B(24, 31); return n && n < 5 && wr(x, R(32), h, n, 0) && rd(x, R(14), 0, 2, 0, 0); }	/* ldg: from an address in two registers */
 		if (!BIT(40) && (by || (!op && !B(4, 5)))) {	/* the bindless forms */
 			unsigned k = B(14, 19), n = B(12, 13) + 1, mode = B(6, 7), dd = B(9, 10); if (mode > 2) return 0;
 			if (k == 0x1e && BIT(22) && B(52, 53) == 2) { x->mem = 1; return wr(x, R(32), !((ty & 3) == 3), n, 0) && (BIT(23) || rd(x, R(24), 0, 1, 0, 0)) && (!mode || rd(x, R(41), 0, 1, 0, 0)); }	/* ldc */
@@ -201,8 +205,8 @@ static int decode(uint64_t w, int at, ins *x)
 			if (k == 0x06) { x->mem = 1; return wr(x, R(32), h, n, 0) && rd(x, R(24), 0, dd + 1, 0, 0) && (!mode || rd(x, R(41), 0, 1, 0, 0)); }	/* ldib.b */
 			return 0;
 		}
-		if (op == 1 && BIT(0) && BIT(23) && !BIT(22)) { x->mem = 1; x->local = 1; unsigned n = B(24, 31); return n && n < 5 && wr(x, R(32), h, n, 0) && rd(x, R(14), 0, 1, 0, 0); }	/* ldl */
-		if (op == 4 && BIT(23) && BIT(40)) { x->mem = 2; x->local = 1; unsigned n = B(24, 31); return n && n < 5 && rd(x, R(1), h, n, 0, 0) && rd(x, R(41), 0, 1, 0, 0); }	/* stl */
+		if ((op == 1 || op == 2) && BIT(0) && BIT(23) && !BIT(22)) { x->mem = 1; x->local = op == 1; unsigned n = B(24, 31); return n && n < 5 && wr(x, R(32), h, n, 0) && rd(x, R(14), 0, 1, 0, 0); }	/* ldl, ldp */
+		if ((op == 4 || op == 5) && BIT(23) && BIT(40)) { x->mem = 2; x->local = op == 4; unsigned n = B(24, 31); return n && n < 5 && rd(x, R(1), h, n, 0, 0) && rd(x, R(41), 0, 1, 0, 0); }	/* stl, stp */
 		return 0; }
 	default: x->fence = 1; return B(55, 58) < 2;	/* bar, fence */
 	}
@@ -296,8 +300,39 @@ static int spare(ins *x, unsigned u)
 	return 1;
 }
 
-typedef struct { ins *x; block *b; int *blk; state *in; set *live, *need; uint8_t *seen; int n, first, nb; unsigned top, ftop, htop; set out; } prog;	/* live: what the blocks behind still read, need: what this one and those behind it read from before; top/ftop/htop: registers in use (overall, full, half); out: those with the shader's results */
+typedef struct { ins *x; block *b; int *blk; state *in; set *live, *need; uint8_t *seen; int n, first, nb, open; unsigned top, ftop, htop; set out; } prog;	/* live: what the blocks behind still read, need: what this one and those behind it read from before; top/ftop/htop: registers in use (overall, full, half); out: those with the shader's results; open: it writes to an array nobody knows the size of */
 static void drop(prog *p) { free(p->x); free(p->b); free(p->blk); free(p->in); free(p->live); free(p->need); free(p->seen); memset(p, 0, sizeof *p); }
+
+/* An array in registers is read and written as r<a0.x + n>, and the code does not say where it ends. But where only a part of an array is in registers, or the index could be too large, the
+ * code asks first whether that is below some number, and only then goes there. That number is what this looks for: how many registers instruction i can choose from, 0: not known.
+ * It goes back from i over the blocks that every way comes through, then follows the values from there: root: which value a register holds or was made from by nothing but a change of its
+ * size; NARROW: some upper bits may be gone. A number below K is the same in every size. */
+static unsigned below(const prog *p, int i)
+{
+	enum { STEPS = 16, NARROW = 1 << 30 }; int way[STEPS], yes[STEPS], len_ = 0, k = p->blk[i];	/* yes: on the way to that block the condition of the branch before it is true: 1 + which one */
+	for (way[len_] = k, yes[len_++] = 0; len_ < STEPS;) {
+		int from = -1, num = 0; for (int j = 0; j < p->nb; j++) for (int e = 0; e < p->b[j].ns; e++) if (p->b[j].succ[e] == k) num += from != j, from = j; if (num != 1 || from >= k) break;
+		const ins *l = &p->x[p->b[from].s + p->b[from].n - 1]; unsigned op = (unsigned)(l->w >> 55 & 15), hi = (unsigned)(l->w >> 49 & 1); int c = 0;
+		if (l->flow && hi && op == 13) c = k == from + 1;	/* predt: into the part for those with p0.x */
+		else if (l->flow && !hi && op == 1 && !(l->w >> 37 & 7) && l->to != from + 1 && p->blk[l->to] != from + 1) c = (p->blk[l->to] == k) != (int)(l->w >> 52 & 1) ? 1 + (int)(l->w >> 53 & 3) : 0;	/* br p0.c, br !p0.c */
+		yes[len_ - 1] = c; way[len_] = k = from; yes[len_++] = 0;
+	}
+	uint32_t root[UNITS], num = 0, id[STEPS]; unsigned most[STEPS]; int nb = 0; struct { uint32_t id; unsigned k; } pred[4] = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } }; for (int u = 0; u < UNITS; u++) root[u] = ++num;
+	for (int j = len_ - 1; j >= 0; j--) {
+		const block *b = &p->b[way[j]]; if (j < len_ - 1 && yes[j] && pred[yes[j] - 1].k) id[nb] = pred[yes[j] - 1].id, most[nb++] = pred[yes[j] - 1].k;
+		for (int q = b->s; q < b->s + b->n; q++) {
+			if (q == i) { for (int z = nb - 1; z >= 0; z--) if ((root[A0] & ~(uint32_t)NARROW) == id[z]) return most[z]; return 0; }
+			const ins *x = &p->x[q]; const uint64_t w = x->w; uint32_t v = 0; if (x->into) { for (int u = 0; u < GPRS; u++) root[u] = ++num; continue; }
+			if (x->cat == 1 && !B(57, 58) && !x->rpt && !BIT(49) && !B(53, 54) && !BIT(11) && !BIT(31) && x->ns == 1 && x->nd == 1 && B(50, 52) >= 2 && B(50, 52) <= 5 && B(46, 48) >= 2 && B(46, 48) <= 5) {	/* a move between whole numbers of 16 and 32 bits */
+				const ref *f = &x->s[0]; v = root[f->u]; if (f->n == 2 && root[f->u + 1] != v) v = 0; if (v && f->n == 2 && (x->d[0].n == 1)) v |= NARROW; }
+			else if (x->cat == 2 && B(53, 58) == 20 && !B(48, 50) && x->nd == 1 && x->d[0].u >= P0 && x->ns == 1 && !x->rpt) {	/* p0.c = r < number, both without a sign */
+				const ref *f = &x->s[0]; const unsigned c = x->d[0].u - P0, l = B(16, 31), a = B(0, 15); v = root[f->u]; pred[c].k = 0;
+				if (l >> 11 == 4 && !(a >> 11) && !(v & NARROW) && (f->n == 1 || root[f->u + 1] == v) && (l & 0x7ff) && (l & 0x7ff) <= 96) pred[c].id = v, pred[c].k = l & 0x7ff; root[x->d[0].u] = ++num; continue; }
+			for (int d = 0; d < x->nd; d++) { const ref *f = &x->d[d]; for (unsigned u = f->u; u < (unsigned)f->u + f->n; u++) { root[u] = v ? v : ++num; if (u >= P0 && u < P0 + 4) pred[u - P0].k = 0; } if (!v && f->n == 2) root[f->u + 1] = root[f->u]; }
+		}
+	}
+	return 0;
+}
 
 /* reads a shader and cuts it into basic blocks. What runs once per draw in front (up to shpe) is left alone. */
 static int parse(prog *p, const uint64_t *c, int n)
@@ -307,7 +342,6 @@ static int parse(prog *p, const uint64_t *c, int n)
 	int f = p->first; p->x = calloc((size_t)n + 1, sizeof(ins)); p->blk = calloc((size_t)n + 2, sizeof(int)); if (!p->x || !p->blk || f >= n) return 0;
 	for (int i = f; i < n; i++) if (!decode(c[i], i, &p->x[i])) { WHY("unknown", i, 0); return 0; }
 	unsigned top = 0, ftop = 0, htop = 0; for (int i = f; i < n; i++) { const ins *x = &p->x[i]; for (int j = 0; j < x->nd; j++) if (x->d[j].u < GPRS) { unsigned e = x->d[j].u + x->d[j].n; if (e > top) top = e; if (x->d[j].half) { if (e > htop) htop = e; } else if (e > ftop) ftop = e; } for (int j = 0; j < x->ns; j++) if (x->s[j].u < GPRS) { unsigned e = x->s[j].u + x->s[j].n; if (e > top) top = e; if (x->s[j].half) { if (e > htop) htop = e; } else if (e > ftop) ftop = e; } }
-	for (int i = f; i < n; i++) if (p->x[i].wild) for (unsigned u = 0; u < top; u += 240) { ins *x = &p->x[i]; if (x->ns == 12) return 0; x->s[x->ns++] = (ref){ (uint16_t)u, (uint8_t)(top - u < 240 ? top - u : 240), 0, 0, x->wild == 2, NOWHERE, 0 }; }
 	/* The A660 has a fault: behind the second of a pair of predt and predf it needs 5 empty cycles, behind prede 7 (Mesa: predtf_nop_quirk, prede_nop_quirk). The compiler writes them as one nop
 	 * right there. That nop counts as an instruction of its own that ends a block, so that it stays where it is and nothing gets in between; code without it is not touched, and none comes out. */
 	for (int i = f, open = 0; i < n; i++) {
@@ -327,6 +361,23 @@ static int parse(prog *p, const uint64_t *c, int n)
 			int j = b->s + b->n; while (j < n && !(p->x[j].flow && (p->x[j].w >> 49 & 1) && (p->x[j].w >> 55 & 15) >= 13)) j++; if (j == n) return 0; b->succ[b->ns++] = p->blk[j];
 		}
 		if (!(l->flow && !hi && (op == 2 || op == 6))) { if (k + 1 == p->nb) return 0; b->succ[b->ns++] = k + 1; }	/* not behind jump and end */
+	}
+	/* Two parts behind each other, predf ... predt ... prede: who was in the first is not in the second. So the first goes on behind both, and only what stood in front of it leads to the second:
+	 * that way they do not wait for each other. If p0.x stays as it is, that is */
+	for (int i = f, one = -1; i < n; i++) {
+		const ins *x = &p->x[i]; if (!x->flow || !(x->w >> 49 & 1) || (x->w >> 55 & 15) < 13) continue; if ((x->w >> 55 & 15) == 15) { one = -1; continue; } if (one < 0) { one = i; continue; }
+		int j = i + 1, fine = (p->x[one].w ^ x->w) >> 55 & 3; while (j < n && !(p->x[j].flow && (p->x[j].w >> 49 & 1) && (p->x[j].w >> 55 & 15) >= 13)) j++; if (j == n || (p->x[j].w >> 55 & 15) != 15) continue;
+		for (int q = one + 1; q < i; q++) { for (int d = 0; d < p->x[q].nd; d++) if (p->x[q].d[d].u + p->x[q].d[d].n > P0) fine = 0; }
+		for (k = p->blk[one] + 1; fine && k < p->blk[i]; k++) for (int e = 0; e < p->b[k].ns; e++) if (p->b[k].succ[e] < p->blk[one] + 1 || p->b[k].succ[e] > p->blk[i]) fine = 0;
+		for (k = 0; fine && k < p->nb; k++) for (int e = 0; e < p->b[k].ns; e++) if (p->b[k].succ[e] == p->blk[i] && k < p->blk[one]) fine = 0; else if (p->b[k].succ[e] == p->blk[i] && k > p->blk[i]) fine = 0;
+		for (k = p->blk[one] + 1; fine && k < p->blk[i]; k++) for (int e = 0; e < p->b[k].ns; e++) if (p->b[k].succ[e] == p->blk[i]) p->b[k].succ[e] = p->blk[j];
+	}
+	/* r<a0.x + n>: the registers it can be, or else, if it only reads, all */
+	for (int i = f; i < n; i++) if (p->x[i].wild || p->x[i].into) {
+		ins *x = &p->x[i]; const int half = (x->wild ? x->wild : x->into) == 2, into = x->into; unsigned first = into ? (unsigned)(x->w >> 32 & 255) : (unsigned)(x->w & 1023), many = first < GPRS / 2 ? below(p, i) : 0, z = half ? 1 : 2;
+		if (many && (first + many) * z <= top) { ref a = { (uint16_t)(first * z), (uint8_t)(many * z), 0, 0, (uint8_t)half, NOWHERE, 0 }; if (x->ns == 12) return 0; x->s[x->ns++] = a; if (into) x->d[x->nd++] = a; x->sure = 1; continue; }	/* the others in it keep what they hold: as if it read them all */
+		if (into) { p->open = 1; WHY("array", i, first); continue; }
+		for (unsigned u = 0; u < top; u += 240) { if (x->ns == 12) return 0; x->s[x->ns++] = (ref){ (uint16_t)u, (uint8_t)(top - u < 240 ? top - u : 240), 0, 0, (uint8_t)half, NOWHERE, 0 }; }
 	}
 	return 1;
 }
@@ -432,8 +483,9 @@ static uint64_t meaning(const ins *x, nm *v, uint64_t more)
 	/* copies, constants, and sums with a number: their results have names already */
 	unsigned st = B(50, 52), dt = B(46, 48), op = B(53, 58); int c = copies(x), k = n ? kind(x, 0) : REG, known = 0; nm r = { 0, 0, 0 };
 	if (c) { nm t[8]; int z = 0; for (int j = 0; j < c; j++) for (unsigned u = 0; u < x->d[j].n; u++) t[z++ & 7] = v[x->s[j].u + u]; z = 0; for (int j = 0; j < c; j++) for (unsigned u = 0; u < x->d[j].n; u++) v[x->d[j].u + u] = t[z++ & 7]; return h; }
+	if (x->into) k = ARRAY;	/* no copy: it only goes to one of those it names */
 	if (x->cat == 1 && !B(57, 58) && st == dt && (k == NUMBER || (!x->rpt && (k == CONSTANT || k == NEXT)))) known = 1, r = a[0];
-	else if (x->cat == 1 && !B(57, 58) && !x->rpt && k == REG && (st == 3 || st == 5) && (dt == 2 || dt == 4)) known = 1, r = a[0];	/* the lower half of a number */
+	else if (x->cat == 1 && !B(57, 58) && !x->into && !x->rpt && k == REG && (st == 3 || st == 5) && (dt == 2 || dt == 4)) known = 1, r = a[0];	/* the lower half of a number */
 	else if (x->cat == 2 && (op == 16 || op == 17 || op == 29 || op == 54 || op == 55) && !BIT(42) && x->half_dst >= half && x->nd == x->rpt + 1 && !steps_on_itself(x)) {
 		nm t[4]; for (int j = 0; j < x->nd; j++) {
 			nm f, g; if (!source(x, 0, j, half, v, &f) || !source(x, 16, j, half, v, &g)) break;
@@ -503,7 +555,7 @@ static int moves(prog *g, uint8_t *gone)
 	for (int k = 0; k < g->nb; k++) {
 		const block *b = &g->b[k]; int e = b->s + b->n;
 		for (int i = b->s; i < e; i++) {
-			ins *x = &g->x[i]; if (x->nopi || x->cat != 1 || x->rpt || x->nd != 1 || x->d[0].u >= GPRS || x->keep || (x->w >> 50 & 7) != (x->w >> 46 & 7) || (x->w >> 57 & 3)) continue;
+			ins *x = &g->x[i]; if (x->nopi || x->cat != 1 || x->rpt || x->into || x->nd != 1 || x->d[0].u >= GPRS || x->keep || (x->w >> 50 & 7) != (x->w >> 46 & 7) || (x->w >> 57 & 3)) continue;
 			int what = kind(x, 0); if (what != CONSTANT && what != NEXT && !(what == REG && copies(x) == 1 && x->s[0].u < GPRS)) continue; ref d = x->d[0]; const ref a0 = { A0, 1, 0, 0, 0, 0, 0 }, s = what == REG ? x->s[0] : a0;
 			/* forward: whoever reads the copy reads the original */
 			int ok = 1, over = 0, lost = 0, uses = 0;
@@ -573,7 +625,7 @@ static int explain(prog *p, int note, int32_t *cycles)
 		if (!p->seen[k]) continue; state S = p->in[k]; int32_t t = 0; const block *b = &p->b[k]; int let = 0;	/* let: a0.x was given up with (ul) */
 		for (int i = b->s; i < b->s + b->n; i++) {
 			ins *x = &p->x[i]; int f = x->ss | x->sy << 1; for (int j = 0; let && j < x->ns; j++) if (x->s[j].u == A0) { WHY("a0.x after (ul)", i, 0); return 0; } if (x->ul) let = 1; if (x->nd && x->d[0].u == A0) let = 0;
-			if (x->wild && note) { state V = S; apply(&V, f); for (int j = 1; j < x->ns; j++) for (unsigned u = x->s[j].u; u < (unsigned)x->s[j].u + x->s[j].n; u++) { int d = V.kind[u] != x->s[j].half ? 6 : 3; if (V.t[u] + d + 1 > t || has(&V.ss, u) || has(&V.sy, u)) { if (!spare(x, u)) return 0; } } }
+			if (x->wild && !x->sure && note) { state V = S; apply(&V, f); for (int j = 1; j < x->ns; j++) for (unsigned u = x->s[j].u; u < (unsigned)x->s[j].u + x->s[j].n; u++) { int d = V.kind[u] != x->s[j].half ? 6 : 3; if (V.t[u] + d + 1 > t || has(&V.ss, u) || has(&V.sy, u)) { if (!spare(x, u)) return 0; } } }
 			if (x->nopi && f && note) {	/* a nop that waits for the next instruction, which cannot: fine; for anything else it stays */
 				int j = i + 1; while (j < b->s + b->n && p->x[j].nopi) j++; int q = j < b->s + b->n ? sync(&S, &p->x[j]) : 0;
 				if (f & ~q) { x->nopi = 0; x->keep = (uint8_t)f; }
@@ -852,7 +904,7 @@ static int32_t place(loom *m, dag *g, const ins *y, const state *S, int32_t t, i
 static int weave(const ins *x, const int *id, int n, state *S, const set *out, unsigned limit, unsigned ftop, unsigned htop, dag *g, int *order, ins *y, tally *score, int32_t lose, int32_t cuts)
 {
 	const int G = (int)limit; size_t refs = 1, su = 1, units = (size_t)G + 1; const int last = x[id[n - 1]].flow; int r = 0;
-	for (int i = 0; i < n; i++) { const ins *a = &x[id[i]]; if (a->wild) return 0; refs += a->ns; for (int j = 0; j < a->ns; j++) su += a->s[j].n; for (int j = 0; j < a->nd; j++) units += a->d[j].n; }
+	for (int i = 0; i < n; i++) { const ins *a = &x[id[i]]; if (a->wild && !a->sure) return 0; refs += a->ns; for (int j = 0; j < a->ns; j++) su += a->s[j].n; for (int j = 0; j < a->nd; j++) units += a->d[j].n; }
 	loom m; memset(&m, 0, sizeof m); m.limit = G; m.ftop = (int)ftop; m.htop = (int)htop; int32_t cur[GPRS]; uint8_t *done = calloc((size_t)n * 3, 1), *known = done + n, *need = known + n; int32_t *first = malloc(((size_t)n * 3 + 1) * sizeof *first), *dv = first + n, *when = dv + n + 1;
 	char *p = m.mem = calloc(units * (sizeof(val) + sizeof(life) + 4 * sizeof(int32_t) + 4) + refs * sizeof(int32_t) + su * 3 * sizeof(int32_t), 1); m.n = n; m.done = done; m.epoch = 1;
 	const int borrow = n <= 1024; m.reach = malloc(borrow ? (size_t)n * ((size_t)(n + 63) / 64) * 8 : 8); m.known = calloc((size_t)n * 2, sizeof(int32_t)); m.stack = m.known + n; if (!done || !first || !p || !m.reach || !m.known) goto end;
@@ -1017,7 +1069,7 @@ static void roots(const ins *x, const int *L, int n, struct been *B)
 	set dirty; clear(&dirty); B->nroot = 0;
 	for (int m = 0; m < n && m < DEEP; m++) {
 		const ins *z = &x[L[m]]; if (z->flow || z->fence || z->keep) break;
-		int can = z->cat >= 1 && z->cat <= 3 && !z->input && !z->ul && !z->wild && z->nd; for (int j = 0; can && j < z->ns; j++) if (z->s[j].u != CONST && ((z->s[j].u < P0 && z->s[j].u + z->s[j].n > A0) || any(&dirty, z->s[j].u, z->s[j].n))) can = 0;
+		int can = z->cat >= 1 && z->cat <= 3 && !z->input && !z->ul && !z->wild && !z->into && z->nd; for (int j = 0; can && j < z->ns; j++) if (z->s[j].u != CONST && ((z->s[j].u < P0 && z->s[j].u + z->s[j].n > A0) || any(&dirty, z->s[j].u, z->s[j].n))) can = 0;
 		for (int j = 0; can && j < z->nd; j++) if (z->d[j].u < P0 && z->d[j].u + z->d[j].n > SHARED) can = 0; if (can) B->root[B->nroot++] = (uint8_t)m; for (int j = 0; j < z->nd; j++) add(&dirty, z->d[j].u, z->d[j].n);
 	}
 }
@@ -1199,7 +1251,7 @@ static int total(const prog *p, const lists *l, int *id)
 static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *before, int32_t *after, int steps, int *without)	/* without: did not work out, but may without these steps */
 {
 	prog p, q, g; int r = 0; memset(&q, 0, sizeof q); memset(&g, 0, sizeof g); int32_t was = 0, now = 0; desk d; memset(&d, 0, sizeof d); lists l; memset(&l, 0, sizeof l); int32_t *from = NULL; int *ord = NULL, *pos = NULL; word *o = NULL; uint64_t *nw = NULL; ins *mine = NULL; uint8_t *gone = NULL; set *live[2] = { NULL, NULL };
-	if (n < 4 || !parse(&p, c, n) || !explain(&p, 1, &was)) goto end;
+	if (n < 4 || !parse(&p, c, n) || p.open || !explain(&p, 1, &was)) goto end;
 	int32_t work = 0; for (int i = p.first; i < n; i++) if (!p.x[i].nopi) work += p.x[i].rpt + 1; int idle = (was - work) * 64 >= was, trim = steps >> 2 & 1; if (!idle && !trim) goto end;	/* it hardly ever waits */
 	results(&p, table); if (!reach(&p)) goto end;
 	if (room < n) room = n; size_t most = 0; for (int k = 0; k < p.nb; k++) if ((size_t)p.b[k].n > most) most = (size_t)p.b[k].n; most += MORE; size_t N = (size_t)n, nb = (size_t)p.nb, words = 2 * N + 2 * nb + 16;
@@ -1252,7 +1304,7 @@ static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *
 		}
 	}
 	/* read it again as if it were new */
-	int32_t now2 = -1; int fine = parse(&q, nw, at + m); for (int j = 0; fine && j < m; j++) if (o[j].i >= 0 && p.x[o[j].i].wild) { memcpy(q.x[at + j].s, p.x[o[j].i].s, sizeof q.x[0].s); q.x[at + j].ns = p.x[o[j].i].ns; }	/* what spare() found out */
+	int32_t now2 = -1; int fine = parse(&q, nw, at + m); for (int j = 0; fine && j < m; j++) if (o[j].i >= 0 && (p.x[o[j].i].wild || p.x[o[j].i].into)) { ins *y = &q.x[at + j]; const ins *z = &mine[o[j].i]; memcpy(y->s, z->s, sizeof y->s); memcpy(y->d, z->d, sizeof y->d); y->ns = z->ns; y->nd = z->nd; y->sure = z->sure; }	/* what below() and spare() found out: same() sees to it that a0.x holds the same */
 	if (!fine || !explain(&q, 0, &now2) || now2 != now) { WHY("the new code is not right", 0, now2); goto end; }
 	q.out = p.out; if (!flow(&q, NULL)) goto end; if (!same(&p, &q, from, &l)) { WHY("the new code does something else", 0, l.ne); *without = 8 | 16; goto end; }
 	memcpy(c, nw, (size_t)(at + m > n ? at + m : n) * 8); r = 1;
