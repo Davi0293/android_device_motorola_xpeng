@@ -21,4 +21,15 @@
          volume up mutes. RedMagic's framework-res alone opens the assistant although Features > Google assistant says "Off". -->
     <integer name="config_longPressOnPowerBehavior">1</integer>
     <integer name="config_keyChordPowerVolumeUp">1</integer>
+
+    <!-- RedMagic's framework-res defaults to mode 2 (multi-target), which ignores Settings.Secure.camera_double_tap_power_gesture_disabled.
+         Settings_MFV_abroad's DoubleTapPowerSettings hardcodes launchWalletOptionOnPowerDoubleTap=false and only toggles that key,
+         so mode 1 (launch camera) lets the user turn double-press power to open camera on or off. -->
+    <integer name="config_doubleTapPowerGestureMode">1</integer>
+
+    <!-- /product/overlay ships both GmsConfigOverlayGSA_Gemini.apk and GmsConfigOverlayGSA_circletosearch.apk with the same
+         package name (com.google.android.overlay.gmsconfig.gsa), so idmap2d leaves it in STATE_NO_IDMAP and framework-res
+         falls back to empty strings for default assistant and contextual search. -->
+    <string name="config_defaultAssistant" translatable="false">com.google.android.googlequicksearchbox</string>
+    <string name="config_defaultContextualSearchPackageName" translatable="false">com.google.android.googlequicksearchbox</string>
 </resources>

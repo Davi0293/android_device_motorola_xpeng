@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Quickly open camera</string>
+    <string name="double_tap_power_title">Quickly open camera</string>
+    <string name="double_tap_power_summary">Press the power button twice to open camera</string>
+</resources>
