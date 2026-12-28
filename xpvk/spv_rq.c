@@ -18,6 +18,7 @@ typedef struct { const uint32_t *ann, *ann_id; size_t nann; const uint32_t *glob
 #ifndef XP_AS_MID
 #define XP_AS_MID (1u << 26)
 #endif
+int xp_rq_early = 1;	/* spv_early.c is on */
 int xp_rq_pad;	/* debug: code that never runs, 1..15 before the traversal, 16.. behind it (the instruction cache) */
 enum { TRayQuery = 4472, TAccel = 5341, CRayQuery = 4472, CCulling = 4478, CAddresses = 5347 };
 #define ISID(m, k) ((m)[(k) >> 5] >> ((k) & 31) & 1)
@@ -30,7 +31,7 @@ static uint32_t type_of(const spv_mod *m, uint32_t id) { const spv_inst *d = spv
 #define TWINS for (int k2 = 0; k2 < 2; k2++)
 /* near: 1 the version with the texel buffer (then it must see to it that all trees are in reach). Returns 1 done, 0 no ray queries, -1 failed, -2 only the other version does for this shader */
 #define ID(x) (l->id[x])
-int xpvk_ray_query(const uint32_t *code, size_t nw, int near, uint32_t **out, size_t *outn)
+static int ray_query(const uint32_t *code, size_t nw, int near, uint32_t **out, size_t *outn)
 {
 	spv_mod m; if (spv_parse(&m, code, nw)) return -1;
 	int has = 0; for (int i = 0; i < m.nins && SPV_OP(m.ins[i]) == SpvOpCapability; i++) has |= m.ins[i].w[1] == CRayQuery;
@@ -139,6 +140,10 @@ int xpvk_ray_query(const uint32_t *code, size_t nw, int near, uint32_t **out, si
 		o[3] = m.hdr[3]; *out = o; *outn = n + k; r = 1;
 	}
 	free(map); spv_edit_free(&e, &m); spv_free(&m); return r;
+}
+int xpvk_ray_query(const uint32_t *code, size_t nw, int near, uint32_t **out, size_t *outn)
+{
+	uint32_t *o = NULL; size_t n = 0; const int early = xp_rq_early && xpvk_rq_early(code, nw, &o, &n) == 1; const int r = early ? ray_query(o, n, near, out, outn) : ray_query(code, nw, near, out, outn); if (early) free(o); return r;
 }
 #ifdef RQ_TOOL
 #include <stdio.h>

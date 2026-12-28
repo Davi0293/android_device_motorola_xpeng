@@ -81,5 +81,6 @@ int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t
 int xpvk_coord(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_int64(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_matorder(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_rq_early(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);	/* spv_early.c: before xpvk_ray_query() */
 /* have: a bit per vertex attribute location that is given; other vertex inputs become the constant (0, 0, 0, 1) */
 int xpvk_vattr(const uint32_t *code, size_t nwords, uint64_t have, uint32_t **out, size_t *outn);

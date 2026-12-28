@@ -35,6 +35,7 @@ cc_library_shared {
         "spv_8bit.c",
         "spv_at64.c",
         "spv_coord.c",
+        "spv_early.c",
         "spv_int64.c",
         "spv_mat.c",
         "spv_heap.c",
