@@ -142,9 +142,10 @@ class XpengGPPSession final : public GPPSessionBase {
     int defFmt = outSurf_.query(2 /*NATIVE_WINDOW_FORMAT*/, SurfaceOut::kFormatRgba8888);
     int xformHint = outSurf_.query(8 /*NATIVE_WINDOW_TRANSFORM_HINT*/, 0);
 
-    // Configure input consumer (HW_TEXTURE usage keeps game UBWC compression intact; maxAcquired=4 prevents blocking game!)
+    // Configure input consumer (HW_TEXTURE | HW_COMPOSER matches SurfaceFlinger BLAST so games keep UBWC intact; maxAcquired=4 prevents blocking game!)
     abi::_ZN7android19BufferQueueConsumer25setMaxAcquiredBufferCountEi(consSp, 4);
-    abi::_ZN7android19BufferQueueConsumer20setConsumerUsageBitsEm(consSp, 0x00000100ull /*GRALLOC_USAGE_HW_TEXTURE*/);
+    abi::_ZN7android19BufferQueueConsumer20setConsumerUsageBitsEm(
+        consSp, 0x00000100ull | 0x00000800ull /*GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_COMPOSER*/);
     if (defW >= 64 && defH >= 64) {
       abi::_ZN7android19BufferQueueConsumer20setDefaultBufferSizeEjj(consSp, uint32_t(defW), uint32_t(defH));
     }
@@ -507,6 +508,7 @@ class XpengGPPSession final : public GPPSessionBase {
 
       // Emit each planned frame (fused analyse+S_1 first, optional S_2..S_4, then real R_B) with zero-wait sync_fd handoff!
       int queuedThisFrame = 0;
+      uint64_t lastOutUsage = 0;
       for (int i = 0; i < plan.count && running_.load(std::memory_order_acquire); ++i) {
         ANativeWindowBuffer* outAnw = nullptr;
         AHardwareBuffer* outAhb = nullptr;
@@ -525,6 +527,7 @@ class XpengGPPSession final : public GPPSessionBase {
           outSurf_.cancel(outAnw, outAcqFd);
           continue;
         }
+        lastOutUsage = vkOut->usage;
 
         int exportFd = -1;
         bool ok = false;
@@ -596,9 +599,10 @@ class XpengGPPSession final : public GPPSessionBase {
         sumQueueMs += double(nowNs() - tQ0) * 1e-6;
       }
       if (totalFrames < 3) {
-        LOGI("frame#%llu: slot=%d fn=%llu plan=%d analysed=%d queued=%d expTs=%.1fms dt=%.1fms",
+        LOGI("frame#%llu: slot=%d fn=%llu plan=%d analysed=%d queued=%d inU=0x%llx outU=0x%llx expTs=%.1fms dt=%.1fms",
              static_cast<unsigned long long>(totalFrames), slot, static_cast<unsigned long long>(item.frameNumber()),
              plan.count, int(analysed), queuedThisFrame,
+             static_cast<unsigned long long>(vkIn->usage), static_cast<unsigned long long>(lastOutUsage),
              (plan.count > 0 ? double(plan.presentNs[0] - arrivedNs) * 1e-6 : 0.0),
              (nowNs() - arrivedNs) * 1e-6);
       }

@@ -290,7 +290,10 @@ class SurfaceOut {
  public:
   static constexpr int kApiEgl = 1;
   static constexpr int kFormatRgba8888 = 1;
-  static constexpr uint64_t kUsageUbwcRgba = 0x00000100ull | 0x00000200ull | 0x00000800ull;  // HW_TEXTURE | HW_RENDER | HW_COMPOSER
+  // Bit 28 = GRALLOC_USAGE_PRIVATE_ALLOC_UBWC (QtiGrallocDefs.h): required by Qualcomm gralloc4 IsUBwcEnabled()
+  // so SurfaceOut allocates RGBA_8888_UBWC (0x10000b00, matching SurfaceView/VRI) instead of uncompressed RGBA_8888.
+  static constexpr uint64_t kUsageUbwcRgba =
+      0x00000100ull | 0x00000200ull | 0x00000800ull | 0x10000000ull;  // HW_TEXTURE | HW_RENDER | HW_COMPOSER | QTI_ALLOC_UBWC
 
   SurfaceOut() = default;
   ~SurfaceOut() { close(); }

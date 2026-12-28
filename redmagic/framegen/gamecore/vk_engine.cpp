@@ -684,6 +684,7 @@ CachedAhb* VkEngine::getBuffer(AHardwareBuffer* ahb, bool isOutput) {
   c.ahb = ahb;
   c.w = desc.width;
   c.h = desc.height;
+  c.usage = desc.usage;
   c.format = fmtProps.format;
   c.isOutput = isOutput;
   c.lastUsed = useTick_;

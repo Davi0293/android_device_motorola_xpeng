@@ -24,6 +24,7 @@ struct CachedAhb {
   VkImageView view = VK_NULL_HANDLE;
   VkFramebuffer fb = VK_NULL_HANDLE;
   uint32_t w = 0, h = 0;
+  uint64_t usage = 0;
   VkFormat format = VK_FORMAT_UNDEFINED;
   bool isOutput = false;
   uint64_t lastUsed = 0;
