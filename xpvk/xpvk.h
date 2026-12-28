@@ -185,7 +185,7 @@ int xp_spv_reads_subpass(const uint32_t *code, size_t nwords);
 /* tile.c: images kept out of the linear layout */
 typedef struct { VkImageCreateInfo ci; VkImageFormatListCreateInfo l; VkFormat f[3]; int listed; } xp_tile_own;
 /* what the patches did in this app, for debug.vendor.xpvk.log=1 (count.c) */
-typedef struct { atomic_uint vert, mats, reordered, frag, comp, other, small, at64, logicop, restrip, relist, relist_off, pipes, noblend, nostencil, noother, images, targets, alias, alias_fast, alias_rt, mut, mut_fast, mut_rt, devices, robust, robust_off, two, kept_kb, ord_seen, ord_done, ord_hit, ord_was, ord_now, ord_us; } xp_counts;
+typedef struct { atomic_uint vert, mats, reordered, frag, comp, other, small, at64, logicop, restrip, relist, relist_off, pipes, noblend, nostencil, noother, images, targets, alias, alias_fast, alias_rt, mut, mut_fast, mut_rt, devices, robust, robust_off, two, kept_kb, ord_seen, ord_done, ord_few, ord_hit, ord_was, ord_now, ord_us; } xp_counts;
 extern xp_counts g_cnt;
 void xp_count(atomic_uint *c, unsigned n);
 void xp_count_shader(const uint32_t *w, size_t n);

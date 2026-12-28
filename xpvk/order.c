@@ -10,6 +10,8 @@
 //  - lift(): plain instructions from behind a branch run in the empty cycles in front of it, into registers nobody needs. They cost nothing there and are gone behind it.
 //    The same with work from behind the place where several ways meet, loops included
 //  - weave(): order and registers chosen together, where that comes out better
+//  - fewer(): how many waves run at once depends on how many registers each of them gets: 6 with up to 21, only 4 with 22. A shader that is just above such a limit is written with fewer
+//    registers first, and ordered then. It stays that way if it hardly takes longer: while one wave waits for a texture or for memory, more others have work
 // A wait in the middle of a group of texture reads costs more than the empty cycles it fills: waits() counts them, and no block gets more than it had.
 //
 // Nothing here guesses. The code is read with a model of the hardware: which registers an instruction reads and writes and in which cycle, how long a result takes, which ones need the sync
@@ -31,8 +33,8 @@ typedef struct {
 	uint64_t w;		/* the instruction without its sync bits, jump mark and attached nops */
 	uint8_t cat, rpt, nop;	/* nop: attached to it (cat2 and cat3 without repeat) */
 	uint8_t ss, sy, jp;
-	uint8_t flow, nopi, eq, ul, fence, mem, input, can_nop, sfu, tex, ldst, local, war, lost, half_dst, wild, into, sure;	/* local: memory of the work group, whose loads need (ss) like a special function; mem: 1 reads, 2 writes memory; input: reads varyings; war: reads its sources some time after issue; wild: reads r<a0.x + n>, any register; into: writes it; sure: below() knows which ones that can be;
-			 * lost: its last result is none: nobody says whether that register keeps its value, so nothing may count on it */
+	uint8_t flow, nopi, eq, ul, fence, mem, input, can_nop, sfu, tex, ldst, local, war, lost, half_dst, wild, into, sure, fixed;	/* local: memory of the work group, whose loads need (ss) like a special function; mem: 1 reads, 2 writes memory; input: reads varyings; war: reads its sources some time after issue; wild: reads r<a0.x + n>, any register; into: writes it; sure: below() knows which ones that can be;
+			 * fixed: reads memory that nobody writes; lost: its last result is none: nobody says whether that register keeps its value, so nothing may count on it */
 	uint8_t nd, ns; ref d[8], s[12];
 	uint8_t keep, was;	/* was: a nop's length. keep: sync bits the compiler set and the model sees no reason for: they stay */
 	int32_t to;		/* branches: the instruction they go to */
@@ -196,7 +198,7 @@ static int decode(uint64_t w, int at, ins *x)
 		if (!op && BIT(0) && BIT(23) && !BIT(22) && !BIT(40) && !BIT(52) && !BIT(53)) { x->mem = 1; unsigned n = B(24, 31); return n && n < 5 && wr(x, R(32), h, n, 0) && rd(x, R(14), 0, 2, 0, 0); }	/* ldg: from an address in two registers */
 		if (!BIT(40) && (by || (!op && !B(4, 5)))) {	/* the bindless forms */
 			unsigned k = B(14, 19), n = B(12, 13) + 1, mode = B(6, 7), dd = B(9, 10); if (mode > 2) return 0;
-			if (k == 0x1e && BIT(22) && B(52, 53) == 2) { x->mem = 1; return wr(x, R(32), !((ty & 3) == 3), n, 0) && (BIT(23) || rd(x, R(24), 0, 1, 0, 0)) && (!mode || rd(x, R(41), 0, 1, 0, 0)); }	/* ldc */
+			if (k == 0x1e && BIT(22) && B(52, 53) == 2) { x->mem = 1; x->fixed = 1; return wr(x, R(32), !((ty & 3) == 3), n, 0) && (BIT(23) || rd(x, R(24), 0, 1, 0, 0)) && (!mode || rd(x, R(41), 0, 1, 0, 0)); }	/* ldc */
 			if ((BIT(23) && !by) || B(20, 22) != 6 || !BIT(53)) return 0;
 			if (k >= 0x10 && k <= 0x1a && k != 0x13 && k != 0x14) {	/* atomic.b: the operand comes in behind the register that the result goes to, a second one of cmpxchg behind that */
 				unsigned d = B(32, 39), more = k == 0x15 ? 2 : 1; x->mem = 2; x->lost = 1; return !h && BIT(52) && rd(x, d + 1, 0, more, 0, 0) && wr(x, d, 0, 1, 0) && wr(x, d + 1, 0, more, 0) && rd(x, R(24), 0, dd + 1, 0, 0) && (!mode || rd(x, R(41), 0, 1, 0, 0)); }
@@ -1031,7 +1033,7 @@ static int32_t walk(const prog *p, const int *id, int n, int jp, state *S, word 
  * from. Only blocks that this branch alone leads to give any, and the results go to registers that nobody else needs. L, cnt: the instructions of every block; more: what a block hands on
  * beside p->live. Returns how many moved to block a. */
 /* The same goes for a block that several ways lead to, if all of them come through this one: its work runs either way, now earlier. On those ways nobody may touch what it reads and writes. */
-enum { DEEP = 64 };
+enum { DEEP = 64, NOWHERE16 = 0xffff };
 struct been { state in, out; tally k; uint8_t ok, nroot, root[DEEP]; };	/* see ask(); root: which of the first DEEP instructions could run before the block, as far as the block itself goes; nroot: how many, 255: not known */
 typedef struct { int id, k, now; } early;	/* an instruction that now runs before the ways that lead to its block k; now: where, once the new code is there */
 typedef struct { int **L, *cnt, *cap; uint8_t *from1, *new; set *more; int32_t *last, *lastw; int *tmp; int *dom; uint8_t *ways, *fine; set *rd, *wr; early *e; int ne, ecap; struct been *been; } lists;	/* dom: the last block that every way to k comes through (-1: none, or not looked at); ways + k * nb: the blocks
@@ -1158,18 +1160,23 @@ static int run(const prog *p, int k, nm *v, const prog *old, const int32_t *from
 	uint64_t stores = 0; *o = (seen_){ 1, 2, 3 };
 	for (int i = p->b[k].s; i < p->b[k].s + p->b[k].n; i++) {
 		const ins *q = &p->x[i]; int keep = q->keep; if (from) { if (from[i] >= 0) keep = old->x[from[i]].keep; else if (!q->nopi) return 0; if (keep & ~(q->ss | q->sy << 1)) return 0; } if (from ? from[i] < 0 : q->nopi) continue;
-		if (from && (q->rpt || q->cat > 4) && !apart(q, &old->x[from[i]])) return 0;
-		uint64_t h = meaning(q, v, q->mem ? (uint64_t)k << 20 | stores : 0);
-		if (q->mem == 1 || q->tex) o->sum += h; if (q->mem == 2 || q->fence) stores++; if (q->input) o->in = mix(o->in, h); if (q->mem == 2 || q->flow || q->fence || keep) o->seq = mix(o->seq, h + (uint64_t)keep);
+		if (from && (q->rpt || (q->cat > 4 && q->mem != 1)) && !apart(q, &old->x[from[i]])) return 0;
+		uint64_t h = meaning(q, v, q->mem && !q->fixed ? (uint64_t)k << 20 | stores : 0);
+		if ((q->mem == 1 && !q->fixed) || q->tex) o->sum += h; if (q->mem == 2 || q->fence) stores++; if (q->input) o->in = mix(o->in, h); if (q->mem == 2 || q->flow || q->fence || keep) o->seq = mix(o->seq, h + (uint64_t)keep);
 	}
 	return 1;
 }
 /* What runs early leaves the two versions apart until its old place is reached: on the way to block k the new one has already done the work of these instructions, in this order. Given the
  * names of the old version there, makes those of the new one. */
-typedef struct { const prog *a, *b; const int32_t *from; const uint8_t *one; const lists *l; const int32_t *now; } pair;	/* now: where an instruction of the old version stands in the new one */
+typedef struct { const prog *a, *b; const int32_t *from; const uint8_t *one; const lists *l; const uint16_t *map; } pair;	/* map: see fewer(); NULL: every value is in the register it was in */
 static void ahead(const pair *c, int k, nm *v)
 {
-	const lists *l = c->l; const int nb = c->a->nb; for (int j = 0, last = -1; j < l->ne; j++) if (l->e[j].id != last && (l->e[j].k == k || l->ways[(size_t)l->e[j].k * (size_t)nb + (size_t)k])) { last = l->e[j].id; meaning(&c->b->x[c->now[last]], v, 0); }
+	const lists *l = c->l; const int nb = c->a->nb; for (int j = 0, last = -1; j < l->ne; j++) if (l->e[j].id != last && (l->e[j].k == k || l->ways[(size_t)l->e[j].k * (size_t)nb + (size_t)k])) { last = l->e[j].id; meaning(&c->b->x[l->e[j].now], v, 0); }
+}
+/* the names in the old registers at the start of block k, as the new ones have them */
+static void moved(const pair *c, int k, const nm *old, nm *v)
+{
+	memcpy(v, old, sizeof *v * UNITS); if (!c->map || !k) return; const uint16_t *m = c->map + (size_t)k * GPRS; for (unsigned u = 0; u < GPRS; u++) v[u] = m[u] == NOWHERE16 ? unknown(9, u) : old[m[u]];
 }
 static int follow(const pair *c, int k, int depth, const nm *va, const nm *vb)
 {
@@ -1178,20 +1185,19 @@ static int follow(const pair *c, int k, int depth, const nm *va, const nm *vb)
 	int ok = x->ns == y->ns && run(a, k, w, a, NULL, &p) && run(b, k, w + UNITS, a, c->from, &q) && p.seq == q.seq && p.in == q.in && p.sum == q.sum; if (ok && !x->ns) for (unsigned u = 0; ok && u < UNITS; u++) if (has(&a->out, u)) ok = equal(w[u], w[UNITS + u]);
 	for (int e = 0; ok && e < x->ns; e++) {
 		int s = x->succ[e]; if (y->succ[e] != s) ok = 0; else if (c->one[s] && s != k) ok = follow(c, s, depth + 1, w, w + UNITS);
-		else { const nm *to = w; if (c->l->ne) { memcpy(t, w, sizeof *t * UNITS); ahead(c, s, t); to = t; } for (unsigned u = 0; ok && u < CONST; u++) if (has(&b->need[s], u)) ok = equal(to[u], w[UNITS + u]); }
+		else { const nm *to = w; if (c->l->ne || c->map) { moved(c, s, w, t); ahead(c, s, t); to = t; } for (unsigned u = 0; ok && u < CONST; u++) if (has(&b->need[s], u)) ok = equal(to[u], w[UNITS + u]); }
 	}
 	free(w); return ok;
 }
 static int by_place(const void *a, const void *b) { int x = ((const early *)a)->now, y = ((const early *)b)->now; return x < y ? -1 : x > y; }
-static int same(const prog *a, const prog *b, const int32_t *from, lists *l)
+static int same(const prog *a, const prog *b, const int32_t *from, lists *l, const uint16_t *map)
 {
-	if (a->nb != b->nb || b->ftop > a->ftop || b->htop > a->htop) return 0; nm *v = malloc(sizeof *v * UNITS * 2); int32_t *now = malloc((size_t)a->n * sizeof *now); int ok = v && now; const pair c = { a, b, from, l->from1, l, now };
-	if (ok && l->ne) { for (int i = 0; i < a->n; i++) now[i] = -1; for (int i = b->first; i < b->n; i++) if (from[i] >= 0) now[from[i]] = i; for (int j = 0; j < l->ne; j++) if ((l->e[j].now = now[l->e[j].id]) < 0) ok = 0; qsort(l->e, (size_t)l->ne, sizeof *l->e, by_place); }
+	if (a->nb != b->nb || b->ftop > a->ftop || b->htop > a->htop) return 0; nm *v = malloc(sizeof *v * UNITS * 2); int ok = v != NULL; const pair c = { a, b, from, l->from1, l, map };
 	for (int k = 0; ok && k < a->nb; k++) {
-		if (k && l->from1[k]) continue; nm *w = v + UNITS; for (unsigned u = 0; u < UNITS; u++) w[u] = v[u] = unknown(7, u); if (l->ne) ahead(&c, k, w);
+		if (k && l->from1[k]) continue; nm *w = v + UNITS; for (unsigned u = 0; u < UNITS; u++) v[u] = unknown(7, u); moved(&c, k, v, w); if (l->ne) ahead(&c, k, w);
 		for (unsigned u = 0; k && u < CONST; u++) if (!has(&b->need[k], u)) w[u] = unknown(8, u); ok = follow(&c, k, 0, v, w);
 	}
-	free(v); free(now); return ok;
+	free(v); return ok;
 }
 
 int xpvk_order_steps = 3; enum { ROUNDS = 2, LIFTS = 3, MORE = 24 };
@@ -1248,28 +1254,303 @@ static int total(const prog *p, const lists *l, int *id)
 {
 	int c = 0; for (int k = 0; k < p->nb; k++) { if (!p->seen[k]) continue; int m = 0; if (!l) for (int i = p->b[k].s; i < p->b[k].s + p->b[k].n; i++) if (!p->x[i].nopi) id[m++] = i; state S = p->in[k]; c += (l ? ask(p, l, k, &S) : judge(p, id, m, 0, &S)).v; } return c;
 }
-static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *before, int32_t *after, int steps, int *without)	/* without: did not work out, but may without these steps */
+/* ---- fewer registers ---- */
+/* How many waves of a shader run at the same time depends on how many registers it uses: with 17 to 21 of them it is 6 waves, with 22 only 4. The compiler of 863.1 does not look at that: many
+ * shaders use one or two more than such a limit, and a wave that waits for a texture then has too few others beside it. Here a shader gets its registers anew, for the next limit below:
+ *  - webs(): a value and everybody who reads it, over all blocks; where several ways meet, what they hand on is one web. From there on no register has a name
+ *  - sink(): what only one side of a branch needs is made there and not in front of it: that frees registers in front of the branch, and the other side saves the work
+ *  - relax(): where still too much is alive, an order that needs fewer registers
+ *  - settle_in(): a register for every web, below the limit; webs that have to lie next to each other move together. Those the outside knows (inputs, results, arrays) stay where they are
+ * Nothing is spilled and no instruction is added. All the other steps follow as usual, inside the new limit, and same() compares the end with what the compiler wrote. */
+static const uint8_t LIMITS[] = { 8, 9, 10, 12, 16, 21, 32 };	/* 16, 14, 12, 10, 8, 6 and 4 waves; below that there are enough */
+enum { TRIES = 2, ORDERS = 6 };
+typedef struct {
+	const prog *p; int nw, W, lim, half; int32_t *at, *res, *us, *node; uint16_t *un; uint8_t *fix, *full, *from1; int **L, *cnt; uint64_t *in, *out; set taken; uint32_t seed; void *m[8]; int nm;
+} tight;	/* nw: webs; W: words of a set of them; lim, half: units they may use, and those that are read as half registers; us: the webs of all units of all operands, those that instruction i reads from at[i] on, those it writes from
+		 * res[i] to at[i + 1]; node: the web of unit u at the start of block k at [k * top + u], or -1; un: the unit it was in; fix: it stays there; full: read or written as 1: half, 2: full registers; in, out: the webs alive at a block's start and end; taken: units that go through the shader without anybody naming them */
+static void *hand(tight *t, size_t n) { void *v = t->nm < 8 ? calloc(n ? n : 1, 1) : NULL; if (v) t->m[t->nm++] = v; return v; }
+static uint32_t dice(tight *t) { t->seed ^= t->seed << 13; t->seed ^= t->seed >> 17; t->seed ^= t->seed << 5; return t->seed; }
+static int32_t find(int32_t *w, int32_t v) { while (w[v] != v) v = w[v] = w[w[v]]; return v; }
+static inline int in_(const uint64_t *s, int32_t v) { return (int)(s[v >> 6] >> (v & 63) & 1); }
+static inline void put_(uint64_t *s, int32_t v) { s[v >> 6] |= 1ull << (v & 63); }
+static inline void out_(uint64_t *s, int32_t v) { s[v >> 6] &= ~(1ull << (v & 63)); }
+static int among(const int32_t *l, int n, int32_t v) { for (int i = 0; i < n; i++) if (l[i] == v) return 1; return 0; }
+#define READS(t, i, v) for (int32_t q_##v = (t)->at[i], v; q_##v < (t)->res[i] && (v = (t)->us[q_##v], 1); q_##v++)
+#define MAKES(t, i, v) for (int32_t q_##v = (t)->res[i], v; q_##v < (t)->at[(i) + 1] && (v = (t)->us[q_##v], 1); q_##v++)
+
+#define TWICE(t, i, v) among((t)->us + (t)->at[i], q_##v - (t)->at[i], v)	/* inside READS: it read that one already */
+
+/* The highest unit in use by what runs once per draw in front, up to shpe. More of it is unknown here: what loads constants from buffers or registers into the constant registers */
+static int front(const uint64_t *c, int n)
 {
-	prog p, q, g; int r = 0; memset(&q, 0, sizeof q); memset(&g, 0, sizeof g); int32_t was = 0, now = 0; desk d; memset(&d, 0, sizeof d); lists l; memset(&l, 0, sizeof l); int32_t *from = NULL; int *ord = NULL, *pos = NULL; word *o = NULL; uint64_t *nw = NULL; ins *mine = NULL; uint8_t *gone = NULL; set *live[2] = { NULL, NULL };
+	int top = 0; for (int i = 0; i < n; i++) {
+		const uint64_t w = c[i]; ins x; int e = 0; if (decode(w, i, &x)) { for (int j = 0; j < x.nd; j++) if (x.d[j].u < GPRS && x.d[j].u + x.d[j].n > e) e = x.d[j].u + x.d[j].n; for (int j = 0; j < x.ns; j++) if (x.s[j].u < GPRS && x.s[j].u + x.s[j].n > e) e = x.s[j].u + x.s[j].n; }
+		else if ((w & 0xe7ff000000000000ull) == 0x0382000000000000ull || (w & 0xe7ff000000000000ull) == 0x0402000000000000ull) continue;	/* shps, shpe */
+		else if ((w & 0xeffe000000800000ull) == 0xc706000000800000ull) { const unsigned r = B(1, 8) + B(24, 26); if (r < GPRS / 2) e = 2 * (int)r; }	/* stc: from full registers */
+		else if ((w & 0xeffe000000400000ull) == 0xc036000000400000ull && (w >> 14 & 63) == 0x1e) { if (!BIT(23) && B(24, 31) < GPRS / 2) e = 2 * (int)B(24, 31) + 2; if (B(6, 7) && B(41, 48) < GPRS / 2 && 2 * (int)B(41, 48) + 2 > e) e = 2 * (int)B(41, 48) + 2; }	/* ldc.k */
+		else return GPRS; if (e > top) top = e;
+	}
+	return top;
+}
+/* The next limit below what the shader uses. 0: there is none, or it reads no memory: then no wave has to wait long, and more of them are no use */
+static int below_(const prog *p) { int r = 0, wait = 0; for (int i = p->first; i < p->n && !wait; i++) wait = reads(&p->x[i]); for (size_t i = 0; wait && i < sizeof LIMITS; i++) if (LIMITS[i] < (p->top + 7) / 8) r = LIMITS[i]; return r; }
+/* What the hardware puts into registers before the shader starts, and takes from there behind it, whether the code uses it or not, stands in tables like the one of the results. None of that may lie above
+ * the limit. A pixel shader's varyings have numbers there that are no registers: they do not count as long as they are no smaller than was */
+static int inside(const uint32_t *h, unsigned limit, unsigned was)
+{
+	if (!h) return 0; for (unsigned i = 0; i < h[6]; i++) {
+		const uint32_t *t = h + h[5] / 4 + 5 * i; if (t[0] != 2 && t[0] != 3 && t[0] != 8 && t[0] != 27) continue; if (t[4] != 168 || t[2] != t[3] * 168 || t[3] > 64) return 0;
+		for (unsigned k = 0; k < t[3]; k++) { const uint32_t *o = h + t[1] / 4 + 42 * k + 23; unsigned g = o[0], last = 0; for (int c = 0; c < 4; c++) { const unsigned v = o[3 + c]; if (v > 3) continue; if (c && v <= last) g++; last = v; const unsigned r = halftype(o[1]) ? g / 2 : g; if (r >= limit && r < was) return 0; } }
+	}
+	return 1;
+}
+static int webs(tight *t, const prog *p, int lim)
+{
+	const int U = (int)p->top; size_t refs = 1; for (int i = p->first; i < p->n; i++) { const ins *x = &p->x[i]; if (x->nopi) continue; for (int j = 0; j < x->nd; j++) refs += x->d[j].n; for (int j = 0; j < x->ns; j++) refs += x->s[j].n; }
+	const size_t nodes = (size_t)p->nb * (size_t)U, all = nodes + refs, nb = (size_t)p->nb; if (all > 1 << 24) return 0;
+	t->p = p; t->lim = lim; t->half = (int)p->htop < lim ? (int)p->htop : lim; t->seed = 1; char *m = hand(t, ((size_t)p->n + 2) * 8 + refs * 4 + nodes * 4 + all * 2); int32_t *w = malloc(all * 4), *no = malloc(all * 4), cur[GPRS], nn = (int32_t)nodes, nu = 0; uint16_t *u0 = calloc(all, 2); uint8_t *fx = calloc(all * 2, 1), *fl = fx + all; int ok = 0;
+	t->L = hand(t, nb * sizeof(int *)); t->cnt = hand(t, nb * sizeof(int) + nb); int *ids = hand(t, ((size_t)p->n + nb * MORE * 2) * sizeof(int)); if (!m || !w || !no || !u0 || !fx || !t->L || !t->cnt || !ids) goto end;
+	t->at = (int32_t *)(void *)m; t->res = t->at + p->n + 2; t->us = t->res + p->n + 2; t->node = t->us + refs; t->un = (uint16_t *)(void *)(t->node + nodes); t->from1 = (uint8_t *)(t->cnt + nb);
+	for (int32_t v = 0; v < nn; v++) w[v] = v, u0[v] = (uint16_t)(v % U);
+	for (int k = 0; k < p->nb; k++) {
+		const block *b = &p->b[k]; for (int u = 0; u < U; u++) cur[u] = k * U + u;
+		for (int i = b->s; i < b->s + b->n; i++) {
+			const ins *x = &p->x[i]; t->at[i] = nu; if (!x->nopi) for (int j = 0; j < x->ns; j++) { const ref *f = &x->s[j]; if (f->u < GPRS) for (int u = f->u; u < f->u + f->n; u++) t->us[nu++] = cur[u], fx[cur[u]] |= f->at == NOWHERE, fl[cur[u]] |= f->half ? 1 : 2; }
+			t->res[i] = nu; if (!x->nopi) for (int j = 0; j < x->nd; j++) { const ref *f = &x->d[j]; if (f->u < GPRS) for (int u = f->u; u < f->u + f->n; u++) { w[nn] = x->into ? find(w, cur[u]) : nn; u0[nn] = (uint16_t)u; fx[nn] = f->at == NOWHERE; fl[nn] = f->half ? 1 : 2; t->us[nu++] = nn; cur[u] = nn++; } } t->at[i + 1] = nu;
+		}
+		for (int e = 0; e < b->ns; e++) { const set *need = &p->need[b->succ[e]]; for (int u = 0; u < U; u++) if (has(need, (unsigned)u)) { int32_t a = find(w, cur[u]), c = find(w, b->succ[e] * U + u); if (a < c) w[c] = a; else w[a] = c; } }
+		if (!b->ns) for (int u = 0; u < U; u++) if (has(&p->out, (unsigned)u)) fx[cur[u]] = 1;
+	}
+	for (int u = 0; u < U; u++) if (has(&p->need[0], (unsigned)u)) fx[u] = 1;	/* what the shader starts with */
+	for (int32_t v = 0; v < nn; v++) { const int32_t r = find(w, v); fx[r] |= fx[v]; fl[r] |= fl[v]; no[v] = -1; }
+	t->fix = hand(t, (size_t)nu * 2 + 1); if (!t->fix) goto end; t->full = t->fix + nu; for (int32_t q = 0; q < nu; q++) { const int32_t r = find(w, t->us[q]); if (no[r] < 0) { no[r] = t->nw; t->un[t->nw] = u0[r]; t->fix[t->nw] = fx[r]; t->full[t->nw++] = fl[r]; } t->us[q] = no[r]; }
+	for (int32_t v = 0; v < (int32_t)nodes; v++) t->node[v] = no[find(w, v)];
+	t->W = (t->nw + 63) / 64; if ((size_t)t->W * nb > 1 << 21) goto end; t->in = hand(t, (size_t)t->W * nb * 16 + 8); if (!t->in) goto end; t->out = t->in + (size_t)t->W * nb;
+	for (int k = 0; k < p->nb; k++) {	/* what is read behind the shader's end */
+		const block *b = &p->b[k]; if (b->ns) continue; for (int u = 0; u < U; u++) cur[u] = t->node[k * U + u]; for (int i = b->s; i < b->s + b->n; i++) { const ins *x = &p->x[i]; int32_t q = t->res[i]; if (!x->nopi) for (int j = 0; j < x->nd; j++) if (x->d[j].u < GPRS) for (int u = 0; u < x->d[j].n; u++) cur[x->d[j].u + u] = t->us[q++]; }
+		for (int u = 0; u < U; u++) if (has(&p->out, (unsigned)u)) { if (cur[u] >= 0) put_(t->out + (size_t)k * (size_t)t->W, cur[u]); else if (u < lim) add(&t->taken, (unsigned)u, 1); else goto end; }
+	}
+	for (int k = 0; k < p->nb; k++) for (int e = 0; e < p->b[k].ns; e++) if (t->from1[p->b[k].succ[e]] < 2) t->from1[p->b[k].succ[e]]++;
+	for (int k = 0; k < p->nb; k++) { t->from1[k] = k && t->from1[k] == 1; const block *b = &p->b[k]; t->L[k] = ids + b->s - p->first + (size_t)k * MORE * 2; for (int i = b->s; i < b->s + b->n; i++) if (!p->x[i].nopi) t->L[k][t->cnt[k]++] = i; }
+	ok = 1;
+end:
+	free(w); free(no); free(u0); free(fx); return ok;
+}
+/* what is alive at the start and the end of every block, with the orders as they are now */
+static void lives(tight *t, uint64_t *l)
+{
+	const prog *p = t->p; const size_t W = (size_t)t->W; memset(t->in, 0, W * (size_t)p->nb * 8); for (int k = 0; k < p->nb; k++) if (p->b[k].ns) memset(t->out + (size_t)k * W, 0, W * 8);
+	for (int again = 1; again;) {
+		again = 0; for (int k = p->nb - 1; k >= 0; k--) {
+			uint64_t *o = t->out + (size_t)k * W, *in = t->in + (size_t)k * W; for (int e = 0; e < p->b[k].ns; e++) { const uint64_t *s = t->in + (size_t)p->b[k].succ[e] * W; for (size_t z = 0; z < W; z++) o[z] |= s[z]; } memcpy(l, o, W * 8);
+			for (int m = t->cnt[k] - 1; m >= 0; m--) { const int i = t->L[k][m]; if (!p->x[i].into) MAKES(t, i, v) out_(l, v); READS(t, i, v) put_(l, v); }
+			for (size_t z = 0; z < W; z++) if (l[z] & ~in[z]) in[z] |= l[z], again = 1;
+		}
+	}
+}
+static int many(const uint64_t *s, int W) { int c = 0; for (int z = 0; z < W; z++) c += __builtin_popcountll(s[z]); return c; }
+/* the most units that are alive at once in block k with the order L; over: how much too many, summed up. l: room for a set */
+static int peak(const tight *t, int k, const int *L, int *over, uint64_t *l)
+{
+	const int W = t->W; memcpy(l, t->out + (size_t)k * (size_t)W, (size_t)W * 8); int c = many(l, W), most = c, sum = c > t->lim ? c - t->lim : 0;
+	for (int m = t->cnt[k] - 1; m >= 0; m--) {
+		const int i = L[m]; int top = c; MAKES(t, i, v) if (!in_(l, v)) put_(l, v), c++; if (c > top) top = c; if (t->p->x[i].rpt) READS(t, i, v) top += !in_(l, v) && !TWICE(t, i, v);	/* with repeat it still reads while it writes */
+		if (!t->p->x[i].into) MAKES(t, i, v) if (in_(l, v)) out_(l, v), c--; READS(t, i, v) if (!in_(l, v)) put_(l, v), c++;
+		if (c > top) top = c; if (top > most) most = top; if (top > t->lim) sum += top - t->lim;
+	}
+	if (over) *over = sum; return most;
+}
+/* whether an instruction may run later, and on one side of a branch only */
+static int waits_(const ins *x)
+{
+	if (x->flow || x->fence || x->keep || x->input || x->ul || x->wild || x->into || x->lost || !x->nd || !x->cat || (x->mem && !x->fixed)) return 0; for (int j = 0; j < x->nd; j++) if (x->d[j].u >= GPRS) return 0;
+	for (int j = 0; j < x->ns; j++) if (x->s[j].u >= GPRS && x->s[j].u != CONST) return 0; return 1;
+}
+/* compares neighbours in the picture: each of the four has to have the value, also one that does not come here */
+static int slopes(const ins *x) { return x->tex && 0x3f0c018 >> (x->w >> 54 & 31) & 1; }
+/* From the end of block k, as long as more than want are alive there: to the start of the blocks behind it that need the result, if only this one leads to them. Returns how many moved */
+static int sink(tight *t, int k, int want, const uint8_t *quad, uint64_t *used)
+{
+	const prog *p = t->p; const block *b = &p->b[k]; const size_t W = (size_t)t->W; uint64_t *o = t->out + (size_t)k * W, *made = used + W; int moved = 0, now = many(o, t->W), open[2] = { 0, 0 }; memset(used, 0, W * 16);
+	for (int e = 0; e < b->ns; e++) { const int s = b->succ[e]; const ins *f = &p->x[p->b[s].s]; open[e] = t->from1[s] && !quad[s] && !(f->flow && f->w >> 49 & 1 && (f->w >> 55 & 15) >= 13); }
+	for (int m = t->cnt[k] - 1; m >= 0 && now > want; m--) {
+		const int i = t->L[k][m]; int can = waits_(&p->x[i]), gain = 0, to = 0;
+		if (can) MAKES(t, i, v) if (in_(used, v) || in_(made, v) || t->fix[v]) can = 0; if (can) READS(t, i, v) if (in_(made, v) || among(t->us + t->res[i], t->at[i + 1] - t->res[i], v)) can = 0;
+		for (int e = 0; can && e < b->ns; e++) { int l = 0; MAKES(t, i, v) l |= in_(t->in + (size_t)b->succ[e] * W, v); if (l && (!open[e] || t->cnt[b->succ[e]] >= p->b[b->succ[e]].n + 2 * MORE)) can = 0; to |= l << e; }
+		if (can && to) { MAKES(t, i, v) gain += in_(o, v); READS(t, i, v) gain -= !in_(o, v) && !TWICE(t, i, v); }
+		if (!can || !to || gain < 0) { MAKES(t, i, v) put_(made, v); READS(t, i, v) put_(used, v); continue; }
+		for (int e = 0; e < b->ns; e++) if (to >> e & 1) { const int s = b->succ[e]; memmove(t->L[s] + 1, t->L[s], (size_t)t->cnt[s]++ * sizeof(int)); t->L[s][0] = i; MAKES(t, i, v) out_(t->in + (size_t)s * W, v); READS(t, i, v) put_(t->in + (size_t)s * W, v); }
+		memmove(t->L[k] + m, t->L[k] + m + 1, (size_t)(--t->cnt[k] - m) * sizeof(int)); moved++; MAKES(t, i, v) out_(o, v); READS(t, i, v) put_(o, v); now = many(o, t->W);
+	}
+	return moved;
+}
+/* Another order for block k, made from its end: the one of before, but where too much is alive whoever frees most (how 0), or always that (1), or that with some luck (more). R: the order. l: room for a set */
+static int relax(tight *t, int k, int how, int *R, uint64_t *l)
+{
+	const prog *p = t->p; const int n = t->cnt[k], *L = t->L[k], K = t->nw + UNITS + GPRS; size_t reads_ = 1; for (int m = 0; m < n; m++) { reads_ += 2 * (size_t)(t->res[L[m]] - t->at[L[m]]); const ins *x = &p->x[L[m]]; for (int j = 0; j < x->ns; j++) if (x->s[j].u >= GPRS) reads_ += x->s[j].n; }
+	dag g; memset(&g, 0, sizeof g); int32_t *h = malloc(((size_t)n * 3 + (size_t)K * 2 + reads_ * 2) * 4); if (!h) return 0; g.head = h; g.left = h + n; g.list = g.left + n; g.lastw = g.list + n; g.lastr = g.lastw + K; int32_t *rn = g.lastr + K, *rw = rn + reads_; int nr = 0, ok = 1, fence = -1, store = -1, in = -1, tex = -1, nl = 0, done = 0;
+	for (int m = 0; m < n; m++) g.head[m] = -1, g.left[m] = 0; memset(g.lastw, -1, (size_t)K * 8);
+#define LINK(a) do { if ((a) >= 0 && (a) != m) ok &= link_(&g, m, (a), 0); } while (0)	/* backwards: m comes first, then a */
+#define GET(v) do { const int32_t y_ = (v); LINK(g.lastw[y_]); rn[nr] = g.lastr[y_]; rw[nr] = m; g.lastr[y_] = nr++; } while (0)
+#define SET(v) do { const int32_t y_ = (v); for (int32_t r_ = g.lastr[y_]; r_ >= 0; r_ = rn[r_]) LINK(rw[r_]); LINK(g.lastw[y_]); g.lastw[y_] = m; g.lastr[y_] = -1; } while (0)
+	for (int m = 0; m < n && ok; m++) {
+		const int i = L[m]; const ins *x = &p->x[i];
+		if (x->fence || x->keep || x->flow || x->ul) { for (int z = fence < 0 ? 0 : fence; z < m; z++) LINK(z); fence = m; } else LINK(fence);
+		READS(t, i, v) { GET(v); if (t->fix[v]) GET(t->nw + UNITS + t->un[v]); } for (int j = 0; j < x->ns; j++) if (x->s[j].u >= GPRS && x->s[j].u != CONST) for (unsigned u = x->s[j].u; u < (unsigned)x->s[j].u + x->s[j].n; u++) GET(t->nw + (int)u);
+		if (x->rpt) for (int j = 0, z = t->at[i]; j < x->ns; z += x->s[j].u < GPRS ? x->s[j].n : 0, j++) if (x->s[j].u < GPRS && touches(x->d, x->nd, &x->s[j])) for (int u = 0; u < x->s[j].n; u++) SET(t->us[z + u]);	/* it writes over its own sources, whatever register they get: who else reads them comes first */
+		MAKES(t, i, v) { SET(v); if (t->fix[v]) SET(t->nw + UNITS + t->un[v]); } for (int j = 0; j < x->nd; j++) if (x->d[j].u >= GPRS) for (unsigned u = x->d[j].u; u < (unsigned)x->d[j].u + x->d[j].n; u++) SET(t->nw + (int)u);
+		if (x->input) { LINK(in); in = m; } if (x->tex) { LINK(tex); tex = m; }
+		if (x->mem == 2) { for (int z = store < 0 ? 0 : store; z < m; z++) if (p->x[L[z]].mem) LINK(z); store = m; } else if (x->mem) LINK(store);
+	}
+#undef LINK
+#undef GET
+#undef SET
+	memcpy(l, t->out + (size_t)k * (size_t)t->W, (size_t)t->W * 8); int c = many(l, t->W); for (int m = 0; m < n; m++) if (!g.left[m]) g.list[nl++] = m;
+	for (; ok && nl; done++) {
+		int best = -1, last = 0; int64_t bv = 0; for (int z = 1; z < nl; z++) if (g.list[z] > g.list[last]) last = z; const int slack = how > 1 ? (int)(dice(t) % 6) : 0;
+		for (int z = how == 1 ? 0 : -1; z < nl; z++) {	/* first the one that was last until now */
+			const int m = g.list[z < 0 ? last : z], i = L[m]; const ins *x = &p->x[i]; int up = 0, down = 0, dead = 0; MAKES(t, i, v) if (in_(l, v)) down++; else dead++; if (x->into) down = dead = 0;
+			READS(t, i, v) up += !TWICE(t, i, v) && (!in_(l, v) || (!x->into && among(t->us + t->res[i], t->at[i + 1] - t->res[i], v))); const int then = c - down + up; int top = c + dead + (x->rpt ? up : 0); if (then > top) top = then;
+			if (z < 0) { if (top <= t->lim - slack) { best = last; break; } continue; }
+			const int64_t e = (int64_t)(top > t->lim ? top - t->lim : 0) * 100000 + (int64_t)(then - c) * 1000 - m + (how > 1 ? dice(t) % (uint32_t)(how * 300) : 0); if (best < 0 || e < bv) best = z, bv = e;
+		}
+		const int m = g.list[best], i = L[m]; R[n - 1 - done] = i; g.list[best] = g.list[--nl]; if (!p->x[i].into) MAKES(t, i, v) if (in_(l, v)) out_(l, v), c--; READS(t, i, v) if (!in_(l, v)) put_(l, v), c++;
+		for (int e = g.head[m]; e >= 0; e = g.e[e].next) if (!--g.left[g.e[e].to]) g.list[nl++] = g.e[e].to;
+	}
+	free(g.e); free(h); return ok && done == n;
+}
+/* Looks for a register for every web, in the orders as they are now. by: how many units each one moves */
+typedef struct { int32_t s, e, next; } span;	/* alive from s to e, in a count over all blocks; next: the web's next one */
+typedef struct { int32_t up, by, first, next, size, cost, back; } knot;	/* webs that can only move together. up: towards the one that stands for all, by: how far they moved, first, next: the webs, size: how many, cost: of taking them out, back: how often that happened */
+typedef struct { uint64_t *occ; span *r; int32_t *of, *at, *nx, *lo, *hi; int W; } room;	/* occ: when each unit is in use; r, of: the webs' spans; lo, hi: from the start of the first one to the end of the last; at, nx: the webs in a unit */
+static inline uint64_t part_(const span *r, int z) { uint64_t m = ~0ull; if (z == r->s >> 6) m <<= r->s & 63; if (z == r->e >> 6) m &= ~0ull >> (63 - (r->e & 63)); return m; }
+static int meets(const room *R, int u, int32_t v)
+{
+	const uint64_t *o = R->occ + (size_t)u * (size_t)R->W; for (int32_t s = R->of[v]; s >= 0; s = R->r[s].next) { const span *r = &R->r[s]; for (int z = r->s >> 6; z <= r->e >> 6; z++) if (o[z] & part_(r, z)) return 1; } return 0;
+}
+static inline int both(const room *R, int32_t a, int32_t b) { if (R->hi[a] < R->lo[b] || R->hi[b] < R->lo[a]) return 0; for (int32_t s = R->of[a]; s >= 0; s = R->r[s].next) for (int32_t q = R->of[b]; q >= 0; q = R->r[q].next) if (R->r[s].s <= R->r[q].e && R->r[q].s <= R->r[s].e) return 1; return 0; }
+static void lay(room *R, const tight *t, const knot *g, int32_t a, int on)
+{
+	for (int32_t v = g[a].first; v >= 0; v = g[v].next) {
+		const int u = t->un[v] + g[a].by; uint64_t *o = R->occ + (size_t)u * (size_t)R->W; for (int32_t s = R->of[v]; s >= 0; s = R->r[s].next) for (int z = R->r[s].s >> 6; z <= R->r[s].e >> 6; z++) if (on) o[z] |= part_(&R->r[s], z); else o[z] &= ~part_(&R->r[s], z);
+		if (on) R->nx[v] = R->at[u], R->at[u] = v; else { int32_t *q = &R->at[u]; while (*q != v) q = &R->nx[*q]; *q = R->nx[v]; }
+	}
+}
+static inline int allowed(uint8_t f, int u, int whole, int half) { return !((f & 2 && u >= whole) || (f & 1 && u >= half)); }
+static int32_t knot_(knot *g, int32_t v) { while (g[v].up != v) v = g[v].up = g[g[v].up].up; return v; }
+static void join(tight *t, knot *g, int32_t a, int32_t b) { a = knot_(g, a); b = knot_(g, b); if (a == b) return; if (a > b) { int32_t c = a; a = b; b = c; } g[b].up = a; t->fix[a] |= t->fix[b]; t->full[a] |= t->full[b]; }
+static int settle_in(tight *t, int16_t *by, uint64_t *l)
+{
+	const prog *p = t->p; const int nw = t->nw, whole = (int)p->ftop < t->lim ? (int)p->ftop : t->lim, half = t->half; const size_t TW = (size_t)t->W; int points = 0, cap = nw * 3 + 1024, nr = 0, ok = 0, nt = 0, ng = 0; for (int k = 0; k < p->nb; k++) points += t->cnt[k] + 1;
+	room R; R.W = (points + 63) / 64; R.r = malloc((size_t)cap * sizeof *R.r); R.of = malloc((size_t)nw * 6 * 4); R.at = malloc(GPRS * 4); R.occ = malloc(GPRS * (size_t)R.W * 8); knot *g = malloc((size_t)nw * sizeof *g); uint8_t *kind_ = malloc((size_t)nw * 3); if (!R.r || !R.of || !R.at || !R.occ || !g || !kind_) goto end;
+	R.nx = R.of + nw; R.lo = R.nx + nw; R.hi = R.lo + nw; int32_t *till = R.hi + nw, *todo = till + nw; uint8_t *fix0 = kind_ + nw, *full0 = fix0 + nw; memcpy(fix0, t->fix, (size_t)nw); memcpy(full0, t->full, (size_t)nw); memset(R.of, -1, (size_t)nw * 4);
+	/* point base + m is right behind the instruction at m, base + n the block's end */
+	for (int k = 0, base = 0; k < p->nb; base += t->cnt[k++] + 1) {
+		const int n = t->cnt[k]; memcpy(l, t->out + (size_t)k * TW, TW * 8); for (size_t z = 0; z < TW; z++) for (uint64_t h = l[z]; h; h &= h - 1) till[z * 64 + (size_t)__builtin_ctzll(h)] = base + n;
+#define SPAN(v, from) do { if (nr == cap) { span *r_ = realloc(R.r, (size_t)(cap *= 2) * sizeof *r_); if (!r_) goto end; R.r = r_; } R.r[nr] = (span){ (from), till[v], R.of[v] }; R.of[v] = nr++; } while (0)
+		for (int m = n - 1; m >= 0; m--) {
+			const int i = t->L[k][m]; const ins *x = &p->x[i]; MAKES(t, i, v) if (!in_(l, v)) put_(l, v), till[v] = base + m; if (x->rpt) READS(t, i, v) if (!in_(l, v)) put_(l, v), till[v] = base + m;
+			if (!x->into) MAKES(t, i, v) if (in_(l, v)) { out_(l, v); SPAN(v, base + m); }
+			READS(t, i, v) if (!in_(l, v)) put_(l, v), till[v] = m ? base + m - 1 : -1;
+		}
+		for (size_t z = 0; z < TW; z++) for (uint64_t h = l[z]; h; h &= h - 1) { const int32_t v = (int32_t)(z * 64) + __builtin_ctzll(h); if (till[v] >= 0) SPAN(v, base); }	/* read by the block's first one only: alive before it, and that is the end of the block in front */
+#undef SPAN
+	}
+	/* the parts of a vector, of a repeat, and what a repeat writes over its own sources */
+	for (int32_t v = 0; v < nw; v++) g[v] = (knot){ v, 0, -1, -1, 0, 0, 0 };
+	for (int i = p->first; i < p->n; i++) {
+		const ins *x = &p->x[i]; if (x->nopi) continue; int32_t q = t->at[i], at[20]; for (int j = 0; j < x->ns + x->nd; j++) {
+			const int res = j >= x->ns; const ref *f = res ? &x->d[j - x->ns] : &x->s[j]; at[j] = -1; if (f->u >= GPRS) continue; at[j] = t->us[q]; for (int u = 1; u < f->n; u++) join(t, g, at[j], t->us[q + u]); q += f->n;
+			for (int z = res ? x->ns : 0; z < j; z++) if (at[z] >= 0 && (res ? x->d[z - x->ns].at : x->s[z].at) == f->at) join(t, g, at[z], at[j]); for (int z = 0; res && x->rpt && z < x->ns; z++) if (at[z] >= 0 && clash(&x->s[z], f)) join(t, g, at[z], at[j]);
+		}
+	}
+	const int whole_only = !p->htop;	/* no half registers at all: then the lower halves speak for both */
+	for (int32_t v = nw - 1; v >= 0; v--) { const int32_t a = knot_(g, v); ng += a == v; if (whole_only && t->un[v] & 1) continue; g[v].next = g[a].first; g[a].first = v; g[a].size++; int n = 0; R.lo[v] = points; R.hi[v] = 0; for (int32_t s = R.of[v]; s >= 0; s = R.r[s].next) { const span *q = &R.r[s]; n += q->e - q->s + 1; if (q->s < R.lo[v]) R.lo[v] = q->s; if (q->e > R.hi[v]) R.hi[v] = q->e; } g[a].back += n; }
+	for (int32_t a = 0; a < nw; a++) if (g[a].up == a) g[a].cost = 1000 * g[a].size + 300 * (31 - __builtin_clz((unsigned)g[a].back + 1)); else kind_[a] = 3;
+	for (int go = 0, few = 1; go < TRIES && !ok && few == 1; go++) {	/* again only if there was a place for all but one at some time */
+		memset(R.occ, 0, GPRS * (size_t)R.W * 8); memset(R.at, -1, GPRS * 4); nt = 0; t->seed = (uint32_t)go * 77 + 1; ok = 1; few = nw;
+		for (int32_t a = 0; a < nw; a++) if (g[a].up == a) { g[a].by = g[a].back = 0; int high = 0; for (int32_t v = g[a].first; v >= 0; v = g[v].next) high |= !allowed(full0[v], t->un[v], whole, half) || has(&t->taken, t->un[v]); if (high && t->fix[a]) { ok = 0; goto end; } kind_[a] = (uint8_t)(high ? 0 : t->fix[a] ? 2 : 1); if (high) todo[nt++] = a; if (kind_[a] == 2) lay(&R, t, g, a, 1); }
+		for (int32_t a = 0; a < nw; a++) if (kind_[a] == 1) { int bad = 0; for (int32_t v = g[a].first; v >= 0 && !bad; v = g[v].next) bad = meets(&R, t->un[v], v); if (bad) todo[nt++] = a; else lay(&R, t, g, a, 1); }	/* a new order may have brought some together */
+		for (int steps = 300 + ng / 2; nt; steps--) {
+			if (nt < few) few = nt; if (!steps) { ok = 0; break; } int b = 0; for (int z = 1; z < nt; z++) { const knot *x = &g[todo[z]], *y = &g[todo[b]]; if (x->size > y->size || (x->size == y->size && x->back > y->back)) b = z; } const int32_t a = todo[b]; todo[b] = todo[--nt];	/* the big ones first */
+			int lo = GPRS, hi = 0, best = GPRS, max = t->lim; int64_t bc = 1ll << 60; for (int32_t v = g[a].first; v >= 0; v = g[v].next) { const int u = t->un[v]; if (u < lo) lo = u; if (u > hi) hi = u; } const int step = t->full[a] & 2 ? 2 : 1;
+			for (int pass = 0; pass < 2 && best == GPRS; pass++) for (int s = -(lo / step) * step; hi + s < max; s += step) {	/* first where it is free */
+				int fine = 1; for (int32_t v = g[a].first; v >= 0 && fine; v = g[v].next) { const int u = t->un[v] + s; fine = allowed(full0[v], u, whole, half) && !has(&t->taken, (unsigned)u) && (pass || !meets(&R, u, v)); } if (!fine) continue;
+				if (!pass) { int64_t c = s != 0; if (lo + s > 0) c += !meets(&R, lo + s - 1, g[a].first); if (hi + s + 1 < max) c += !meets(&R, hi + s + 1, g[a].first); if (c < bc) bc = c, best = s; continue; }	/* where it leaves the smallest gaps */
+				int32_t who[32]; int nw_ = 0; int64_t c = 1000 + dice(t) % 500;	/* else where it costs least to take out those who are there */
+				for (int32_t v = g[a].first; v >= 0 && c < bc; v = g[v].next) for (int32_t q = R.at[t->un[v] + s]; q >= 0; q = R.nx[q]) { if (!both(&R, q, v)) continue; const int32_t y = knot_(g, q); if (among(who, nw_, y)) continue; if (t->fix[y] || nw_ == 32) { c = 1ll << 60; break; } who[nw_++] = y; c += g[y].cost + 10000 * (int64_t)g[y].back; }
+				if (c < bc) bc = c, best = s;
+			}
+			if (best == GPRS) { ok = 0; goto end; } g[a].by = best;
+			for (int32_t v = g[a].first; bc >= 1000 && v >= 0; v = g[v].next) for (int32_t q = R.at[t->un[v] + best]; q >= 0;) { const int32_t y = knot_(g, q); if (!both(&R, q, v)) { q = R.nx[q]; continue; } lay(&R, t, g, y, 0); g[y].back++; todo[nt++] = y; q = R.at[t->un[v] + best]; }
+			lay(&R, t, g, a, 1);
+		}
+	}
+	for (int32_t v = 0; ok && v < nw; v++) by[v] = (int16_t)g[knot_(g, v)].by;
+end:
+	free(R.r); free(R.of); free(R.at); free(R.occ); free(g); free(kind_); return ok && !nt;
+}
+/* The same shader with at most limit registers, as a program of its own: s. org: which of p's instructions each of its own is; map: for the registers at the start of each block, where p has that value (NOWHERE16: nowhere).
+ * 0: it does not fit */
+static int fewer(const prog *p, int limit, prog *s, int **org, uint16_t **map)
+{
+	const int lim = limit * 8; int r = 0, most = 0; memset(s, 0, sizeof *s); for (int k = 0; k < p->nb; k++) if (p->seen[k] && many(p->need[k].w, GPRS / 64) > lim + 32) return 0;	/* so much only goes through */
+	tight t; memset(&t, 0, sizeof t); uint64_t *l = NULL; int16_t *by = NULL; int *R = NULL; uint8_t *quad = NULL; if (!webs(&t, p, lim)) goto end;
+	size_t big = 1; for (int k = 0; k < p->nb; k++) if ((size_t)p->b[k].n > big) big = (size_t)p->b[k].n; l = malloc((size_t)t.W * 24); by = calloc((size_t)t.nw, sizeof *by); R = malloc((big + 2 * MORE) * sizeof *R); quad = calloc((size_t)p->nb, 1); if (!l || !by || !R || !quad) goto end; lives(&t, l);
+	for (int k = 0; k < p->nb; k++) for (int i = p->b[k].s; i < p->b[k].s + p->b[k].n; i++) quad[k] |= (uint8_t)slopes(&p->x[i]); for (int again = 1; again;) { again = 0; for (int k = p->nb - 1; k >= 0; k--) for (int e = 0; e < p->b[k].ns; e++) { const int q = p->b[k].succ[e]; if (t.from1[q] && quad[q] && !quad[k]) quad[k] = 1, again = 1; } }
+	for (int round = 0, moved = 1; moved && round < 20; round++) { moved = 0; for (int k = 0; k < p->nb; k++) if (peak(&t, k, t.L[k], NULL, l) > lim) moved += sink(&t, k, lim - 8, quad, l); if (moved) lives(&t, l); }
+	for (int k = 0; k < p->nb; k++) {
+		int over, m = peak(&t, k, t.L[k], &over, l); for (int how = 0; m > lim && how < (t.cnt[k] > 400 ? ORDERS / 4 : ORDERS); how++) { int o, q; if (!relax(&t, k, how < 2 ? how : 2 + how / 6, R, l)) goto end; q = peak(&t, k, R, &o, l); if (q < m || (q == m && o < over)) m = q, over = o, memcpy(t.L[k], R, (size_t)t.cnt[k] * sizeof *R); if (how == 1 && m > lim + 12) break; }
+		if (m > lim) { WHY("too many alive", p->b[k].s, m - lim); goto end; } if (m > most) most = m;
+	}
+	if (!settle_in(&t, by, l)) { WHY("no place", 0, most); goto end; }
+	/* the new program: each block starts with a nop that nobody writes, for the jump mark */
+	size_t N = (size_t)p->first + 1, nb = (size_t)p->nb; for (int k = 0; k < p->nb; k++) N += (size_t)t.cnt[k] + 1; *s = *p; s->live = s->need = NULL; s->x = calloc(N, sizeof(ins)); s->b = malloc(nb * sizeof *s->b); s->blk = calloc(N + 1, sizeof(int)); s->in = malloc(nb * sizeof *s->in); s->seen = calloc(nb, 1); *org = malloc(N * sizeof(int)); *map = malloc(nb * GPRS * sizeof(uint16_t));
+	if (!s->x || !s->b || !s->blk || !s->in || !s->seen || !*org || !*map) goto end; memset(*map, 0xff, nb * GPRS * sizeof(uint16_t)); s->ftop = p->ftop < (unsigned)lim ? p->ftop : (unsigned)lim; s->htop = p->htop < (unsigned)lim ? p->htop : (unsigned)lim; s->top = s->ftop > s->htop ? s->ftop : s->htop;
+	int n = p->first; for (int k = 0; k < p->nb; k++) {
+		s->b[k] = p->b[k]; s->b[k].s = n; s->b[k].n = t.cnt[k] + 1; s->blk[n] = k; (*org)[n] = -1; s->x[n].nopi = 1; s->x[n].to = -1; s->x[n].jp = p->x[p->b[k].s].jp; n++;
+		for (int m = 0; m < t.cnt[k]; m++, n++) {
+			const int i = t.L[k][m]; ins *x = &s->x[n]; *x = p->x[i]; s->blk[n] = k; (*org)[n] = i; int32_t q = t.at[i]; for (int j = 0; j < x->ns + x->nd; j++) { ref *f = j < x->ns ? &x->s[j] : &x->d[j - x->ns]; if (f->u >= GPRS) continue; const int d = by[t.us[q]]; q += f->n; if (d) rename_(x, f, (unsigned)(f->u + d)); }
+		}
+		for (unsigned u = 0; u < p->top; u++) { const int32_t v = t.node[(size_t)k * p->top + u]; if (v >= 0 && has(&p->need[k], u)) (*map)[(size_t)k * GPRS + (unsigned)(t.un[v] + by[v])] = (uint16_t)u; }
+	}
+	s->n = n; r = 1;
+end:
+	for (int i = 0; i < t.nm; i++) free(t.m[i]); free(l); free(by); free(R); free(quad); return r;
+}
+
+typedef struct { prog s; int *org; uint16_t *map; int limit, front; } less;	/* what fewer() made: limit: 0: nothing yet, -1: it does not fit; front: units in use by the part in front */
+/* without: did not work out, but may without these steps. few: with fewer registers, for more waves at once: then it may take up to most_ cycles, and full, half say how many full and half registers it uses.
+ * Without few full says whether there is anything to gain that way */
+static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *before, int32_t *after, int steps, int *without, less *few, int32_t most_, int *full, int *half)
+{
+	prog p, q, g; const prog *h = &p; const int *org = NULL; const uint16_t *map = NULL; const int limit = few != NULL; int r = 0; memset(&q, 0, sizeof q); memset(&g, 0, sizeof g); int32_t was = 0, now = 0; desk d; memset(&d, 0, sizeof d); lists l; memset(&l, 0, sizeof l); int32_t *from = NULL; int *ord = NULL, *pos = NULL; word *o = NULL; uint64_t *nw = NULL; ins *mine = NULL; uint8_t *gone = NULL; set *live[2] = { NULL, NULL };
 	if (n < 4 || !parse(&p, c, n) || p.open || !explain(&p, 1, &was)) goto end;
-	int32_t work = 0; for (int i = p.first; i < n; i++) if (!p.x[i].nopi) work += p.x[i].rpt + 1; int idle = (was - work) * 64 >= was, trim = steps >> 2 & 1; if (!idle && !trim) goto end;	/* it hardly ever waits */
-	results(&p, table); if (!reach(&p)) goto end;
-	if (room < n) room = n; size_t most = 0; for (int k = 0; k < p.nb; k++) if ((size_t)p.b[k].n > most) most = (size_t)p.b[k].n; most += MORE; size_t N = (size_t)n, nb = (size_t)p.nb, words = 2 * N + 2 * nb + 16;
+	int32_t work = 0; for (int i = p.first; i < n; i++) if (!p.x[i].nopi) work += p.x[i].rpt + 1; int idle = (was - work) * 64 >= was, trim = steps >> 2 & 1; if (!idle && !trim && !limit) goto end;	/* it hardly ever waits */
+	results(&p, table); if (!reach(&p)) goto end; if (!limit) *full = below_(&p), most_ = was - 1;
+	if (limit) {
+		if (!few->limit) {	/* only if the compiler counts as this does: then nobody else uses registers that this does not know of */
+			few->limit = below_(&p); few->front = front(c, p.first); if ((*full >= 0 && (*full != (int)(p.ftop + 7) / 8 || *half != (int)(p.htop + 3) / 4)) || !few->limit || few->front > few->limit * 8 || !inside(table, (unsigned)few->limit, (p.top + 7) / 8) || !fewer(&p, few->limit, &few->s, &few->org, &few->map)) few->limit = -1;
+		}
+		if (few->limit < 0) goto end; h = &few->s; org = few->org; map = few->map;
+	}
+	if (room < n) room = n; size_t most = 0; for (int k = 0; k < p.nb; k++) { if ((size_t)p.b[k].n > most) most = (size_t)p.b[k].n; if ((size_t)h->b[k].n > most) most = (size_t)h->b[k].n; } most += MORE; const size_t N = (size_t)h->n, nb = (size_t)p.nb, words = 2 * N + 2 * nb + 16;
 	d.id = malloc(most * 2 * sizeof(int)); d.keep = malloc(most * 2 * sizeof *d.keep); d.g.head = malloc(most * 5 * sizeof(int32_t)); d.g.need = malloc(most); d.g.lastw = malloc(sizeof(int32_t) * UNITS * 2); mine = malloc(N * sizeof *mine); ord = malloc((N + nb * MORE) * sizeof *ord); pos = malloc(nb * sizeof *pos);
 	l.L = malloc(nb * sizeof *l.L); l.cnt = calloc(nb, sizeof(int)); l.cap = malloc(nb * sizeof(int)); l.from1 = calloc(nb * 2, 1); l.more = calloc(nb, sizeof *l.more); l.last = malloc(sizeof(int32_t) * UNITS * 2); l.tmp = malloc(most * sizeof(int)); l.been = malloc(nb * sizeof *l.been); o = malloc(words * sizeof *o); from = malloc((size_t)room * sizeof *from); nw = calloc((size_t)room, 8); gone = calloc(N, 1);
 	if (!d.id || !d.keep || !d.g.head || !d.g.need || !d.g.lastw || !mine || !ord || !pos || !l.L || !l.cnt || !l.cap || !l.from1 || !l.more || !l.last || !l.tmp || !l.been || !o || !from || !nw || !gone) goto end;
-	d.new = d.id + most; d.other = d.keep + most;  l.new = l.from1 + nb; d.g.left = d.g.head + most; d.g.prio = d.g.left + most; d.g.list = d.g.prio + most; d.g.when = d.g.list + most; d.g.lastr = d.g.lastw + UNITS; l.lastw = l.last + UNITS; memcpy(mine, p.x, N * sizeof *mine); g = p; g.x = mine;	/* the same program with registers of my own */
+	d.new = d.id + most; d.other = d.keep + most;  l.new = l.from1 + nb; d.g.left = d.g.head + most; d.g.prio = d.g.left + most; d.g.list = d.g.prio + most; d.g.when = d.g.list + most; d.g.lastr = d.g.lastw + UNITS; l.lastw = l.last + UNITS; memcpy(mine, h->x, N * sizeof *mine); g = *h; g.x = mine;	/* the same program with registers of my own */
 	for (int k = 0; k < p.nb; k++) for (int e = 0; e < p.b[k].ns; e++) if (l.from1[p.b[k].succ[e]] < 2) l.from1[p.b[k].succ[e]]++;
 	for (int k = 0; k < p.nb; k++) { l.from1[k] = k && l.from1[k] == 1; if (has(&p.need[k], A0)) trim = 0; }	/* a0.x is loaded in the block that uses it, always */
 	d.g.care = steps >> 5 & 1;
+	if (limit) { g.live = g.need = NULL; const int ok = flow(&g, NULL); live[0] = g.live; live[1] = g.need; if (!ok) goto end; }
 	/* less work first */
 	if (trim) {
-		for (int i = p.first; i < n; i++) if (mine[i].ul) mine[i].ul = 0, mine[i].w &= ~(1ull << 45);	/* set again at the end */
+		for (int i = g.first; i < g.n; i++) if (mine[i].ul) mine[i].ul = 0, mine[i].w &= ~(1ull << 45);	/* set again at the end */
 		int less = addresses(&g, l.from1, gone) + moves(&g, gone);
 		for (int pass = 0, more = 1; more && pass < 4; pass++) { g.live = g.need = NULL; free(live[0]); free(live[1]); int ok = flow(&g, gone); live[0] = g.live; live[1] = g.need; if (!ok) goto end; less += more = less ? unused(&g, gone) : 0; }
-		if (!less && !idle) goto end;
+		if (!less && !idle && !limit) goto end;
 	}
-	for (int k = 0, at = 0; k < p.nb; k++) { const block *b = &p.b[k]; l.L[k] = ord + at; l.cap[k] = b->n + MORE; at += l.cap[k]; for (int i = b->s; i < b->s + b->n; i++) if (!mine[i].nopi) l.L[k][l.cnt[k]++] = i; }
+	for (int k = 0, at = 0; k < p.nb; k++) { const block *b = &g.b[k]; l.L[k] = ord + at; l.cap[k] = b->n + MORE; at += l.cap[k]; for (int i = b->s; i < b->s + b->n; i++) if (!mine[i].nopi) l.L[k][l.cnt[k]++] = i; }
 	for (int k = 0; k < p.nb; k++) l.been[k].ok = 0, l.been[k].nroot = 255;
 	/* an order for each block, with what the blocks before it leave behind */
 	start(&g);
@@ -1277,7 +1558,7 @@ static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *
 	if (!settle(&g, &l)) goto end;
 	/* then work from behind the branches into the waits in front of them */
 	if (steps & 8 && steps & 2 && p.nb <= WAYS) {
-		l.dom = malloc(nb * sizeof(int)); l.fine = calloc(nb, 1); l.rd = malloc(nb * 2 * sizeof(set)); l.e = malloc(N * sizeof *l.e); l.ecap = n; l.ways = calloc(nb, nb); if (!l.dom || !l.fine || !l.rd || !l.e || !l.ways || !paths(&g, &l)) goto end;
+		l.dom = malloc(nb * sizeof(int)); l.fine = calloc(nb, 1); l.rd = malloc(nb * 2 * sizeof(set)); l.e = malloc(N * sizeof *l.e); l.ecap = (int)N; l.ways = calloc(nb, nb); if (!l.dom || !l.fine || !l.rd || !l.e || !l.ways || !paths(&g, &l)) goto end;
 		l.wr = l.rd + nb; for (int k = 0; k < p.nb; k++) touched(&g, &l, k);
 	}
 	for (int pass = 0; pass < LIFTS && steps & 2; pass++) {
@@ -1285,13 +1566,13 @@ static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *
 		if (!moved || !settle(&g, &l)) break; for (int k = 0; k < p.nb; k++) { if (!l.new[k] || !g.seen[k]) continue; l.new[k] = 0; state S = g.in[k]; improve(&g, k, &l, &d, steps & 1, &S); } if (!settle(&g, &l)) goto end;
 	}
 	if (steps & 16) { d.weave = 1; for (int k = 0; k < p.nb; k++) if (g.seen[k]) { state S = g.in[k]; improve(&g, k, &l, &d, 0, &S); } if (!settle(&g, &l)) goto end; }
-	int at = p.first, m = 0; for (int k = 0; k < p.nb; k++) { int w; state S = g.in[k]; if ((size_t)(m + 2 * l.cnt[k] + 2) > words) goto end; now += walk(&g, l.L[k], l.cnt[k], p.x[p.b[k].s].jp, &S, o + m, &w); pos[k] = at + m; m += w; }
-	if (now < was && at + m > room) { WHY("longer by", was - now, at + m - room); *without = steps & 16 ? 16 : 8; }
-	if (d.g.care && now < was) { int more = total(&g, &l, NULL) - total(&p, NULL, d.id); if (more > 0 && was - now < more * CUT) { WHY("more waits", was - now, more); *without = steps & 16 ? 16 : steps & 8 ? 8 : steps & 2 ? 2 : steps & 1; goto end; } }	/* a register chosen in one block can hold up another */
-	if (now >= was || at + m > room) goto end;
+	int at = p.first, m = 0; for (int k = 0; k < p.nb; k++) { int w; state S = g.in[k]; if ((size_t)(m + 2 * l.cnt[k] + 2) > words) goto end; now += walk(&g, l.L[k], l.cnt[k], g.x[g.b[k].s].jp, &S, o + m, &w); pos[k] = at + m; m += w; }
+	if (now <= most_ && at + m > room) { WHY("longer by", was - now, at + m - room); *without = steps & 16 ? 16 : 8; }
+	if (d.g.care && now <= most_) { int more = total(&g, &l, NULL) - total(&p, NULL, d.id); if (more > 0 && was - now < more * CUT) { WHY("more waits", was - now, more); *without = steps & 16 ? 16 : steps & 8 ? 8 : steps & 2 ? 2 : steps & 1; goto end; } }	/* a register chosen in one block can hold up another */
+	if (now > most_ || at + m > room) goto end;
 	for (int i = 0; i < at; i++) nw[i] = c[i], from[i] = -1;
 	for (int j = 0; j < m; j++) {
-		const word *w = &o[j]; uint64_t v; from[at + j] = w->i;
+		const word *w = &o[j]; uint64_t v; from[at + j] = w->i < 0 || !org ? w->i : org[w->i];
 		if (w->i < 0) v = (uint64_t)(w->wait - 1) << 40;
 		else { const ins *x = &mine[w->i]; v = x->w; if (x->to != -1) v = (v & ~0xffffffffull) | (uint32_t)(pos[p.blk[x->to]] - (at + j)); if (w->nop) v |= (uint64_t)(w->nop & 1) << 43 | (uint64_t)(w->nop >> 1) << (x->cat == 2 ? 51 : 15); }
 		nw[at + j] = v | (uint64_t)(w->f & 1) << 44 | (uint64_t)w->jp << 59 | (uint64_t)(w->f >> 1) << 60;
@@ -1304,15 +1585,24 @@ static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *
 		}
 	}
 	/* read it again as if it were new */
-	int32_t now2 = -1; int fine = parse(&q, nw, at + m); for (int j = 0; fine && j < m; j++) if (o[j].i >= 0 && (p.x[o[j].i].wild || p.x[o[j].i].into)) { ins *y = &q.x[at + j]; const ins *z = &mine[o[j].i]; memcpy(y->s, z->s, sizeof y->s); memcpy(y->d, z->d, sizeof y->d); y->ns = z->ns; y->nd = z->nd; y->sure = z->sure; }	/* what below() and spare() found out: same() sees to it that a0.x holds the same */
+	int32_t now2 = -1; int fine = parse(&q, nw, at + m); for (int j = 0; fine && j < m; j++) if (o[j].i >= 0 && (mine[o[j].i].wild || mine[o[j].i].into)) { ins *y = &q.x[at + j]; const ins *z = &mine[o[j].i]; memcpy(y->s, z->s, sizeof y->s); memcpy(y->d, z->d, sizeof y->d); y->ns = z->ns; y->nd = z->nd; y->sure = z->sure; }	/* what below() and spare() found out: same() sees to it that a0.x holds the same */
 	if (!fine || !explain(&q, 0, &now2) || now2 != now) { WHY("the new code is not right", 0, now2); goto end; }
-	q.out = p.out; if (!flow(&q, NULL)) goto end; if (!same(&p, &q, from, &l)) { WHY("the new code does something else", 0, l.ne); *without = 8 | 16; goto end; }
-	memcpy(c, nw, (size_t)(at + m > n ? at + m : n) * 8); r = 1;
+	if (l.ne) {	/* where the work stands now that runs early, in the order in which it does */
+		int32_t *now_ = malloc(N * sizeof *now_); if (!now_) goto end; for (size_t i = 0; i < N; i++) now_[i] = -1; for (int j = 0; j < m; j++) if (o[j].i >= 0) now_[o[j].i] = at + j;
+		int lost = 0; for (int j = 0; j < l.ne; j++) lost |= (l.e[j].now = now_[l.e[j].id]) < 0; free(now_); if (lost) goto end; qsort(l.e, (size_t)l.ne, sizeof *l.e, by_place);
+	}
+	q.out = p.out; if (!flow(&q, NULL)) goto end; if (!same(&p, &q, from, &l, map)) { WHY("the new code does something else", 0, l.ne); *without = 8 | 16; goto end; }
+	memcpy(c, nw, (size_t)(at + m > n ? at + m : n) * 8); r = 1; if (limit) { *full = ((int)q.ftop > few->front ? (int)q.ftop + 7 : few->front + 7) / 8; *half = (int)(q.htop + 3) / 4; }
 end:
 	if (before) *before = was; if (after) *after = r ? now : was;
 	free(d.id); free(d.keep); free(d.g.head); free(d.g.need); free(d.g.lastw); free(d.g.e); free(mine); free(ord); free(pos); free(l.L); free(l.cnt); free(l.cap); free(l.from1); free(l.more); free(l.last); free(l.tmp); free(l.been); free(o); free(from); free(nw); free(gone); free(live[0]); free(live[1]); free(l.dom); free(l.ways); free(l.fine); free(l.rd); free(l.e); drop(&p); drop(&q); return r;
 }
-int xpvk_order(uint64_t *c, int n, int room, const uint32_t *table, int32_t *before, int32_t *after)
+int xpvk_order(uint64_t *c, int n, int room, const uint32_t *table, int32_t *before, int32_t *after, int *full, int *half)
 {
-	for (int steps = xpvk_order_steps, without; ; steps &= ~without) { without = 0; if (better(c, n, room, table, before, after, steps, &without)) return 1; if (!(steps & without)) return 0; }
+	int32_t was = 0, now = 0; int r = 0, may = 0, f = full ? *full : 0, h = half ? *half : 0; if (full) *full = *half = 0; if (room < n) room = n; uint64_t *w = full && xpvk_order_steps & (64 | 128) ? malloc((size_t)room * 8) : NULL; if (w) memcpy(w, c, (size_t)n * 8), memset(w + n, 0, (size_t)(room - n) * 8);
+	for (int steps = xpvk_order_steps, without; !r; steps &= ~without) { without = 0; r = better(c, n, room, table, &was, &now, steps, &without, NULL, 0, &may, NULL); if (!(steps & without)) break; }
+	/* the same with fewer registers, if that costs next to nothing (64) or not much (128) */
+	const int32_t most = now + now / (xpvk_order_steps & 128 ? 12 : 96); int r2 = 0; less few; memset(&few, 0, sizeof few);
+	if (w && may) for (int steps = xpvk_order_steps, without; !r2; steps &= ~without) { int32_t then = 0; without = 0; r2 = better(w, n, room, table, &was, &then, steps, &without, &few, most, &f, &h); if (r2) { memcpy(c, w, (size_t)room * 8); *full = f; *half = h; now = then; r = 1; } if (!(steps & without)) break; }
+	if (before) *before = was; if (after) *after = now; free(w); drop(&few.s); free(few.org); free(few.map); return r;
 }
