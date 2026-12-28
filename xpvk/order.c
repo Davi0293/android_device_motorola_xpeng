@@ -42,11 +42,13 @@ static inline int has(const set *s, unsigned u) { return s->w[u / 64] >> (u % 64
 static inline uint64_t bits(unsigned n) { return n < 64 ? (1ull << n) - 1 : ~0ull; }
 static inline void add(set *s, unsigned u, unsigned n)
 {
+	if (n - 1 < 63 && u % 64 + n <= 64 && u < UNITS) { s->w[u / 64] |= ((1ull << n) - 1) << u % 64; return; }	/* nearly always */
 	for (; n && u < UNITS; ) { unsigned b = u % 64, k = 64 - b < n ? 64 - b : n; s->w[u / 64] |= bits(k) << b; u += k; n -= k; }
 }
 static inline void del(set *s, unsigned u, unsigned n) { for (; n--; u++) s->w[u / 64] &= ~(1ull << (u % 64)); }
 static inline int any(const set *s, unsigned u, unsigned n)
 {
+	if (n - 1 < 63 && u % 64 + n <= 64 && u < UNITS) return (s->w[u / 64] >> u % 64 & ((1ull << n) - 1)) != 0;
 	for (; n && u < UNITS; ) { unsigned b = u % 64, k = 64 - b < n ? 64 - b : n; if (s->w[u / 64] >> b & bits(k)) return 1; u += k; n -= k; }
 	return 0;
 }
@@ -212,6 +214,7 @@ typedef struct {
 	uint8_t kind[UNITS];	/* 1: written as a half register, 2: depends on the way here */
 	set ss, sy;		/* results on their way that need the sync bit */
 	set sswar, stwar, lwar, war;	/* registers that a special function, a store, a load from the group's memory, or a texture read may not have read yet */
+	set hot;		/* where t is not FAR, and maybe some more */
 	uint8_t on;		/* 1: one of those that (ss) clears holds something, 2: sy does */
 } state;
 enum { FAR = -1000000, NEAR = 7 };
@@ -262,17 +265,22 @@ static void issue(state *s, const ins *x, int32_t t)
 	int late = x->tex || (x->ldst && !x->local);
 	for (int i = 0; i < x->nd - x->lost; i++) for (unsigned u = x->d[i].u; u < (unsigned)x->d[i].u + x->d[i].n; u++) {
 		if (x->sfu || x->local || (!late && u >= SHARED && u < A0)) { add(&s->ss, u, 1); s->on |= 1; s->t[u] = FAR; } else if (late) { add(&s->sy, u, 1); s->on |= 2; s->t[u] = FAR; }
-		else { s->t[u] = t + x->d[i].cyc; s->kind[u] = x->d[i].half; }
+		else { s->t[u] = t + x->d[i].cyc; s->kind[u] = x->d[i].half; add(&s->hot, u, 1); }
 	}
 	if (x->war) for (int i = 0; i < x->ns; i++) if (x->s[i].u < CONST) s->on |= 1, add(x->sfu ? &s->sswar : x->mem == 2 ? &s->stwar : x->local ? &s->lwar : &s->war, x->s[i].u, x->s[i].n);
+}
+/* the block ends in cycle t: the next one counts from there. What was long ago no longer matters */
+static void cool(state *s, int32_t t)
+{
+	for (int i = 0; i < UNITS / 64; i++) for (uint64_t h = s->hot.w[i]; h; h &= h - 1) { const int u = i * 64 + __builtin_ctzll(h); if (s->t[u] < t - NEAR) s->t[u] = FAR, s->hot.w[i] &= ~(h & -h); else s->t[u] -= t; }
 }
 /* carries the state at the end of a block (cycle t) over to the start of one that follows; 1: that start got worse */
 static int carry(state *to, const state *from, int32_t t, uint8_t *seen)
 {
 	int ch = !*seen; *seen = 1; to->on |= from->on; ch |= merge(&to->ss, &from->ss); ch |= merge(&to->sy, &from->sy); ch |= merge(&to->sswar, &from->sswar); ch |= merge(&to->stwar, &from->stwar); ch |= merge(&to->lwar, &from->lwar); ch |= merge(&to->war, &from->war);
-	for (int u = 0; u < UNITS; u++) {
-		int32_t v = from->t[u] - t; if (v < -NEAR) continue;
-		uint8_t k = to->t[u] == FAR ? from->kind[u] : to->kind[u] == from->kind[u] ? to->kind[u] : 2;
+	for (int i = 0; i < UNITS / 64; i++) for (uint64_t h = from->hot.w[i]; h; h &= h - 1) {
+		const int u = i * 64 + __builtin_ctzll(h); const int32_t v = from->t[u] - t; if (v < -NEAR) continue;
+		const uint8_t k = to->t[u] == FAR ? from->kind[u] : to->kind[u] == from->kind[u] ? to->kind[u] : 2; to->hot.w[i] |= h & -h;
 		if (v > to->t[u]) { to->t[u] = v; ch = 1; } if (k != to->kind[u]) { to->kind[u] = k; ch = 1; }
 	}
 	return ch;
@@ -578,10 +586,10 @@ static int explain(prog *p, int note, int32_t *cycles)
 }
 
 /* ---- a new order inside a block ---- */
-enum { WINDOW = 96, EDGES = 24, SFU_TIME = 10, TEX_TIME = 24, CUT = 96 };
+enum { WINDOW = 96, EDGES = 24, SFU_TIME = 10, TEX_TIME = 24, CUT = 96, NEVER = 1 << 28, LONG = 160 };
 
 typedef struct { int32_t to, next; int16_t d; } edge;	/* to must come after; d: how far apart it would like to be */
-typedef struct { edge *e; int ne, cap; int32_t *head, *left, *prio; int32_t *lastw, *lastr; int care; } dag;	/* lastr: chains of readers since the last write, by unit; care: look after texture reads, see waits() */
+typedef struct { edge *e; int ne, cap; int32_t *head, *left, *prio; int32_t *lastw, *lastr, *list, *when; uint8_t *need; int care; } dag;	/* lastr: chains of readers since the last write, by unit; list: what may come next, when, need: from which cycle on and with which sync bits; care: look after texture reads, see waits() */
 
 static int link_(dag *g, int a, int b, int d)
 {
@@ -595,10 +603,38 @@ static int link_(dag *g, int a, int b, int d)
  * So an order never has more such waits than the one before it, and the reads stay in the compiler's order, since neighbours in the picture come from the cache. This counts the waits. */
 static inline int some(const set *s) { uint64_t o = 0; for (int i = 0; i < UNITS / 64; i++) o |= s->w[i]; return !!o; }
 static inline int reads(const ins *x) { return x->tex || (x->ldst && !x->local && x->mem == 1); }
-static int waits(const prog *p, const int *id, int n, state S)
+/* What an order costs. t: cycles as the waits for results count them; c: cycles, every instruction once; s: a guess of how long the block stands still for special functions and textures on
+ * top of that, at, sfu, tex: the time with it, and when the last of each was issued; v: waits that cut groups of reads */
+typedef struct { int32_t t, c, s, at, sfu, tex, v; } tally;
+static const tally START = { 0, 0, 0, 0, FAR, FAR, 0 };
+static inline int alone(const ins *x, int f) { return (f & 1) && (x->cat == 5 || x->cat == 6); }
+/* x is issued next, in cycle now with the sync bits f */
+static inline void step(tally *k, state *S, const ins *x, int f, int32_t now)
 {
-	int c = 0; for (int i = 0; i < n; i++) { const ins *q = &p->x[id[i]]; int f = sync(&S, q) | q->keep; c += (f && some(&S.sy) && (f & 2 || some(&S.war))); apply(&S, f); issue(&S, q, 0); }
-	return c + some(&S.sy);
+	int32_t w = now - k->t, st = 0; k->c += (w ? w : alone(x, f)) + x->rpt + 1; k->at += w;
+	if (f) {
+		if (S->on & 2 && (f & 2 || some(&S->war))) k->v++;
+		if (f & 1 && k->sfu + SFU_TIME > k->at) st = k->sfu + SFU_TIME - k->at; if (f & 2 && k->tex + TEX_TIME > k->at && k->tex + TEX_TIME - k->at > st) st = k->tex + TEX_TIME - k->at;
+		k->s += st; k->at += st; apply(S, f);
+	}
+	k->at += x->rpt + 1; if (x->sfu || x->local) k->sfu = k->at; else if (x->tex || x->ldst) k->tex = k->at;
+	issue(S, x, now); k->t = now + len(x);
+}
+/* behind the last one: S as the next block finds it */
+static void leave(tally *k, state *S) { k->v += S->on >> 1 & 1; cool(S, k->t); }
+static tally judge(const prog *p, const int *id, int n, int jp, state *S)
+{
+	tally k = START; for (int i = 0; i < n; i++) { const ins *x = &p->x[id[i]]; int f = sync(S, x) | x->keep; int32_t now = later(S, x, k.t); if (!i && jp && x->cat == 0 && x->flow && now == k.t) k.c++; step(&k, S, x, f, now); }
+	if (!n) k.c++, k.t++; leave(&k, S); return k;
+}
+/* no order of these instructions, in whatever registers, takes fewer cycles: each one waits for what it reads */
+static int32_t least(const prog *p, const int *id, int n, state S)
+{
+	int32_t work = 0, none = 0, end = 0; for (int i = 0; i < n; i++) {
+		ins x = p->x[id[i]]; const int nd = x.nd - x.lost, l = len(&x); work += x.rpt + 1; none += x.rpt + 1 - l; if (x.cat >= 4) x.nd = 0; int32_t w = later(&S, &x, 0); if (w + l > end) end = w + l;
+		for (int j = 0; j < nd; j++) for (unsigned u = x.d[j].u; u < (unsigned)x.d[j].u + x.d[j].n; u++) if (x.sfu || x.local || x.tex || x.ldst || (u >= SHARED && u < A0)) S.t[u] = FAR; else S.t[u] = w + x.d[j].cyc, S.kind[u] = x.d[j].half;
+	}
+	return none + end > work ? none + end : work;
 }
 /* what it costs to put an instruction with the sync bits f next. more: how many reads are still to come in this block */
 static inline int32_t cut(const state *S, int f, int more) { return !some(&S->sy) ? 0 : f & 2 ? (more ? CUT : 0) : some(&S->war) ? CUT : 0; }
@@ -606,23 +642,24 @@ static inline int32_t cut(const state *S, int f, int more) { return !some(&S->sy
 static int wish(const ins *a, const ins *b, int cyc) { return a->sfu || a->local ? SFU_TIME : a->tex || a->ldst ? TEX_TIME : (b->cat == 0 || b->cat >= 4 ? 7 : 4) + cyc; }
 
 /* Orders the instructions id[0..n) of one block (nops left out; the last one stays last if it is a jump). Greedy: of all that may come next take the one that waits least, of those the
- * one the longest chain of others hangs on. S: the state at the block's start, changed on the way. Returns the cycles, or -1. */
-static int32_t arrange(const prog *p, int *id, int n, state *S, dag *g, int *out)
+ * one the longest chain of others hangs on. S: the state at the block's start, changed on the way. k: what that order costs. 0: it did not work, or loses as much as lose to waits:
+ * three times the empty cycles and once the stalls, or cuts more groups of reads than cuts */
+static int arrange(const prog *p, int *id, int n, state *S, dag *g, int *out, tally *k, int32_t lose, int32_t cuts)
 {
-	const ins *x = p->x; g->ne = 0; for (int i = 0; i < n; i++) { g->head[i] = -1; g->left[i] = 0; } for (int u = 0; u < UNITS; u++) g->lastw[u] = -1, g->lastr[u] = -1;
+	const ins *x = p->x; g->ne = 0; for (int i = 0; i < n; i++) { g->head[i] = -1; g->left[i] = 0; } memset(g->lastw, -1, UNITS * 2 * sizeof *g->lastw);	/* lastr follows */
 	int fence = -1, store = -1, in = -1, lastfixed = x[id[n - 1]].flow, read = -1, more = 0;
 	/* the readers of a unit since its last write, as lists */
-	typedef struct { int32_t who, next; } rl; size_t units = 1; for (int j = 0; j < n; j++) for (int i = 0; i < x[id[j]].ns; i++) units += x[id[j]].s[i].n; rl *r = malloc(units * sizeof *r); int nr = 0; if (!r) return -1; int ok = 1;
+	typedef struct { int32_t who, next; } rl; size_t units = 1; for (int j = 0; j < n; j++) for (int i = 0; i < x[id[j]].ns; i++) units += x[id[j]].s[i].n; rl *r = malloc(units * sizeof *r); int nr = 0; if (!r) return 0; int ok = 1;
 	for (int j = 0; j < n && ok; j++) {
 		const ins *b = &x[id[j]]; int full = b->fence || b->keep || (j == n - 1 && lastfixed);
 		if (full) { for (int i = fence < 0 ? 0 : fence; i < j; i++) ok &= link_(g, i, j, 0); fence = j; } else if (fence >= 0) ok &= link_(g, fence, j, 0);
-		if (b->ul) for (int k = g->lastr[A0]; k >= 0; k = r[k].next) ok &= link_(g, r[k].who, j, 0);	/* (ul): the last one to use a0.x */
+		if (b->ul) for (int e = g->lastr[A0]; e >= 0; e = r[e].next) ok &= link_(g, r[e].who, j, 0);	/* (ul): the last one to use a0.x */
 		for (int i = 0; i < b->ns; i++) for (unsigned u = b->s[i].u; u < (unsigned)b->s[i].u + b->s[i].n; u++) {
 			int w = g->lastw[u]; if (w >= 0) ok &= link_(g, w, j, wish(&x[id[w]], b, 0));
 			if (u != CONST) { r[nr] = (rl){ j, g->lastr[u] }; g->lastr[u] = nr++; }
 		}
 		for (int i = 0; i < b->nd; i++) for (unsigned u = b->d[i].u; u < (unsigned)b->d[i].u + b->d[i].n; u++) {
-			for (int k = g->lastr[u]; k >= 0; k = r[k].next) if (r[k].who != j) ok &= link_(g, r[k].who, j, 0);
+			for (int e = g->lastr[u]; e >= 0; e = r[e].next) if (r[e].who != j) ok &= link_(g, r[e].who, j, 0);
 			if (g->lastw[u] >= 0 && g->lastw[u] != j) ok &= link_(g, g->lastw[u], j, 0);
 			g->lastr[u] = -1; g->lastw[u] = j;
 		}
@@ -630,37 +667,53 @@ static int32_t arrange(const prog *p, int *id, int n, state *S, dag *g, int *out
 		if (g->care && b->tex) { if (read >= 0) ok &= link_(g, read, j, 0); read = j; } more += reads(b);	/* neighbours in the picture stay together */
 		if (b->mem == 2) { for (int i = store < 0 ? 0 : store; i < j; i++) if (x[id[i]].mem) ok &= link_(g, i, j, 0); store = j; } else if (b->mem && store >= 0) ok &= link_(g, store, j, 0);
 	}
-	free(r); if (!ok) return -1;
-	for (int i = n - 1; i >= 0; i--) { int32_t m = x[id[i]].rpt + 1; for (int k = g->head[i]; k >= 0; k = g->e[k].next) { int32_t v = g->e[k].d + g->prio[g->e[k].to]; if (v > m) m = v; } g->prio[i] = m; }
-	int32_t t = 0, c = 0, sfu = FAR, tex = FAR; int first = 0; uint8_t *done = calloc((size_t)n, 2), *need = done + n; int32_t *when = malloc((size_t)n * sizeof *when); if (!done || !when) { free(done); free(when); return -1; }	/* done: 2: need and when are known */
+	free(r); if (!ok) return 0;
+	for (int i = n - 1; i >= 0; i--) { int32_t m = x[id[i]].rpt + 1; for (int e = g->head[i]; e >= 0; e = g->e[e].next) { int32_t v = g->e[e].d + g->prio[g->e[e].to]; if (v > m) m = v; } g->prio[i] = m; }
+	/* how much it may lose against an order without any wait */
+	int32_t t = 0, c = 0, sfu = FAR, tex = FAR, work = 0; int nl = 0, lim = n < WINDOW ? n : WINDOW; for (int i = 0; i < n; i++) if (!g->left[i]) g->list[nl++] = i, g->when[i] = NEVER;	/* lim: only the first WINDOW that are left are looked at */
+	*k = START;
 	for (int m = 0; m < n; m++) {
-		while (done[first] == 1) first++;
-		int best = -1; int64_t bv = 0; int bf = 0; int32_t bt = 0;
-		for (int i = first, seen = 0; i < n && seen < WINDOW; i++) {
-			if (done[i] == 1) continue; seen++; if (g->left[i]) continue;
-			const ins *q = &x[id[i]]; if (!done[i]) done[i] = 2, need[i] = (uint8_t)sync(S, q), when[i] = later(S, q, t);	/* all it waits for is on its way, so this stays */
-			int f = need[i] | q->keep; int32_t w = when[i] > t ? when[i] : t, stall = 0;
-			if (f & 1 && sfu + SFU_TIME > c) stall = sfu + SFU_TIME - c; if (f & 2 && tex + TEX_TIME > c && tex + TEX_TIME - c > stall) stall = tex + TEX_TIME - c;
-			if (f && g->care) stall += cut(S, f, more);
-			int64_t v = -(int64_t)(3 * (w - t) + stall + ((f & 1) && (q->cat == 5 || q->cat == 6) && w == t ? 2 : 0)) * 100000 + g->prio[i] * 4;
-			if (best < 0 || v > bv) best = i, bv = v, bf = f, bt = w;
+		int best = -1, bl = 0; int64_t bv = 0; int bf = 0; int32_t bt = 0;
+		for (int l = 0; l < nl; l++) {
+			const int i = g->list[l]; if (i >= lim) continue; const ins *q = &x[id[i]]; if (g->when[i] == NEVER) g->need[i] = (uint8_t)sync(S, q), g->when[i] = later(S, q, t);	/* all it waits for is on its way, so this stays */
+			int f = g->need[i] | q->keep; int32_t w = g->when[i] > t ? g->when[i] : t, stall = 0;
+			if (f) {
+				if (f & 1 && sfu + SFU_TIME > c) stall = sfu + SFU_TIME - c; if (f & 2 && tex + TEX_TIME > c && tex + TEX_TIME - c > stall) stall = tex + TEX_TIME - c;
+				if (g->care) stall += cut(S, f, more); if (w == t && alone(q, f)) stall += 2;
+			}
+			int64_t v = -(int64_t)(3 * (w - t) + stall) * 100000 + g->prio[i] * 4;
+			if (best < 0 || v > bv || (v == bv && i < best)) best = i, bv = v, bf = f, bt = w, bl = l;
 		}
-		if (best < 0) { free(done); free(when); return -1; }
-		const ins *q = &x[id[best]]; c += bt - t + q->rpt + 1; if ((bf & 1) && (q->cat == 5 || q->cat == 6) && bt == t) c++; apply(S, bf); if (bf) for (int i = first; i < n; i++) need[i] &= (uint8_t)~bf; issue(S, q, bt); t = bt + len(q); if (q->sfu || q->local) sfu = c; else if (q->tex || q->ldst) tex = c;
-		more -= reads(q); done[best] = 1; out[m] = id[best]; for (int k = g->head[best]; k >= 0; k = g->e[k].next) g->left[g->e[k].to]--;
+		if (best < 0) return 0;
+		const ins *q = &x[id[best]]; c += bt - t + q->rpt + 1; if (bt == t && alone(q, bf)) c++; work += q->rpt + 1; step(k, S, q, bf, bt); t = k->t; if (q->sfu || q->local) sfu = c; else if (q->tex || q->ldst) tex = c;
+		if (3 * (k->c - work) + k->s >= lose || k->v > cuts) return 0;
+		g->list[bl] = g->list[--nl]; if (bf) for (int l = 0; l < nl; l++) g->need[g->list[l]] &= (uint8_t)~bf; if (lim < n) lim++;
+		more -= reads(q); out[m] = id[best]; for (int e = g->head[best]; e >= 0; e = g->e[e].next) if (!--g->left[g->e[e].to]) g->list[nl++] = g->e[e].to, g->when[g->e[e].to] = NEVER;
 	}
-	free(done); free(when); return c;
+	leave(k, S); return 1;
 }
 
 /* ---- other registers for what lives only inside a block ---- */
 typedef struct { int32_t def, end; int32_t up, ring; uint16_t u, was; } val;	/* one unit of a result: written at def, read for the last time at end (twice the position in the block; odd: behind the reads of
 				 * the instruction there); up: the results it can only move with; ring: all of those, in a circle */
 typedef struct { val *v; int32_t *q; int nv; } vals;
-enum { NEVER = 1 << 28, FAROFF = 48 };
+enum { FAROFF = 48 };
 
 static int32_t top_(vals *k, int32_t v) { while (k->v[v].up != v) v = k->v[v].up = k->v[k->v[v].up].up; return v; }
 static void tie(vals *k, int32_t a, int32_t b) { a = top_(k, a); b = top_(k, b); if (a == b) return; if (a > b) { int32_t t = a; a = b; b = t; } k->v[b].up = a; int32_t t = k->v[a].ring; k->v[a].ring = k->v[b].ring; k->v[b].ring = t; }
 
+/* Sets of registers as a group of values sees them, W words long. fit loses the places where the part that lies by units behind the group's start would meet a unit that is not in idle */
+static inline void narrow(set *fit, const set *idle, unsigned by, int W)
+{
+	const int c = (int)(by / 64), b = (int)(by % 64); for (int i = 0; i < W; i++) fit->w[i] &= (i + c < W ? idle->w[i + c] >> b : 0) | (b && i + c + 1 < W ? idle->w[i + c + 1] << (64 - b) : 0);
+}
+/* those that are as far from lo as step allows */
+static inline void align(set *fit, int lo, int step, int W) { const uint64_t w = step == 1 ? ~0ull : lo & 1 ? 0xaaaaaaaaaaaaaaaaull : 0x5555555555555555ull; for (int i = 0; i < W; i++) fit->w[i] = w; }
+/* the first one from at on, or GPRS */
+static inline int onward(const set *fit, int at, int W)
+{
+	int c = at / 64; if (c >= W) return GPRS; uint64_t w = fit->w[c] >> at % 64 << at % 64; while (!w && ++c < W) w = fit->w[c]; return w ? c * 64 + __builtin_ctzll(w) : GPRS;
+}
 /* how bad it is to have so little between the last use of a register's old content and the next result in it */
 static inline int32_t pinch(int32_t d) { static const int16_t cost[FAROFF] = { 1967, 1284, 943, 738, 601, 504, 431, 374, 328, 291, 260, 234, 211, 192, 175, 159, 146, 134, 123, 114, 105, 97, 89, 82, 76, 70, 65, 60, 55, 51, 47, 43, 39, 36, 32, 29, 26, 24, 21, 18, 16, 14, 12, 10, 8, 6, 4, 2 }; d = (d + 1) / 2; return d >= FAROFF ? 0 : cost[d]; }	/* 4096 / (d + 2) - 4096 / (FAROFF + 2) */
 
@@ -670,8 +723,8 @@ static int spread(ins *x, const int *id, int n, const set *out, unsigned limit, 
 {
 	const int G = (int)limit; int refs = 0, units = G, done = 0;	/* G: registers in use, in units */
 	for (int i = 0; i < n; i++) { const ins *a = &x[id[i]]; refs += a->ns + a->nd; for (int j = 0; j < a->nd; j++) units += a->d[j].n; }
-	vals k; k.nv = G; k.v = malloc(((size_t)units + 1) * sizeof *k.v); k.q = malloc(((size_t)refs + 1) * sizeof *k.q); int32_t cur[GPRS], *at = NULL, *occ[GPRS], *store = NULL; int no[GPRS]; uint8_t *fix = calloc((size_t)units + 1, 1), *full = calloc((size_t)units + 1, 1), *low = calloc((size_t)units + 1, 1);	/* fix: by top; full: per-val bit0=half bit1=full; low: how far below it the instruction's register is */
-	store = malloc(((size_t)units * 2 + (size_t)G) * sizeof *store); if (!k.v || !k.q || !fix || !full || !low || !store) goto end;
+	vals k; k.nv = G; k.v = malloc(((size_t)units + 1) * sizeof *k.v); k.q = malloc(((size_t)refs + 1) * sizeof *k.q); typedef struct { int32_t def, end; } stay; int32_t cur[GPRS], until[GPRS], next[GPRS]; stay *occ[GPRS], *store = NULL; int no[GPRS], at[GPRS], len_[GPRS], gone[GPRS]; int32_t also[GPRS], *due = malloc(((size_t)n * 2 + 2) * sizeof *due); uint8_t *fix = calloc((size_t)units + 1, 1), *full = calloc((size_t)units + 1, 1), *low = calloc((size_t)units + 1, 1);	/* fix: by top; full: per-val bit0=half bit1=full; low: how far below it the instruction's register is */
+	store = malloc(((size_t)units * 2 + (size_t)G) * sizeof *store); if (!k.v || !k.q || !fix || !full || !low || !store || !due) goto end;
 	for (int u = 0; u < G; u++) { k.v[u] = (val){ -1, -1, u, u, (uint16_t)u, (uint16_t)u }; cur[u] = u; fix[u] = 1; }
 	int r = 0;
 	for (int i = 0; i < n; i++) {
@@ -694,33 +747,44 @@ static int spread(ins *x, const int *id, int n, const set *out, unsigned limit, 
 	for (int u = 0; u < G; u++) no[u] = 0; for (int32_t v = 0; v < k.nv; v++) if (k.v[v].end >= 0) no[k.v[v].u]++;
 	{
 		/* lists that can grow: every unit gets room for twice its own plus some; when one is full, nothing more moves there */
-		int32_t *s = store; int spare_ = (units * 2 + G - k.nv) / (int)(limit ? limit : 1); if (spare_ < 0) spare_ = 0; int32_t *e = store + (size_t)units * 2 + (size_t)G;
-		at = malloc(GPRS * sizeof *at); if (!at) goto end;
-		for (unsigned u = 0; u < limit; u++) { occ[u] = s; int room = no[u] + spare_; if (s + room > e) room = (int)(e - s); at[u] = room; s += room; no[u] = 0; }
+		stay *q = store; int spare_ = (units * 2 + G - k.nv) / (int)(limit ? limit : 1); if (spare_ < 0) spare_ = 0; stay *e = store + (size_t)units * 2 + (size_t)G;
+		for (int u = 0; u < G; u++) { occ[u] = q; int room = no[u] + spare_; if (q + room > e) room = (int)(e - q); at[u] = room; q += room; no[u] = len_[u] = 0; }
 	}
-	for (int32_t v = 0; v < k.nv; v++) if (k.v[v].end >= 0) occ[k.v[v].u][no[k.v[v].u]++] = v;
+	for (int32_t v = 0; v < k.nv; v++) if (k.v[v].end >= 0) { const int u = k.v[v].u; occ[u][len_[u]++] = (stay){ k.v[v].def, k.v[v].end }; no[u]++; }
+	/* The groups come in the order in which they are made. gone: how many of a register's values were made before this one; until: when the last of those is done with, next: when the first of the others
+	 * is made; idle: the registers where it is; due: by time, those that become idle then, also: the next one of them */
+	for (int u = 0; u < G; u++) { gone[u] = 0; until[u] = -FAROFF * 4; next[u] = len_[u] ? occ[u][0].def : NEVER * 2; } memset(due, -1, ((size_t)n * 2 + 2) * sizeof *due);
+	set idle; clear(&idle); add(&idle, 0, limit); int32_t clock = 0, made = 0;
 	for (int32_t g = G; g < k.nv; g++) {
 		if (k.v[g].up != g || fix[g]) continue;
-		int lo = G, hi = 0, gk = 0; int32_t v = g; do { int u = k.v[v].u; if (u - low[v] < lo) lo = u - low[v]; if (u > hi) hi = u; gk |= full[v]; v = k.v[v].ring; } while (v != g);
-		int best = 0, step = gk & 2 ? 2 : 1; int32_t bv = -1; int max = gk == 1 ? (int)htop : gk == 2 ? (int)ftop : (int)limit;
-		for (int s = 0, here = 1; here || hi + s < max; s = here ? -(lo / step) * step : s + step, here = 0) {	/* where it is now first */
-			if (!here && !s) continue; int32_t sum = 0; int ok = 1; v = g;
+		const int32_t born = k.v[g].def; for (; clock < born; clock++) for (int32_t u = due[clock]; u >= 0; u = also[u]) add(&idle, (unsigned)u, 1);
+		for (; k.v[made].def < born; made++) {
+			const val *a = &k.v[made]; const int u = a->u; if (a->end < 0) continue; until[u] = a->end; gone[u]++; next[u] = gone[u] < len_[u] ? occ[u][gone[u]].def : NEVER * 2;
+			if (a->end < born) add(&idle, (unsigned)u, 1); else { del(&idle, (unsigned)u, 1); if (a->end < 2 * n) also[u] = due[a->end], due[a->end] = u; }
+		}
+		int lo = G, hi = 0, gk = 0, one = 1; int32_t v = g; do { int u = k.v[v].u; if (u - low[v] < lo) lo = u - low[v]; if (u > hi) hi = u; gk |= full[v]; one &= k.v[v].def == born; v = k.v[v].ring; } while (v != g);
+		/* it does not stand in its own way */
+		do { const val *a = &k.v[v]; const int u = a->u; stay *o = occ[u]; int q = gone[u]; while (o[q].def != a->def || o[q].end != a->end) q++; len_[u]--; memmove(o + q, o + q + 1, (size_t)(len_[u] - q) * sizeof *o); next[u] = gone[u] < len_[u] ? o[gone[u]].def : NEVER * 2; v = a->ring; } while (v != g);
+		int best = 0, step = gk & 2 ? 2 : 1; int32_t bv = -1; const int max = gk == 1 ? (int)htop : gk == 2 ? (int)ftop : (int)limit;
+		/* where lo may go: all it takes there is idle. Only for those whose parts are all made at the same time */
+		const int W = (G + 63) / 64; set fit; align(&fit, lo, step, W); if (one) do { narrow(&fit, &idle, (unsigned)(k.v[v].u - lo), W); v = k.v[v].ring; } while (v != g);
+		for (int z = lo, here = 1; here || hi + z - lo < max; z = onward(&fit, here ? 0 : z + 1, W), here = 0) {	/* where it is now first */
+			const int s = z - lo; if (!here && !s) continue; int32_t sum = 0; int ok = 1; v = g;
 			do {
-				const val *a = &k.v[v]; int u = a->u + s;
-				if ((full[v] & 2 && u >= (int)ftop) || (full[v] & 1 && u >= (int)htop)) { ok = 0; break; }
-				int l = 0, h = no[u]; const int32_t *o = occ[u]; while (l < h) { int m = (l + h) / 2; if (k.v[o[m]].def < a->def) l = m + 1; else h = m; }
-				int b = l - 1; while (b >= 0 && k.v[o[b]].up == g) b--; while (l < no[u] && k.v[o[l]].up == g) l++;
-				if (b >= 0) { if (k.v[o[b]].end >= a->def) { ok = 0; break; } sum += pinch(a->def - k.v[o[b]].end); }
-				if (l < no[u]) { if (k.v[o[l]].def <= a->end) { ok = 0; break; } sum += pinch(k.v[o[l]].def - a->end); }
+				const val *a = &k.v[v]; const int u = a->u + s; if ((full[v] & 2 && u >= (int)ftop) || (full[v] & 1 && u >= (int)htop)) { ok = 0; break; }
+				int32_t was = until[u], then = next[u]; if (!one) { int q = gone[u]; const stay *o = occ[u]; while (then < a->def) { was = o[q++].end; then = q < len_[u] ? o[q].def : NEVER * 2; } }
+				if (was >= a->def || then <= a->end) { ok = 0; break; } sum += pinch(a->def - was) + pinch(then - a->end);
 				if ((s && no[u] >= at[u]) || (!here && sum >= bv)) { ok = 0; break; }
 				v = a->ring;
 			} while (v != g);
 			if (here && !ok) sum = 1 << 24, ok = 1;	/* writes over its own sources, with repeat: any other place is better */
 			if (ok) bv = sum, best = s; if (!bv) break;	/* nothing is better */
 		}
-		if (!best) continue; done = 1;
-		v = g; do { val *a = &k.v[v]; int32_t *o = occ[a->u]; int j = 0; while (o[j] != v) j++; memmove(o + j, o + j + 1, (size_t)(--no[a->u] - j) * sizeof *o); v = a->ring; } while (v != g);
-		v = g; do { val *a = &k.v[v]; a->u = (uint16_t)(a->u + best); int32_t *o = occ[a->u]; int j = no[a->u]++; while (j > 0 && k.v[o[j - 1]].def > a->def) { o[j] = o[j - 1]; j--; } o[j] = v; v = a->ring; } while (v != g);
+		done |= best; v = g;
+		do {
+			val *a = &k.v[v]; no[a->u]--; a->u = (uint16_t)(a->u + best); const int u = a->u; no[u]++; stay *o = occ[u]; int q = gone[u]; while (q < len_[u] && o[q].def <= a->def) q++;
+			memmove(o + q + 1, o + q, (size_t)(len_[u]++ - q) * sizeof *o); o[q] = (stay){ a->def, a->end }; next[u] = o[gone[u]].def; v = a->ring;
+		} while (v != g);
 	}
 	if (done) {
 		r = 0;
@@ -731,7 +795,7 @@ static int spread(ins *x, const int *id, int n, const set *out, unsigned limit, 
 		}
 	}
 end:
-	free(k.v); free(k.q); free(fix); free(full); free(low); free(store); free(at); return done;
+	free(k.v); free(k.q); free(fix); free(full); free(low); free(store); free(due); return !!done;
 }
 
 /* ---- order and registers in one go ---- */
@@ -741,14 +805,16 @@ end:
  * order: the new order as places in id; y: the instructions by place with their new registers.
  * 0: no way found */
 typedef struct { int32_t def, uses, was, prev, slot; } life;	/* of a value: who makes it, how often it is still to be read, the one before it in the same register, the one before it in the same place, that place */
-typedef struct { vals k; life *l; uint8_t *fix, *full, *low, *set, *done; int32_t *shift, *left, *after; int32_t *us, *at; int32_t *head, *next, *who; int32_t seen[GPRS], due[GPRS]; uint8_t taken[GPRS]; int limit, ftop, htop, free_, n; void *mem; uint64_t *reach; int32_t *known, *stack; int32_t epoch; } loom;	/* us: the values that a source
+typedef struct { vals k; life *l; uint8_t *fix, *full, *low, *set, *done; int32_t *shift, *left, *after; int32_t *us, *at; int32_t *head, *next, *who; int32_t seen[GPRS], due[GPRS]; uint8_t taken[GPRS]; set idle, open; int limit, ftop, htop, free_, n; void *mem; uint64_t *reach; int32_t *known, *stack; int32_t epoch; } loom;	/* us: the values that a source
 			 * is made of, from at[number of the source] on; left: what is still to happen in a place; after: the next value in a place that stays; head, next, who: who reads a value; seen: when a
 			 * register was last used; due: the instruction that will write a value that stays there (-1: none): until then the register can be lent */
 /* gives back what the sources of an instruction were the last to read; back: takes that back again. Returns how many registers got free */
+static inline void hold(loom *m, unsigned u, int on) { m->taken[u] = (uint8_t)on; if (on) m->idle.w[u / 64] &= ~(1ull << u % 64); else m->idle.w[u / 64] |= 1ull << u % 64; }	/* idle: those not taken */
+static inline void await(loom *m, unsigned u, int32_t due) { m->due[u] = due; if (due >= 0) m->open.w[u / 64] &= ~(1ull << u % 64); else m->open.w[u / 64] |= 1ull << u % 64; }	/* open: those that nobody is to write any more */
 static int release(loom *m, const ins *a, int z, int back)
 {
 	int c = 0; for (int j = 0; j < a->ns; j++, z++) if (m->at[z] >= 0) for (unsigned u = 0; u < a->s[j].n; u++) {
-		int32_t v = m->us[m->at[z] + (int)u], s = m->l[v].slot, r = m->k.v[s].was + m->shift[m->k.v[s].up], *q = m->fix[v] ? &m->l[v].uses : &m->left[s]; if (back) { if (!(*q)++) m->taken[r] = 1, c++; } else if (!--*q) m->taken[r] = 0, c++;
+		int32_t v = m->us[m->at[z] + (int)u], s = m->l[v].slot, r = m->k.v[s].was + m->shift[m->k.v[s].up], *q = m->fix[v] ? &m->l[v].uses : &m->left[s]; if (back) { if (!(*q)++) hold(m, (unsigned)r, 1), c++; } else if (!--*q) hold(m, (unsigned)r, 0), c++;
 	}
 	return c;
 }
@@ -773,25 +839,26 @@ static int32_t place(loom *m, dag *g, const ins *y, const state *S, int32_t t, i
 	const vals *k = &m->k; int lo = m->limit, hi = 0, gk = 0; int32_t v = t; do { int u = k->v[v].was; if (u - m->low[v] < lo) lo = u - m->low[v]; if (u > hi) hi = u; gk |= m->full[v]; v = k->v[v].ring; } while (v != t);
 	int step = gk & 2 ? 2 : 1, max = gk == 1 ? m->htop : gk == 2 ? m->ftop : m->limit;
 	int32_t best = NEVER, bs = 1 << 30;
-	for (int s = -(lo / step) * step; hi + s < max; s += step) {
-		int32_t c = 0; int ok = 1; v = t;
-		do { int u = k->v[v].was + s; if ((m->full[v] & 2 && u >= m->ftop) || (m->full[v] & 1 && u >= m->htop) || m->taken[u] || (m->due[u] >= 0 && !borrow)) { ok = 0; break; } int32_t d = 12 - (now - m->seen[u]); if (has(&S->sswar, (unsigned)u) || has(&S->war, (unsigned)u) || has(&S->ss, (unsigned)u) || has(&S->sy, (unsigned)u) || has(&S->stwar, (unsigned)u)) d = 24; if (m->due[u] >= 0) d += 12; if (d > c) c = d; v = k->v[v].ring; } while (v != t);
+	const int W = (m->limit + 63) / 64; set fit, all; for (int j = 0; j < W; j++) all.w[j] = borrow ? m->idle.w[j] : m->idle.w[j] & m->open.w[j]; align(&fit, lo, step, W); do narrow(&fit, &all, (unsigned)(k->v[v].was - lo), W); while ((v = k->v[v].ring) != t);
+	for (int z = onward(&fit, 0, W); hi + z - lo < max; z = onward(&fit, z + 1, W)) {
+		const int s = z - lo; int32_t c = 0; int ok = 1; v = t;
+		do { int u = k->v[v].was + s; if ((m->full[v] & 2 && u >= m->ftop) || (m->full[v] & 1 && u >= m->htop)) { ok = 0; break; } int32_t d = 12 - (now - m->seen[u]); if (has(&S->sswar, (unsigned)u) || has(&S->war, (unsigned)u) || has(&S->ss, (unsigned)u) || has(&S->sy, (unsigned)u) || has(&S->stwar, (unsigned)u)) d = 24; if (m->due[u] >= 0) d += 12; if (d > c) c = d; v = k->v[v].ring; } while (v != t);
 		if (!ok) continue; c = 4 * c + (lo + s > 0 && !m->taken[lo + s - 1]) + (hi + s + 1 < m->limit && !m->taken[hi + s + 1]); if (c >= bs) continue;
 		if (borrow) { v = t; do { int u = k->v[v].was + s; if (m->due[u] >= 0 && !lend(m, g, y, v, m->due[u], i, 0)) { ok = 0; break; } v = k->v[v].ring; } while (v != t); if (!ok) continue; }
 		bs = c, best = s;
 	}
 	return best;
 }
-static int weave(const ins *x, const int *id, int n, const state *S0, const set *out, unsigned limit, unsigned ftop, unsigned htop, dag *g, int *order, ins *y)
+static int weave(const ins *x, const int *id, int n, state *S, const set *out, unsigned limit, unsigned ftop, unsigned htop, dag *g, int *order, ins *y, tally *score, int32_t lose, int32_t cuts)
 {
 	const int G = (int)limit; size_t refs = 1, su = 1, units = (size_t)G + 1; const int last = x[id[n - 1]].flow; int r = 0;
 	for (int i = 0; i < n; i++) { const ins *a = &x[id[i]]; if (a->wild) return 0; refs += a->ns; for (int j = 0; j < a->ns; j++) su += a->s[j].n; for (int j = 0; j < a->nd; j++) units += a->d[j].n; }
-	loom m; memset(&m, 0, sizeof m); m.limit = G; m.ftop = (int)ftop; m.htop = (int)htop; state *S = malloc(sizeof *S); int32_t cur[GPRS]; uint8_t *done = calloc((size_t)n * 3, 1), *known = done + n, *need = known + n; int32_t *first = malloc(((size_t)n * 3 + 1) * sizeof *first), *dv = first + n, *when = dv + n + 1;
+	loom m; memset(&m, 0, sizeof m); m.limit = G; m.ftop = (int)ftop; m.htop = (int)htop; int32_t cur[GPRS]; uint8_t *done = calloc((size_t)n * 3, 1), *known = done + n, *need = known + n; int32_t *first = malloc(((size_t)n * 3 + 1) * sizeof *first), *dv = first + n, *when = dv + n + 1;
 	char *p = m.mem = calloc(units * (sizeof(val) + sizeof(life) + 4 * sizeof(int32_t) + 4) + refs * sizeof(int32_t) + su * 3 * sizeof(int32_t), 1); m.n = n; m.done = done; m.epoch = 1;
-	const int borrow = n <= 1024; m.reach = malloc(borrow ? (size_t)n * ((size_t)(n + 63) / 64) * 8 : 8); m.known = calloc((size_t)n * 2, sizeof(int32_t)); m.stack = m.known + n; if (!S || !done || !first || !p || !m.reach || !m.known) goto end;
+	const int borrow = n <= 1024; m.reach = malloc(borrow ? (size_t)n * ((size_t)(n + 63) / 64) * 8 : 8); m.known = calloc((size_t)n * 2, sizeof(int32_t)); m.stack = m.known + n; if (!done || !first || !p || !m.reach || !m.known) goto end;
 	m.k.v = (val *)(void *)p; p += units * sizeof(val); m.l = (life *)(void *)p; p += units * sizeof(life); m.shift = (int32_t *)(void *)p; m.left = m.shift + units; m.head = m.left + units; m.after = m.head + units; m.at = m.after + units; m.us = m.at + refs; m.next = m.us + su; m.who = m.next + su; m.fix = (uint8_t *)(m.who + su); m.full = m.fix + units; m.low = m.full + units; m.set = m.low + units;
 	vals *k = &m.k; val *v = k->v; life *l = m.l; k->nv = G; int nu = 0;
-	for (int u = 0; u < G; u++) { v[u] = (val){ -1, 0, u, u, (uint16_t)u, (uint16_t)u }; l[u] = (life){ -1, 0, -1, -1, u }; cur[u] = u; m.fix[u] = 1; m.head[u] = -1; m.seen[u] = FAR; m.due[u] = -1; m.after[u] = -1; }
+	for (int u = 0; u < G; u++) { v[u] = (val){ -1, 0, u, u, (uint16_t)u, (uint16_t)u }; l[u] = (life){ -1, 0, -1, -1, u }; cur[u] = u; m.fix[u] = 1; m.head[u] = -1; m.seen[u] = FAR; await(&m, (unsigned)u, -1); m.after[u] = -1; }
 	/* the values, as in spread() */
 	for (int i = 0, z = 0; i < n; i++) {
 		const ins *a = &x[id[i]]; first[i] = z; dv[i] = k->nv; y[i] = *a;
@@ -810,7 +877,7 @@ static int weave(const ins *x, const int *id, int n, const state *S0, const set 
 	for (int32_t c = 0; c < k->nv; c++) { int32_t t = top_(k, c); if (m.fix[c]) m.fix[t] = 1; } for (int32_t c = 0; c < k->nv; c++) v[c].up = top_(k, c), m.fix[c] = m.fix[v[c].up];
 	/* values of one group in the same register share a place, one after the other; so do all that stay where they are */
 	for (int32_t c = 0; c < k->nv; c++) { if (c >= G) { int32_t w = l[c].was; while (w >= 0 && !(m.fix[c] ? m.fix[w] : v[w].up == v[c].up)) w = l[w].was; l[c].prev = w; if (w >= 0) l[c].slot = l[w].slot; m.after[c] = -1; if (w >= 0) m.after[w] = c; } m.left[l[c].slot] += l[c].uses + (c >= G); }
-	for (int u = 0; u < G; u++) { m.taken[u] = l[u].uses > 0; m.free_ += !m.taken[u]; if (m.after[u] >= 0) m.due[u] = l[m.after[u]].def; }
+	for (int u = 0; u < G; u++) { hold(&m, (unsigned)u, l[u].uses > 0); m.free_ += !m.taken[u]; if (m.after[u] >= 0) await(&m, (unsigned)u, l[m.after[u]].def); }
 	/* who waits for whom */
 	g->ne = 0; for (int i = 0; i < n; i++) { g->head[i] = -1; g->left[i] = 0; } for (int u = GPRS; u < UNITS; u++) g->lastw[u] = g->lastr[u] = -1;
 	int fence = -1, store = -1, in = -1, ok = 1, read = -1, more = 0; int32_t *rn = NULL, *rw = NULL; int nr = 0; rn = malloc((su + refs) * 2 * sizeof *rn); if (!rn) goto end; rw = rn + su + refs;
@@ -834,50 +901,54 @@ static int weave(const ins *x, const int *id, int n, const state *S0, const set 
 	free(rn); if (!ok) goto end;
 	for (int i = n - 1; i >= 0; i--) { int32_t w = x[id[i]].rpt + 1; for (int q = g->head[i]; q >= 0; q = g->e[q].next) { int32_t e = g->e[q].d + g->prio[g->e[q].to]; if (e > w) w = e; } g->prio[i] = w; }
 	/* one after the other */
-	*S = *S0; int32_t t = 0, c = 0, sfu = FAR, tex = FAR; int from = 0;
+	int32_t t = 0, c = 0, sfu = FAR, tex = FAR, work = 0; int nl = 0, lim = n < WINDOW ? n : WINDOW; for (int i = 0; i < n; i++) if (!g->left[i]) g->list[nl++] = i, known[i] = 2;	/* known: 2: only on the list */
+	*score = START;
 	for (int q = 0; q < n; q++) {
-		while (done[from]) from++;
 		int best = -1, may = 0, who[WINDOW]; int64_t worth[WINDOW];
-		for (int i = from, seen = 0; i < n && seen < WINDOW; i++) {
-			if (done[i]) continue; seen++; if (g->left[i]) continue; ins *a = &y[i];
-			if (!known[i]) {	/* all it waits for is on its way, so this stays */
+		for (int z = 0; z < nl; z++) {
+			const int i = g->list[z]; if (i >= lim || g->left[i]) continue; ins *a = &y[i];	/* lend() may have found it another one to wait for */
+			if (known[i] == 2) {	/* all it waits for is on its way, so this stays */
 				known[i] = 1; for (int j = 0, z = first[i]; j < a->ns; j++, z++) if (m.at[z] >= 0) { int32_t s = m.shift[v[m.us[m.at[z]]].up]; if (s) rename_(a, &a->s[j], (unsigned)(a->s[j].u + s)); }
 				const uint8_t nd = a->nd, lost = a->lost; a->nd = a->lost = 0; need[i] = (uint8_t)sync(S, a); when[i] = later(S, a, t); a->nd = nd; a->lost = lost;
 			}
 			int f = need[i] | a->keep; int32_t w = when[i] > t ? when[i] : t, stall = 0;
-			if (f & 1 && sfu + SFU_TIME > c) stall = sfu + SFU_TIME - c; if (f & 2 && tex + TEX_TIME > c && tex + TEX_TIME - c > stall) stall = tex + TEX_TIME - c;
-			if (f && g->care) stall += cut(S, f, more);
-			int64_t e = -(int64_t)(3 * (w - t) + stall + ((f & 1) && (a->cat == 5 || a->cat == 6) && w == t ? 2 : 0)) * 100000 + g->prio[i] * 4;
+			if (f) {
+				if (f & 1 && sfu + SFU_TIME > c) stall = sfu + SFU_TIME - c; if (f & 2 && tex + TEX_TIME > c && tex + TEX_TIME - c > stall) stall = tex + TEX_TIME - c;
+				if (g->care) stall += cut(S, f, more); if (w == t && alone(a, f)) stall += 2;
+			}
+			int64_t e = -(int64_t)(3 * (w - t) + stall) * 100000 + g->prio[i] * 4;
 			who[may] = i; worth[may++] = e;
 		}
 		int32_t spot = NEVER, whose = -1;	/* the place of its first result */
 		/* the best one whose results find a place */
 		while (may && best < 0) {
-			int o = 0; for (int j = 1; j < may; j++) if (worth[j] > worth[o]) o = j;
+			int o = 0; for (int j = 1; j < may; j++) if (worth[j] > worth[o] || (worth[j] == worth[o] && who[j] < who[o])) o = j;
 			const int i = who[o]; const ins *a = &y[i]; const int slow = a->rpt || a->cat > 4; int fits = 1; whose = -1; if (!slow) release(&m, a, first[i], 0);
 			int32_t d = dv[i], one = -1; for (int j = 0; fits && j < a->nd; j++) if (x[id[i]].d[j].u < GPRS) { int32_t w = v[d].up; if (!m.fix[w] && !m.set[w] && w != one) { one = w; int32_t s = place(&m, g, y, S, w, t, i, 0); if (s == NEVER && borrow) s = place(&m, g, y, S, w, t, i, 1); if (s == NEVER) fits = 0; if (whose < 0) whose = w, spot = s; } d += x[id[i]].d[j].n; }
-			if (!slow) release(&m, a, first[i], 1); if (fits) best = i; else { may--; for (int j = o; j < may; j++) who[j] = who[j + 1], worth[j] = worth[j + 1]; }
+			if (!slow) release(&m, a, first[i], 1); if (fits) best = i; else may--, who[o] = who[may], worth[o] = worth[may];
 		}
 		if (best < 0) goto end;
 		ins *a = &y[best]; const int slow = a->rpt || a->cat > 4; if (!slow) m.free_ += release(&m, a, first[best], 0);
 		for (int j = 0, d = dv[best]; j < a->nd; j++) if (x[id[best]].d[j].u < GPRS) {
 			int32_t w = v[d].up; const int num = x[id[best]].d[j].n; if (!m.fix[w] && !m.set[w]) {
 				int32_t s = w == whose ? spot : place(&m, g, y, S, w, t, best, 0), e = w; if (s == NEVER && borrow) s = place(&m, g, y, S, w, t, best, 1); if (s == NEVER) goto end; m.set[w] = 1; m.shift[w] = s;
-				do { int u = v[e].was + s; if (m.due[u] >= 0 && !lend(&m, g, y, e, m.due[u], best, 1)) goto end; if (!m.taken[u]) m.taken[u] = 1, m.free_--; e = v[e].ring; } while (e != w);
+				do { int u = v[e].was + s; if (m.due[u] >= 0 && !lend(&m, g, y, e, m.due[u], best, 1)) goto end; if (!m.taken[u]) hold(&m, (unsigned)u, 1), m.free_--; e = v[e].ring; } while (e != w);
 			}
 			if (m.shift[w]) rename_(a, &a->d[j], (unsigned)(a->d[j].u + m.shift[w])); d += num;
 		}
 		if (slow) m.free_ += release(&m, a, first[best], 0);
-		int f = sync(S, a) | a->keep; int32_t w = later(S, a, t); c += w - t + a->rpt + 1; if ((f & 1) && (a->cat == 5 || a->cat == 6) && w == t) c++; apply(S, f); if (f) for (int i = from; i < n; i++) need[i] &= (uint8_t)~f; issue(S, a, w); t = w + len(a); if (a->sfu || a->local) sfu = c; else if (a->tex || a->ldst) tex = c;
+		int f = sync(S, a) | a->keep; int32_t w = later(S, a, t); c += w - t + a->rpt + 1; if (w == t && alone(a, f)) c++; work += a->rpt + 1; step(score, S, a, f, w); t = score->t; if (a->sfu || a->local) sfu = c; else if (a->tex || a->ldst) tex = c;
+		if (3 * (score->c - work) + score->s >= lose || score->v > cuts) goto end;
+		for (int z = 0; z < nl; z++) if (g->list[z] == best) { g->list[z] = g->list[--nl]; break; } if (f) for (int z = 0; z < nl; z++) need[g->list[z]] &= (uint8_t)~f; if (lim < n) lim++;
 		for (int j = 0, d = dv[best]; j < a->nd; j++) if (x[id[best]].d[j].u < GPRS) for (unsigned u = 0; u < a->d[j].n; u++, d++) {
-			const unsigned to = a->d[j].u + u; m.seen[to] = t; if (m.fix[d]) { m.due[to] = m.after[d] >= 0 ? l[m.after[d]].def : -1; if (l[d].uses && !m.taken[to]) m.taken[to] = 1, m.free_--; } else if (!--m.left[l[d].slot]) m.taken[to] = 0, m.free_++;
+			const unsigned to = a->d[j].u + u; m.seen[to] = t; if (m.fix[d]) { await(&m, to, m.after[d] >= 0 ? l[m.after[d]].def : -1); if (l[d].uses && !m.taken[to]) hold(&m, to, 1), m.free_--; } else if (!--m.left[l[d].slot]) hold(&m, to, 0), m.free_++;
 		}
 		 for (int j = 0; j < a->ns; j++) if (a->s[j].u < GPRS) for (unsigned u = a->s[j].u; u < (unsigned)a->s[j].u + a->s[j].n; u++) m.seen[u] = t;
-		more -= reads(a); done[best] = 1; order[q] = best; for (int e = g->head[best]; e >= 0; e = g->e[e].next) g->left[g->e[e].to]--;
+		more -= reads(a); done[best] = 1; order[q] = best; for (int e = g->head[best]; e >= 0; e = g->e[e].next) if (!--g->left[g->e[e].to] && !known[g->e[e].to]) g->list[nl++] = g->e[e].to, known[g->e[e].to] = 2;
 	}
-	r = 1;
+	leave(score, S); r = score->v <= cuts;
 end:
-	free(S); free(done); free(first); free(m.mem); free(m.reach); free(m.known); return r;
+	free(done); free(first); free(m.mem); free(m.reach); free(m.known); return r;
 }
 
 /* ---- writing it down ---- */
@@ -900,18 +971,7 @@ static int32_t walk(const prog *p, const int *id, int n, int jp, state *S, word 
 		issue(S, x, t); t += len(x); c += x->rpt + 1;
 	}
 	if (!n) { if (o) o[m] = (word){ -1, 0, 0, (uint8_t)jp, 1 }; m++; c++; t++; }
-	*no = m; for (int u = 0; u < UNITS; u++) if (S->t[u] != FAR) S->t[u] = S->t[u] < t - NEAR ? FAR : S->t[u] - t; return c;
-}
-
-/* a guess of how long the block stands still for special functions and textures, on top of that */
-static int32_t stalls(const prog *p, const int *id, int n, state S)
-{
-	int32_t c = 0, st = 0, sfu = FAR, tex = FAR, t = 0;
-	for (int i = 0; i < n; i++) {
-		const ins *q = &p->x[id[i]]; int f = sync(&S, q) | q->keep; int32_t w = later(&S, q, t), k = 0; c += w - t; if (f & 1 && sfu + SFU_TIME > c) k = sfu + SFU_TIME - c; if (f & 2 && tex + TEX_TIME > c && tex + TEX_TIME - c > k) k = tex + TEX_TIME - c;
-		st += k; c += k; apply(&S, f); issue(&S, q, w); t = w + len(q); c += q->rpt + 1; if (q->sfu || q->local) sfu = c; else if (q->tex || q->ldst) tex = c;
-	}
-	return st;
+	*no = m; cool(S, t); return c;
 }
 
 /* ---- work for the waits in front of a branch ---- */
@@ -919,8 +979,10 @@ static int32_t stalls(const prog *p, const int *id, int n, state S)
  * from. Only blocks that this branch alone leads to give any, and the results go to registers that nobody else needs. L, cnt: the instructions of every block; more: what a block hands on
  * beside p->live. Returns how many moved to block a. */
 /* The same goes for a block that several ways lead to, if all of them come through this one: its work runs either way, now earlier. On those ways nobody may touch what it reads and writes. */
+enum { DEEP = 64 };
+struct been { state in, out; tally k; uint8_t ok, nroot, root[DEEP]; };	/* see ask(); root: which of the first DEEP instructions could run before the block, as far as the block itself goes; nroot: how many, 255: not known */
 typedef struct { int id, k, now; } early;	/* an instruction that now runs before the ways that lead to its block k; now: where, once the new code is there */
-typedef struct { int **L, *cnt, *cap; uint8_t *from1, *new; set *more; int32_t *last, *lastw; int *tmp; int *dom; uint8_t *ways, *fine; set *rd, *wr; early *e; int ne, ecap; } lists;	/* dom: the last block that every way to k comes through (-1: none, or not looked at); ways + k * nb: the blocks
+typedef struct { int **L, *cnt, *cap; uint8_t *from1, *new; set *more; int32_t *last, *lastw; int *tmp; int *dom; uint8_t *ways, *fine; set *rd, *wr; early *e; int ne, ecap; struct been *been; } lists;	/* dom: the last block that every way to k comes through (-1: none, or not looked at); ways + k * nb: the blocks
 			 * that can be reached from there without k; fine: 1: all that lead to k are among those, 2: none leads back to dom; rd, wr: what a block reads and writes */
 static void touched(const prog *g, lists *l, int k)
 {
@@ -949,18 +1011,31 @@ static int paths(const prog *g, lists *l)
 }
 
 
+/* the instructions of a block L that read nothing made in it, and may be moved at all */
+static void roots(const ins *x, const int *L, int n, struct been *B)
+{
+	set dirty; clear(&dirty); B->nroot = 0;
+	for (int m = 0; m < n && m < DEEP; m++) {
+		const ins *z = &x[L[m]]; if (z->flow || z->fence || z->keep) break;
+		int can = z->cat >= 1 && z->cat <= 3 && !z->input && !z->ul && !z->wild && z->nd; for (int j = 0; can && j < z->ns; j++) if (z->s[j].u != CONST && ((z->s[j].u < P0 && z->s[j].u + z->s[j].n > A0) || any(&dirty, z->s[j].u, z->s[j].n))) can = 0;
+		for (int j = 0; can && j < z->nd; j++) if (z->d[j].u < P0 && z->d[j].u + z->d[j].n > SHARED) can = 0; if (can) B->root[B->nroot++] = (uint8_t)m; for (int j = 0; j < z->nd; j++) add(&dirty, z->d[j].u, z->d[j].n);
+	}
+}
 /* one instruction of block b for the wait of w cycles at t in block a, in front of its i-th. far: b is not simply the next block */
 static int take(const prog *g, int a, int b, lists *l, const state *S, int i, int32_t t, int32_t w)
 {
-	ins *x = g->x; const int far = !l->from1[b], once = l->fine && l->fine[b] >> 1; const uint8_t *ways = l->ways ? l->ways + (size_t)b * (size_t)g->nb : NULL; set rd, wr, before; clear(&rd); clear(&wr); clear(&before);
-	if (l->ways) for (int k = 0; k < g->nb; k++) if (ways[k]) { merge(&rd, &l->rd[k]); merge(&wr, &l->wr[k]); }
-	int *L = l->L[b], n = l->cnt[b]; set dirty; clear(&dirty);
-	for (int m = 0; m < n && m < 64; m++) {
-		ins *z = &x[L[m]]; if (z->flow || z->fence || z->keep) break;
-		int can = (!far || l->ne < l->ecap) && z->cat >= 1 && z->cat <= 3 && !z->input && !z->ul && !z->wild && z->nd && z->rpt < w, full = 0, half = 0, pred = 0; unsigned lo = UNITS, hi = 0;
-		for (int j = 0; can && j < z->ns; j++) for (unsigned u = z->s[j].u; u < (unsigned)z->s[j].u + z->s[j].n; u++) if (u != CONST && (has(&dirty, u) || (u >= A0 && u < P0) || l->lastw[u] >= i || (far && has(&wr, u)))) can = 0;
+	ins *x = g->x; const int far = !l->from1[b], once = l->fine && l->fine[b] >> 1; const uint8_t *ways = l->ways ? l->ways + (size_t)b * (size_t)g->nb : NULL; set rd, wr, before; clear(&rd); clear(&wr); clear(&before); int got = !l->ways;	/* whether rd and wr hold what the blocks on the way read and write */
+	int *L = l->L[b], n = l->cnt[b]; struct been *B = &l->been[b]; if (B->nroot == 255) roots(x, L, n, B);
+	for (int c0 = 0, seen = 0; c0 < B->nroot; c0++) {
+		const int m = B->root[c0]; ins *z = &x[L[m]]; int can = (!far || l->ne < l->ecap) && z->rpt < w, full = 0, half = 0, pred = 0; unsigned lo = UNITS, hi = 0;
+		for (int j = 0; can && j < z->ns; j++) if (z->s[j].u != CONST) for (unsigned u = z->s[j].u; u < (unsigned)z->s[j].u + z->s[j].n; u++) if (l->lastw[u] >= i) can = 0;
+		if (can) { const uint8_t nd = z->nd, lost = z->lost; z->nd = z->lost = 0; can = !sync(S, z) && later(S, z, t) + len(z) <= t + w; z->nd = nd; z->lost = lost; }	/* what it reads is there in time; most fail here */
+		if (can && !got) { got = 1; for (int k = 0; k < g->nb; k++) if (ways[k]) { merge(&rd, &l->rd[k]); merge(&wr, &l->wr[k]); } }
+		for (int j = 0; can && far && j < z->ns; j++) if (z->s[j].u != CONST && any(&wr, z->s[j].u, z->s[j].n)) can = 0;
 		for (int j = 0; can && j < z->nd; j++) { unsigned u = z->d[j].u; if (u >= SHARED && u < P0) can = 0; pred |= u >= P0; if (u < GPRS) { full |= !z->d[j].half; half |= z->d[j].half; } if (u < lo) lo = u; if (u + z->d[j].n > hi) hi = u + z->d[j].n; }
 		if (can) {
+			for (; seen < m; seen++) { const ins *y = &x[L[seen]]; for (int j = 0; j < y->ns; j++) add(&before, y->s[j].u, y->s[j].n); }	/* what the ones before it read */
+			for (int j = 0; j < z->nd; j++) { unsigned u = z->d[j].u; pred |= u >= P0; if (u < GPRS) { full |= !z->d[j].half; half |= z->d[j].half; } if (u < lo) lo = u; if (u + z->d[j].n > hi) hi = u + z->d[j].n; }
 			/* who reads the result, until when, and what else is written meanwhile */
 			set D, busy, lastd; clear(&D); clear(&busy); clear(&lastd); for (int j = 0; j < z->nd; j++) add(&D, z->d[j].u, z->d[j].n); set left = D; int free_ = 1, j; for (j = 0; j < m; j++) for (int q = 0; q < x[L[j]].nd; q++) add(&busy, x[L[j]].d[q].u, x[L[j]].d[q].n);
 			for (int q = 0; q < z->nd; q++) if (z->d[q].at == NOWHERE) free_ = 0;
@@ -980,14 +1055,13 @@ static int take(const prog *g, int a, int b, lists *l, const state *S, int i, in
 			}
 			if (found) {
 				ins y = *z; int d = best - (int)lo; for (int q = 0; d && q < y.nd; q++) rename_(&y, &y.d[q], (unsigned)(y.d[q].u + d));
-				if (!sync(S, &y) && later(S, &y, t) + len(&y) <= t + w) {
+				if (!sync(S, &y)) {
 					if (d) { left = D; for (j = m + 1; j < n; j++) { ins *q = &x[L[j]]; for (int c = 0; c < q->ns; c++) if (any(&left, q->s[c].u, q->s[c].n)) rename_(q, &q->s[c], (unsigned)(q->s[c].u + d)); for (int c = 0; c < q->nd; c++) del(&left, q->d[c].u, q->d[c].n); } }
-					int id = L[m]; *z = y; for (int q = 0; q < y.nd; q++) add(&l->more[a], y.d[q].u, y.d[q].n); memmove(L + m, L + m + 1, (size_t)(n - m - 1) * sizeof *L); l->cnt[b]--; l->new[b] = 1;
+					int id = L[m]; *z = y; for (int q = 0; q < y.nd; q++) add(&l->more[a], y.d[q].u, y.d[q].n); memmove(L + m, L + m + 1, (size_t)(n - m - 1) * sizeof *L); l->cnt[b]--; l->new[b] = 1; B->ok = 0; B->nroot = 255;
 					if (l->ways) touched(g, l, b); if (far) { for (int k = 0; k < g->nb; k++) if (ways[k]) for (int q = 0; q < y.nd; q++) add(&l->more[k], y.d[q].u, y.d[q].n); l->e[l->ne++] = (early){ id, b, 0 }; } return id;
 				}
 			}
 		}
-		for (int j = 0; j < z->nd; j++) add(&dirty, z->d[j].u, z->d[j].n); for (int j = 0; j < z->ns; j++) add(&before, z->s[j].u, z->s[j].n);
 	}
 	return -1;
 }
@@ -1010,7 +1084,7 @@ static int lift(const prog *g, int a, lists *l)
 		while (w > 0 && n + moved < l->cap[a] && (y = pick(g, a, l, &S, i, t, w)) >= 0) { int32_t at = later(&S, &x[y], t); issue(&S, &x[y], at); t = at + len(&x[y]); w = later(&S, q, t) - t; l->tmp[m++] = y; moved++; }
 		apply(&S, fl); issue(&S, q, t + w); t += w + len(q); l->tmp[m++] = l->L[a][i];
 	}
-	if (moved) { memcpy(l->L[a], l->tmp, (size_t)m * sizeof(int)); l->cnt[a] = m; l->new[a] = 1; if (l->ways) touched(g, l, a); } return moved;
+	if (moved) { memcpy(l->L[a], l->tmp, (size_t)m * sizeof(int)); l->cnt[a] = m; l->new[a] = 1; l->been[a].ok = 0; l->been[a].nroot = 255; if (l->ways) touched(g, l, a); } return moved;
 }
 
 /* ---- the check ---- */
@@ -1069,13 +1143,25 @@ static int same(const prog *a, const prog *b, const int32_t *from, lists *l)
 }
 
 int xpvk_order_steps = 3; enum { ROUNDS = 2, LIFTS = 3, MORE = 24 };
+/* What block k costs and leaves behind when it starts from S, which becomes that. Most of the time nothing has changed since it was asked last: l->been keeps the answer until ok is cleared, by
+ * whatever changes the block */
+static int alike(const state *a, const state *b)
+{
+	uint64_t d = a->on ^ b->on; for (int i = 0; i < UNITS / 64; i++) d |= (a->ss.w[i] ^ b->ss.w[i]) | (a->sy.w[i] ^ b->sy.w[i]) | (a->sswar.w[i] ^ b->sswar.w[i]) | (a->stwar.w[i] ^ b->stwar.w[i]) | (a->lwar.w[i] ^ b->lwar.w[i]) | (a->war.w[i] ^ b->war.w[i]) | (a->hot.w[i] ^ b->hot.w[i]);
+	if (d) return 0; for (int i = 0; i < UNITS / 64; i++) for (uint64_t h = a->hot.w[i]; h; h &= h - 1) { const int u = i * 64 + __builtin_ctzll(h); if (a->t[u] != b->t[u] || a->kind[u] != b->kind[u]) return 0; } return 1;
+}
+static tally ask(const prog *g, const lists *l, int k, state *S)
+{
+	struct been *b = &l->been[k]; if (b->ok && alike(&b->in, S)) { *S = b->out; return b->k; }
+	b->in = *S; b->k = judge(g, l->L[k], l->cnt[k], g->x[g->b[k].s].jp, S); b->out = *S; b->ok = 1; return b->k;
+}
 /* the waits and sync bits depend on what comes before, also around loops: until nothing changes */
 static int settle(prog *g, const lists *l)
 {
 	start(g);
 	for (int pass = 0, again = 1; again; pass++) {
 		if (pass == 20) return 0; again = 0;
-		for (int k = 0; k < g->nb; k++) { const block *b = &g->b[k]; if (!g->seen[k]) continue; int w; state S = g->in[k]; walk(g, l->L[k], l->cnt[k], g->x[b->s].jp, &S, NULL, &w); for (int e = 0; e < b->ns; e++) again |= carry(&g->in[b->succ[e]], &S, 0, &g->seen[b->succ[e]]) && b->succ[e] <= k; }
+		for (int k = 0; k < g->nb; k++) { const block *b = &g->b[k]; if (!g->seen[k]) continue; state S = g->in[k]; ask(g, l, k, &S); for (int e = 0; e < b->ns; e++) again |= carry(&g->in[b->succ[e]], &S, 0, &g->seen[b->succ[e]]) && b->succ[e] <= k; }
 	}
 	return 1;
 }
@@ -1083,28 +1169,32 @@ static int settle(prog *g, const lists *l)
 typedef struct { dag g; int *id, *new; ins *keep, *other; set out; int weave; } desk;
 static void improve(prog *g, int k, lists *l, desk *d, int rounds, state *S)
 {
-	const block *b = &g->b[k]; int m = l->cnt[k], w, *best = l->L[k], jp = g->x[b->s].jp; state T = *S; int32_t c0 = walk(g, best, m, jp, &T, NULL, &w), s0 = m > 2 ? stalls(g, best, m, *S) : 0, care = d->g.care, v0 = care && m > 2 ? waits(g, best, m, *S) : 0, v1 = 0;
-	int32_t work = 0; for (int i = 0; i < m; i++) work += g->x[best[i]].rpt + 1; if (m < 3 || (c0 <= work && !s0)) { *S = T; return; }	/* nothing to gain */
+	const int m = l->cnt[k], care = d->g.care; int *best = l->L[k]; state T = *S; tally old = ask(g, l, k, &T), new; if (m < 3) { *S = T; return; }
+	int32_t work = 0; for (int i = 0; i < m; i++) work += g->x[best[i]].rpt + 1; if (old.c > work && !old.s) work = least(g, best, m, *S); if (old.c <= work && !old.s) { *S = T; return; }	/* nothing to gain */
+	const int32_t all = work; int32_t bare = 0; for (int i = 0; i < m; i++) bare += g->x[best[i]].rpt + 1;
+#define GAIN (3 * (old.c - bare) + old.s)
+#define CUTS (care ? old.v : NEVER)
 	memcpy(d->id, best, (size_t)m * sizeof *d->id); for (int i = 0; i < m; i++) d->keep[i] = g->x[best[i]]; d->out = g->live[k]; merge(&d->out, &l->more[k]);
-	for (int round = 0; round <= rounds && (c0 > work || s0); round++) {
+	/* in a long block a second try of other registers only where the first one helped, and none of this again before weave(), which begins from scratch: there both take long and hardly ever bring anything */
+	for (int round = d->weave && m >= LONG, took = 1; round <= rounds && (old.c > all || old.s) && (round < 2 || took || m < LONG); round++) {
 		if (round && !spread(g->x, d->id, m, &d->out, g->top, g->ftop, g->htop)) break;
-		state U = *S; if (arrange(g, d->id, m, &U, &d->g, d->new) < 0) break; U = *S; int32_t c1 = walk(g, d->new, m, jp, &U, NULL, &w), s1 = stalls(g, d->new, m, *S); if (care) v1 = waits(g, d->new, m, *S);
-		if (v1 <= v0 && 3 * c1 + s1 < 3 * c0 + s0) { c0 = c1; s0 = s1; v0 = v1; T = U; memcpy(best, d->new, (size_t)m * sizeof *best); for (int i = 0; i < m; i++) d->keep[i] = g->x[best[i]]; }
+		state U = *S; if (!arrange(g, d->id, m, &U, &d->g, d->new, &new, round < rounds ? NEVER : GAIN, round < rounds ? NEVER : CUTS)) break;
+		if ((!care || new.v <= old.v) && 3 * new.c + new.s < 3 * old.c + old.s) { old = new; T = U; memcpy(best, d->new, (size_t)m * sizeof *best); for (int i = 0; i < m; i++) d->keep[i] = g->x[best[i]]; took = 1; } else took = 0;
 		memcpy(d->id, d->new, (size_t)m * sizeof *d->id);
 	}
 	for (int i = 0; i < m; i++) g->x[best[i]] = d->keep[i];
-	if (d->weave && (c0 > work || s0) && weave(g->x, best, m, S, &d->out, g->top, g->ftop, g->htop, &d->g, d->new, d->other)) {
-		for (int i = 0; i < m; i++) d->id[i] = best[i], d->keep[i] = g->x[best[i]]; for (int i = 0; i < m; i++) g->x[d->id[i]] = d->other[i], d->new[i] = d->id[d->new[i]];
-		state U = *S; int32_t c1 = walk(g, d->new, m, jp, &U, NULL, &w), s1 = stalls(g, d->new, m, *S); if (care) v1 = waits(g, d->new, m, *S);
-		if (v1 <= v0 && 3 * c1 + s1 < 3 * c0 + s0) { T = U; memcpy(best, d->new, (size_t)m * sizeof *best); } else for (int i = 0; i < m; i++) g->x[d->id[i]] = d->keep[i];
+	state U = *S; if (d->weave && (old.c > all || old.s) && weave(g->x, best, m, &U, &d->out, g->top, g->ftop, g->htop, &d->g, d->new, d->other, &new, GAIN, CUTS)) {
+		T = U; for (int i = 0; i < m; i++) d->id[i] = best[i]; for (int i = 0; i < m; i++) g->x[d->id[i]] = d->other[i], best[i] = d->id[d->new[i]]; old = new;
 	}
-	*S = T;
+	struct been *q = &l->been[k]; q->k = old; q->out = T; q->nroot = 255; *S = T;	/* q->in is S as it was */
+#undef GAIN
+#undef CUTS
 }
 
-/* waits() over a whole shader, with what each block finds when the ones before it are through; those of the compiler's own code if l is NULL */
+/* The waits that cut groups of reads in a whole shader, with what each block finds when the ones before it are through; those of the compiler's own code if l is NULL */
 static int total(const prog *p, const lists *l, int *id)
 {
-	int c = 0; for (int k = 0; k < p->nb; k++) { if (!p->seen[k]) continue; int m = 0; if (!l) for (int i = p->b[k].s; i < p->b[k].s + p->b[k].n; i++) if (!p->x[i].nopi) id[m++] = i; c += waits(p, l ? l->L[k] : id, l ? l->cnt[k] : m, p->in[k]); } return c;
+	int c = 0; for (int k = 0; k < p->nb; k++) { if (!p->seen[k]) continue; int m = 0; if (!l) for (int i = p->b[k].s; i < p->b[k].s + p->b[k].n; i++) if (!p->x[i].nopi) id[m++] = i; state S = p->in[k]; c += (l ? ask(p, l, k, &S) : judge(p, id, m, 0, &S)).v; } return c;
 }
 static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *before, int32_t *after, int steps, int *without)	/* without: did not work out, but may without these steps */
 {
@@ -1113,10 +1203,10 @@ static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *
 	int32_t work = 0; for (int i = p.first; i < n; i++) if (!p.x[i].nopi) work += p.x[i].rpt + 1; int idle = (was - work) * 64 >= was, trim = steps >> 2 & 1; if (!idle && !trim) goto end;	/* it hardly ever waits */
 	results(&p, table); if (!reach(&p)) goto end;
 	if (room < n) room = n; size_t most = 0; for (int k = 0; k < p.nb; k++) if ((size_t)p.b[k].n > most) most = (size_t)p.b[k].n; most += MORE; size_t N = (size_t)n, nb = (size_t)p.nb, words = 2 * N + 2 * nb + 16;
-	d.id = malloc(most * 2 * sizeof(int)); d.keep = malloc(most * 2 * sizeof *d.keep); d.g.head = malloc(most * 3 * sizeof(int32_t)); d.g.lastw = malloc(sizeof(int32_t) * UNITS * 2); mine = malloc(N * sizeof *mine); ord = malloc((N + nb * MORE) * sizeof *ord); pos = malloc(nb * sizeof *pos);
-	l.L = malloc(nb * sizeof *l.L); l.cnt = calloc(nb, sizeof(int)); l.cap = malloc(nb * sizeof(int)); l.from1 = calloc(nb * 2, 1); l.more = calloc(nb, sizeof *l.more); l.last = malloc(sizeof(int32_t) * UNITS * 2); l.tmp = malloc(most * sizeof(int)); o = malloc(words * sizeof *o); from = malloc((size_t)room * sizeof *from); nw = calloc((size_t)room, 8); gone = calloc(N, 1);
-	if (!d.id || !d.keep || !d.g.head || !d.g.lastw || !mine || !ord || !pos || !l.L || !l.cnt || !l.cap || !l.from1 || !l.more || !l.last || !l.tmp || !o || !from || !nw || !gone) goto end;
-	d.new = d.id + most; d.other = d.keep + most;  l.new = l.from1 + nb; d.g.left = d.g.head + most; d.g.prio = d.g.left + most; d.g.lastr = d.g.lastw + UNITS; l.lastw = l.last + UNITS; memcpy(mine, p.x, N * sizeof *mine); g = p; g.x = mine;	/* the same program with registers of my own */
+	d.id = malloc(most * 2 * sizeof(int)); d.keep = malloc(most * 2 * sizeof *d.keep); d.g.head = malloc(most * 5 * sizeof(int32_t)); d.g.need = malloc(most); d.g.lastw = malloc(sizeof(int32_t) * UNITS * 2); mine = malloc(N * sizeof *mine); ord = malloc((N + nb * MORE) * sizeof *ord); pos = malloc(nb * sizeof *pos);
+	l.L = malloc(nb * sizeof *l.L); l.cnt = calloc(nb, sizeof(int)); l.cap = malloc(nb * sizeof(int)); l.from1 = calloc(nb * 2, 1); l.more = calloc(nb, sizeof *l.more); l.last = malloc(sizeof(int32_t) * UNITS * 2); l.tmp = malloc(most * sizeof(int)); l.been = malloc(nb * sizeof *l.been); o = malloc(words * sizeof *o); from = malloc((size_t)room * sizeof *from); nw = calloc((size_t)room, 8); gone = calloc(N, 1);
+	if (!d.id || !d.keep || !d.g.head || !d.g.need || !d.g.lastw || !mine || !ord || !pos || !l.L || !l.cnt || !l.cap || !l.from1 || !l.more || !l.last || !l.tmp || !l.been || !o || !from || !nw || !gone) goto end;
+	d.new = d.id + most; d.other = d.keep + most;  l.new = l.from1 + nb; d.g.left = d.g.head + most; d.g.prio = d.g.left + most; d.g.list = d.g.prio + most; d.g.when = d.g.list + most; d.g.lastr = d.g.lastw + UNITS; l.lastw = l.last + UNITS; memcpy(mine, p.x, N * sizeof *mine); g = p; g.x = mine;	/* the same program with registers of my own */
 	for (int k = 0; k < p.nb; k++) for (int e = 0; e < p.b[k].ns; e++) if (l.from1[p.b[k].succ[e]] < 2) l.from1[p.b[k].succ[e]]++;
 	for (int k = 0; k < p.nb; k++) { l.from1[k] = k && l.from1[k] == 1; if (has(&p.need[k], A0)) trim = 0; }	/* a0.x is loaded in the block that uses it, always */
 	d.g.care = steps >> 5 & 1;
@@ -1128,6 +1218,7 @@ static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *
 		if (!less && !idle) goto end;
 	}
 	for (int k = 0, at = 0; k < p.nb; k++) { const block *b = &p.b[k]; l.L[k] = ord + at; l.cap[k] = b->n + MORE; at += l.cap[k]; for (int i = b->s; i < b->s + b->n; i++) if (!mine[i].nopi) l.L[k][l.cnt[k]++] = i; }
+	for (int k = 0; k < p.nb; k++) l.been[k].ok = 0, l.been[k].nroot = 255;
 	/* an order for each block, with what the blocks before it leave behind */
 	start(&g);
 	for (int k = 0; k < p.nb; k++) { const block *b = &p.b[k]; state S = g.in[k]; improve(&g, k, &l, &d, steps & 1 ? ROUNDS : 0, &S); for (int e = 0; e < b->ns; e++) if (b->succ[e] > k) carry(&g.in[b->succ[e]], &S, 0, &g.seen[b->succ[e]]); }
@@ -1167,7 +1258,7 @@ static int better(uint64_t *c, int n, int room, const uint32_t *table, int32_t *
 	memcpy(c, nw, (size_t)(at + m > n ? at + m : n) * 8); r = 1;
 end:
 	if (before) *before = was; if (after) *after = r ? now : was;
-	free(d.id); free(d.keep); free(d.g.head); free(d.g.lastw); free(d.g.e); free(mine); free(ord); free(pos); free(l.L); free(l.cnt); free(l.cap); free(l.from1); free(l.more); free(l.last); free(l.tmp); free(o); free(from); free(nw); free(gone); free(live[0]); free(live[1]); free(l.dom); free(l.ways); free(l.fine); free(l.rd); free(l.e); drop(&p); drop(&q); return r;
+	free(d.id); free(d.keep); free(d.g.head); free(d.g.need); free(d.g.lastw); free(d.g.e); free(mine); free(ord); free(pos); free(l.L); free(l.cnt); free(l.cap); free(l.from1); free(l.more); free(l.last); free(l.tmp); free(l.been); free(o); free(from); free(nw); free(gone); free(live[0]); free(live[1]); free(l.dom); free(l.ways); free(l.fine); free(l.rd); free(l.e); drop(&p); drop(&q); return r;
 }
 int xpvk_order(uint64_t *c, int n, int room, const uint32_t *table, int32_t *before, int32_t *after)
 {
