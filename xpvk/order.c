@@ -1282,7 +1282,8 @@ static int total(const prog *p, const lists *l, int *id)
  *  - settle_in(): a register for every web, below the limit; webs that have to lie next to each other move together. Those the outside knows (inputs, results, arrays) stay where they are
  * Nothing is spilled; the only instructions added are the cheap ones of afresh(), at most AFRESH of them. All the other steps follow as usual, inside the new limit, and same() compares the end with what the compiler wrote. */
 static const uint8_t LIMITS[] = { 8, 9, 10, 12, 16, 21, 32 };	/* 16, 14, 12, 10, 8, 6 and 4 waves; below that there are enough */
-enum { TRIES = 2, ORDERS = 6, AFRESH = 24, HOPE = 32, USUAL = 85 };	/* AFRESH: how many instructions may run again; HOPE: how many units too much are worth a try; USUAL: cycles left of 100 after ordering, for most shaders */
+enum { TRIES = 2, ORDERS = 6, AFRESH = 24, HOPE = 32, USUAL = 85, GLUE = 50, GROUP = 64, BIG = 400, SOSO = 90 };	/* AFRESH: how many instructions may run again; HOPE: how many units too much are worth a try; USUAL: cycles left of 100 after ordering, for most shaders;
+						 * GLUE: one instruction of so many saved is worth it; GROUP: how many units may have to lie next to each other; BIG, SOSO: from so many cycles on, and with so many left of 100, a second try is worth its time */
 typedef struct {
 	const prog *p; int nw, W, lim, half; int32_t *at, *res, *us, *node; uint16_t *un; uint8_t *fix, *full, *from1; int **L, *cnt; uint64_t *in, *out; set taken; uint32_t seed; void *m[8]; int nm, again[AFRESH], na;
 } tight;	/* nw: webs; W: words of a set of them; lim, half: units they may use, and those that are read as half registers; us: the webs of all units of all operands, those that instruction i reads from at[i] on, those it writes from
@@ -1509,33 +1510,94 @@ static void lay(room *R, const tight *t, const knot *g, int32_t a, int on)
 static inline int allowed(uint8_t f, int u, int whole, int half) { return !((f & 2 && u >= whole) || (f & 1 && u >= half)); }
 static int32_t knot_(knot *g, int32_t v) { while (g[v].up != v) v = g[v].up = g[g[v].up].up; return v; }
 static void join(tight *t, knot *g, int32_t a, int32_t b) { a = knot_(g, a); b = knot_(g, b); if (a == b) return; if (a > b) { int32_t c = a; a = b; b = c; } g[b].up = a; t->fix[a] |= t->fix[b]; t->full[a] |= t->full[b]; }
-static int settle_in(tight *t, int tries, int16_t *by, uint64_t *l)
+/* when each web is alive. cap: room in R->r; till: room for a number per web; l: for a set; bare: as if copies with repeat read all before they write */
+static int spans(const tight *t, room *R, int cap, int32_t *till, uint64_t *l, int bare)
 {
-	const prog *p = t->p; const int nw = t->nw, whole = (int)p->ftop < t->lim ? (int)p->ftop : t->lim, half = t->half; const size_t TW = (size_t)t->W; int points = 0, cap = nw * 3 + 1024, nr = 0, ok = 0, nt = 0, ng = 0; for (int k = 0; k < p->nb; k++) points += t->cnt[k] + 1;
-	room R; R.W = (points + 63) / 64; R.r = malloc((size_t)cap * sizeof *R.r); R.of = malloc((size_t)nw * 6 * 4); R.at = malloc(GPRS * 4); R.occ = malloc(GPRS * (size_t)R.W * 8); knot *g = malloc((size_t)nw * sizeof *g); uint8_t *kind_ = malloc((size_t)nw * 3); if (!R.r || !R.of || !R.at || !R.occ || !g || !kind_) goto end;
-	R.nx = R.of + nw; R.lo = R.nx + nw; R.hi = R.lo + nw; int32_t *till = R.hi + nw, *todo = till + nw; uint8_t *fix0 = kind_ + nw, *full0 = fix0 + nw; memcpy(fix0, t->fix, (size_t)nw); memcpy(full0, t->full, (size_t)nw); memset(R.of, -1, (size_t)nw * 4);
+	const prog *p = t->p; const size_t TW = (size_t)t->W; int nr = 0;
 	/* point base + m is right behind the instruction at m, base + n the block's end */
-	for (int k = 0, base = 0; k < p->nb; base += t->cnt[k++] + 1) {
+	memset(R->of, -1, (size_t)t->nw * 4); for (int k = 0, base = 0; k < p->nb; base += t->cnt[k++] + 1) {
 		const int n = t->cnt[k]; memcpy(l, t->out + (size_t)k * TW, TW * 8); for (size_t z = 0; z < TW; z++) for (uint64_t h = l[z]; h; h &= h - 1) till[z * 64 + (size_t)__builtin_ctzll(h)] = base + n;
-#define SPAN(v, from) do { if (nr == cap) { span *r_ = realloc(R.r, (size_t)(cap *= 2) * sizeof *r_); if (!r_) goto end; R.r = r_; } R.r[nr] = (span){ (from), till[v], R.of[v] }; R.of[v] = nr++; } while (0)
+#define SPAN(v, from) do { if (nr == cap) { span *r_ = realloc(R->r, (size_t)(cap *= 2) * sizeof *r_); if (!r_) return 0; R->r = r_; } R->r[nr] = (span){ (from), till[v], R->of[v] }; R->of[v] = nr++; } while (0)
 		for (int m = n - 1; m >= 0; m--) {
-			const int i = t->L[k][m]; const ins *x = &p->x[i]; MAKES(t, i, v) if (!in_(l, v)) put_(l, v), till[v] = base + m; if (x->rpt) READS(t, i, v) if (!in_(l, v)) put_(l, v), till[v] = base + m;
+			const int i = t->L[k][m]; const ins *x = &p->x[i]; MAKES(t, i, v) if (!in_(l, v)) put_(l, v), till[v] = base + m; if (x->rpt && !(bare && copies(x) == x->nd)) READS(t, i, v) if (!in_(l, v)) put_(l, v), till[v] = base + m;
 			if (!x->into) MAKES(t, i, v) if (in_(l, v)) { out_(l, v); SPAN(v, base + m); }
 			READS(t, i, v) if (!in_(l, v)) put_(l, v), till[v] = m ? base + m - 1 : -1;
 		}
 		for (size_t z = 0; z < TW; z++) for (uint64_t h = l[z]; h; h &= h - 1) { const int32_t v = (int32_t)(z * 64) + __builtin_ctzll(h); if (till[v] >= 0) SPAN(v, base); }	/* read by the block's first one only: alive before it, and that is the end of the block in front */
 #undef SPAN
 	}
-	/* the parts of a vector, of a repeat, and what a repeat writes over its own sources */
-	for (int32_t v = 0; v < nw; v++) g[v] = (knot){ v, 0, -1, -1, 0, 0, 0 };
+	return 1;
+}
+static void bounds(room *R, int nw, int points) { for (int32_t v = 0; v < nw; v++) { R->lo[v] = points; R->hi[v] = 0; for (int32_t s = R->of[v]; s >= 0; s = R->r[s].next) { const span *q = &R->r[s]; if (q->s < R->lo[v]) R->lo[v] = q->s; if (q->e > R->hi[v]) R->hi[v] = q->e; } } }
+/* the parts of a vector, of a repeat, and what a repeat writes over its own sources */
+static void together(tight *t, knot *g)
+{
+	const prog *p = t->p; for (int32_t v = 0; v < t->nw; v++) g[v] = (knot){ v, 0, -1, -1, 0, 0, 0 };
 	for (int i = p->first; i < p->n; i++) {
 		const ins *x = &p->x[i]; if (x->nopi) continue; int32_t q = t->at[i], at[20]; for (int j = 0; j < x->ns + x->nd; j++) {
-			const int res = j >= x->ns; const ref *f = res ? &x->d[j - x->ns] : &x->s[j]; at[j] = -1; if (f->u >= GPRS) continue; at[j] = t->us[q]; for (int u = 1; u < f->n; u++) join(t, g, at[j], t->us[q + u]); q += f->n;
+			const int res = j >= x->ns; const ref *f = res ? &x->d[j - x->ns] : &x->s[j]; at[j] = -1; if (f->u >= GPRS || !f->n) continue; at[j] = t->us[q]; for (int u = 1; u < f->n; u++) join(t, g, at[j], t->us[q + u]); q += f->n;
 			for (int z = res ? x->ns : 0; z < j; z++) if (at[z] >= 0 && (res ? x->d[z - x->ns].at : x->s[z].at) == f->at) join(t, g, at[z], at[j]); for (int z = 0; res && x->rpt && z < x->ns; z++) if (at[z] >= 0 && clash(&x->s[z], f)) join(t, g, at[z], at[j]);
 		}
 	}
-	const int whole_only = !p->htop;	/* no half registers at all: then the lower halves speak for both */
-	for (int32_t v = nw - 1; v >= 0; v--) { const int32_t a = knot_(g, v); ng += a == v; if (whole_only && t->un[v] & 1) continue; g[v].next = g[a].first; g[a].first = v; g[a].size++; int n = 0; R.lo[v] = points; R.hi[v] = 0; for (int32_t s = R.of[v]; s >= 0; s = R.r[s].next) { const span *q = &R.r[s]; n += q->e - q->s + 1; if (q->s < R.lo[v]) R.lo[v] = q->s; if (q->e > R.hi[v]) R.hi[v] = q->e; } g[a].back += n; }
+}
+/* A copy from one register to another is no work if both are the same register. So the two webs become one, unless one is written with something else while the other is alive, and the copy goes. Webs that
+ * have to lie next to each other already (vectors, results of a texture read) are a group that moves as a whole: un says from here on where each web lies within its group, no longer where it was, except
+ * in groups with a web that stays where it is */
+typedef struct { const tight *t; room R; int32_t *one, *first, *next, *point, *who; uint8_t *early; } glued;	/* one: the web that this one is part of now; first, next: who writes a web: the numbers of the results in t->us; point, who: when that is, and by which instruction; early: alive when the shader starts */
+static int pure(const tight *t, int i) { const ins *x = &t->p->x[i]; return x->cat == 1 && x->nd && !x->keep && !x->into && copies(x) == x->nd && t->res[i] - t->at[i] == t->at[i + 1] - t->res[i]; }
+static int alive_(const room *R, int32_t v, int32_t at) { for (int32_t s = R->of[v]; s >= 0; s = R->r[s].next) if (R->r[s].s <= at && at <= R->r[s].e) return 1; return 0; }
+/* whether they cannot share a register */
+static int differ(const glued *g, int32_t a, int32_t b)
+{
+	const tight *t = g->t; if (g->early[a] && g->early[b]) return 1; if (g->R.hi[a] < g->R.lo[b] || g->R.hi[b] < g->R.lo[a]) return 0;
+	for (int z = 0; z < 2; z++) { const int32_t c = z ? b : a, d = z ? a : b; for (int32_t q = g->first[c]; q >= 0; q = g->next[q]) {
+		const int i = g->who[q]; if (pure(t, i)) { const int32_t f = find(g->one, t->us[t->at[i] + q - t->res[i]]); if (f == c || f == d) continue; } if (alive_(&g->R, d, g->point[q])) return 1; } }
+	return 0;
+}
+/* Returns how many instructions that saves, -1: no memory */
+static int glue(tight *t, uint64_t *l)
+{
+	const prog *p = t->p; const int nw = t->nw, nu = t->at[p->n]; int points = 0, cap = nw * 3 + 1024, saved = 0; for (int k = 0; k < p->nb; k++) points += t->cnt[k] + 1;
+	glued G; G.t = t; G.R.r = malloc((size_t)cap * sizeof *G.R.r); G.R.of = malloc(((size_t)nw * 9 + (size_t)nu * 3) * 4); knot *g = malloc((size_t)nw * sizeof *g); uint8_t *fix = malloc((size_t)nw * 3); if (!G.R.r || !G.R.of || !g || !fix) { saved = -1; goto end; }
+	G.R.lo = G.R.of + nw; G.R.hi = G.R.lo + nw; int32_t *till = G.R.hi + nw, *at_ = till + nw, *last = at_ + nw, *end_ = last + nw, *held = end_ + nw; G.one = held + nw; G.first = till; G.next = G.one + nw; G.point = G.next + nu; G.who = G.point + nu; uint8_t *full = fix + nw; G.early = full + nw;
+	memcpy(fix, t->fix, (size_t)nw); memcpy(full, t->full, (size_t)nw); if (!spans(t, &G.R, cap, till, l, 1)) { saved = -1; goto end; } bounds(&G.R, nw, points); together(t, g);
+	for (int32_t v = 0; v < nw; v++) { G.one[v] = v; at_[v] = t->un[v]; G.early[v] = (uint8_t)in_(t->in, v); G.first[v] = end_[v] = -1; for (int32_t q = G.R.of[v]; q >= 0; q = G.R.r[q].next) end_[v] = q; }
+	for (int k = 0, base = 0; k < p->nb; base += t->cnt[k++] + 1) for (int m = 0; m < t->cnt[k]; m++) { const int i = t->L[k][m]; for (int32_t q = t->res[i]; q < t->at[i + 1]; q++) { const int32_t v = t->us[q]; G.point[q] = base + m; G.who[q] = i; G.next[q] = G.first[v]; G.first[v] = q; } }
+	for (int32_t v = nw - 1; v >= 0; v--) { const int32_t a = knot_(g, v); if (g[a].first < 0) last[a] = v; g[v].next = g[a].first; g[a].first = v; g[a].size++; g[a].cost |= fix[v]; }	/* here cost says whether one of them stays where it is, and with it all */
+	int nh = 0; for (int32_t v = 0; v < nw; v++) if (g[knot_(g, v)].cost) fix[v] = 1, held[nh++] = v;
+	for (int k = 0; k < p->nb; k++) for (int m = 0; m < t->cnt[k]; m++) {
+		const int i = t->L[k][m]; if (!pure(t, i)) continue; const int n = t->res[i] - t->at[i]; int left = n;
+		for (int z = 0; z < n; z++) {
+			const int32_t c = find(G.one, t->us[t->at[i] + z]), d = find(G.one, t->us[t->res[i] + z]); if (c == d) { left--; continue; } int32_t a = knot_(g, c), b = knot_(g, d); int by = at_[c] - at_[d];
+			if ((a == b ? by : g[a].size + g[b].size > GROUP || (by && g[a].cost && g[b].cost)) || differ(&G, c, d)) continue;
+			if (a != b) {	/* the group b moves by so much, or a the other way */
+				if (g[b].cost && !g[a].cost) { const int32_t q = a; a = b; b = q; by = -by; } int ok = 1;
+				for (int32_t v = g[b].first; ok && v >= 0; v = g[v].next) { if (G.one[v] != v) continue; const int u = at_[v] + by; for (int32_t w = g[a].first; ok && w >= 0; w = g[w].next) ok = at_[w] != u || G.one[w] != w || !differ(&G, v, w);
+					if (ok && g[a].cost && !g[b].cost) { ok = u >= 0 && u < t->lim && !((full[v] & 2 && u >= (int)p->ftop) || (full[v] & 1 && u >= t->half)) && !has(&t->taken, (unsigned)u); for (int h = 0; ok && h < nh; h++) ok = at_[held[h]] != u || G.one[held[h]] != held[h] || knot_(g, held[h]) == a || !both(&G.R, v, held[h]); } }
+				if (!ok) continue; for (int32_t v = g[b].first; v >= 0; v = g[v].next) { at_[v] += by; if (g[a].cost && !fix[v]) fix[v] = 1, held[nh++] = v; } g[b].up = a; g[a].size += g[b].size; g[last[a]].next = g[b].first; last[a] = last[b];
+			}
+			G.one[d] = c; full[c] |= full[d]; fix[c] |= fix[d]; G.early[c] |= G.early[d]; if (G.R.of[c] < 0) G.R.of[c] = G.R.of[d]; else if (G.R.of[d] >= 0) G.R.r[end_[c]].next = G.R.of[d]; if (G.R.of[d] >= 0) end_[c] = end_[d];
+			if (G.R.lo[d] < G.R.lo[c]) G.R.lo[c] = G.R.lo[d]; if (G.R.hi[d] > G.R.hi[c]) G.R.hi[c] = G.R.hi[d]; G.R.of[d] = -1; G.R.lo[d] = points; G.R.hi[d] = 0; if (G.first[d] >= 0) { int32_t q = G.first[d]; while (G.next[q] >= 0) q = G.next[q]; G.next[q] = G.first[c]; G.first[c] = G.first[d]; G.first[d] = -1; } left--;
+		}
+		if (!left) { saved += p->x[i].rpt + 1; memmove(t->L[k] + m, t->L[k] + m + 1, (size_t)(--t->cnt[k] - m) * sizeof(int)); m--; }
+	}
+	for (int32_t a = 0; a < nw; a++) if (knot_(g, a) == a) { int low = 0; for (int32_t v = g[a].first; v >= 0; v = g[v].next) if (at_[v] < low) low = at_[v]; low &= ~1; for (int32_t v = g[a].first; low && v >= 0; v = g[v].next) at_[v] -= low; }
+	for (int32_t v = 0; v < nw; v++) { const int own = G.one[v] == v; t->un[v] = (uint16_t)(own ? at_[v] : 0); t->full[v] = own ? full[v] : 0; t->fix[v] = own ? fix[v] : 0; }
+	for (int k = 0; k < p->nb; k++) if (!p->b[k].ns) { uint64_t *o = t->out + (size_t)k * (size_t)t->W; for (int32_t v = 0; v < nw; v++) if (G.one[v] != v && in_(o, v)) out_(o, v), put_(o, find(G.one, v)); }
+	for (int32_t q = 0; q < nu; q++) t->us[q] = find(G.one, t->us[q]); for (int32_t v = 0; v < (int32_t)((size_t)p->nb * p->top); v++) if (t->node[v] >= 0) t->node[v] = find(G.one, t->node[v]);
+	lives(t, l);
+end:
+	free(G.R.r); free(G.R.of); free(g); free(fix); return saved;
+}
+static int settle_in(tight *t, int tries, int16_t *by, uint64_t *l)
+{
+	const prog *p = t->p; const int nw = t->nw, whole = (int)p->ftop < t->lim ? (int)p->ftop : t->lim, half = t->half; int points = 0, cap = nw * 3 + 1024, ok = 0, nt = 0, ng = 0; for (int k = 0; k < p->nb; k++) points += t->cnt[k] + 1;
+	room R; R.W = (points + 63) / 64; R.r = malloc((size_t)cap * sizeof *R.r); R.of = malloc((size_t)nw * 6 * 4); R.at = malloc(GPRS * 4); R.occ = malloc(GPRS * (size_t)R.W * 8); knot *g = malloc((size_t)nw * sizeof *g); uint8_t *kind_ = malloc((size_t)nw * 3); if (!R.r || !R.of || !R.at || !R.occ || !g || !kind_) goto end;
+	R.nx = R.of + nw; R.lo = R.nx + nw; R.hi = R.lo + nw; int32_t *till = R.hi + nw, *todo = till + nw; uint8_t *fix0 = kind_ + nw, *full0 = fix0 + nw; memcpy(fix0, t->fix, (size_t)nw); memcpy(full0, t->full, (size_t)nw);
+	if (!spans(t, &R, cap, till, l, 0)) goto end;
+	together(t, g);
+	bounds(&R, nw, points); const int whole_only = !p->htop;	/* no half registers at all: then the lower halves speak for both */
+	for (int32_t v = nw - 1; v >= 0; v--) { const int32_t a = knot_(g, v); ng += a == v; if (whole_only && t->un[v] & 1) continue; g[v].next = g[a].first; g[a].first = v; g[a].size++; int n = 0; for (int32_t s = R.of[v]; s >= 0; s = R.r[s].next) n += R.r[s].e - R.r[s].s + 1; g[a].back += n; }
 	for (int32_t a = 0; a < nw; a++) if (g[a].up == a) g[a].cost = 1000 * g[a].size + 300 * (31 - __builtin_clz((unsigned)g[a].back + 1)); else kind_[a] = 3;
 	for (int go = 0, few = 1; go < tries && !ok && few == 1; go++) {	/* again only if there was a place for all but one at some time */
 		memset(R.occ, 0, GPRS * (size_t)R.W * 8); memset(R.at, -1, GPRS * 4); nt = 0; t->seed = (uint32_t)go * 77 + 1; ok = 1; few = nw;
@@ -1561,21 +1623,22 @@ end:
 	free(R.r); free(R.of); free(R.at); free(R.occ); free(g); free(kind_); return ok && !nt;
 }
 /* The same shader with at most limit registers, as a program of its own: s. org: which of p's instructions each of its own is; map: for the registers at the start of each block, where p has that value (NOWHERE16: nowhere).
- * 0: it does not fit */
-static int fewer(const prog *p, int limit, prog *s, int **org, uint16_t **map, int **redo, int *nredo)
+ * keep: limit is what it uses now, only the copies go. 0: it does not fit, or there is nothing to gain */
+static int fewer(const prog *p, int limit, int keep, int *saved, prog *s, int **org, uint16_t **map, int **redo, int *nredo)
 {
 	const int lim = limit * 8; int r = 0, most = 0; memset(s, 0, sizeof *s); for (int k = 0; k < p->nb; k++) if (p->seen[k] && many(p->need[k].w, GPRS / 64) > lim + 32) return 0;	/* so much only goes through */
+	int work = 0, some_ = 0; for (int i = p->first; *saved && i < p->n; i++) { const ins *x = &p->x[i]; if (x->nopi) continue; work += x->rpt + 1; if (x->cat == 1 && x->nd && !x->keep && !x->into && copies(x) == x->nd && x->s[0].u < GPRS && x->d[0].u < GPRS) some_ += x->rpt + 1; } if (!some_) *saved = 0; if (keep && some_ * GLUE < work) return 0;
 	tight t; memset(&t, 0, sizeof t); uint64_t *l = NULL; int16_t *by = NULL; int *R = NULL, *deep = NULL; uint8_t *quad = NULL; if (!webs(&t, p, lim)) goto end;
-	size_t big = 1; for (int k = 0; k < p->nb; k++) if ((size_t)p->b[k].n > big) big = (size_t)p->b[k].n; l = malloc((size_t)t.W * 24); by = calloc((size_t)t.nw, sizeof *by); R = malloc((big + 2 * MORE) * sizeof *R); quad = calloc((size_t)p->nb, 1); deep = malloc((size_t)p->nb * sizeof(int)); if (!l || !by || !R || !quad || !deep) goto end; lives(&t, l);
+	size_t big = 1; for (int k = 0; k < p->nb; k++) if ((size_t)p->b[k].n > big) big = (size_t)p->b[k].n; l = malloc((size_t)t.W * 24); by = calloc((size_t)t.nw, sizeof *by); R = malloc((big + 2 * MORE) * sizeof *R); quad = calloc((size_t)p->nb, 1); deep = malloc((size_t)p->nb * sizeof(int)); if (!l || !by || !R || !quad || !deep) goto end; lives(&t, l); if (*saved && (*saved = glue(&t, l)) < 0) goto end; if (keep && *saved * GLUE < work) goto end;
 	for (int k = 0; k < p->nb; k++) for (int i = p->b[k].s; i < p->b[k].s + p->b[k].n; i++) quad[k] |= (uint8_t)slopes(&p->x[i]); for (int again = 1; again;) { again = 0; for (int k = p->nb - 1; k >= 0; k--) for (int e = 0; e < p->b[k].ns; e++) { const int q = p->b[k].succ[e]; if (t.from1[q] && quad[q] && !quad[k]) quad[k] = 1, again = 1; } }
-	for (int round = 0, moved = 1; moved && round < 20; round++) { moved = 0; for (int k = 0; k < p->nb; k++) if (peak(&t, k, t.L[k], NULL, l) > lim) moved += sink(&t, k, lim - 8, quad, l); if (moved) lives(&t, l); }
+	for (int round = 0, moved = !keep; moved && round < 20; round++) { moved = 0; for (int k = 0; k < p->nb; k++) if (peak(&t, k, t.L[k], NULL, l) > lim) moved += sink(&t, k, lim - 8, quad, l); if (moved) lives(&t, l); }
 	for (int k = 0; k < p->nb; k++) deep[k] = 1; for (int k = 0; k < p->nb; k++) for (int e = 0; e < p->b[k].ns; e++) for (int z = p->b[k].succ[e]; z <= k; z++) if (deep[z] < 256) deep[z] *= 4;
 	for (int aim = lim;; aim -= 4) {	/* where all are taken there may be no place for a vector: then a little less */
-		t.lim = aim; for (int k = 0; k < p->nb; k++) {
+		t.lim = aim; for (int k = 0; !keep && k < p->nb; k++) {
 			int over, m = peak(&t, k, t.L[k], &over, l); for (int how = 0; m > aim && how < (t.cnt[k] > 400 ? ORDERS / 4 : ORDERS); how++) { int o, q; if (!relax(&t, k, how < 2 ? how : 2 + how / 6, R, l)) goto end; q = peak(&t, k, R, &o, l); if (q < m || (q == m && o < over)) m = q, over = o, memcpy(t.L[k], R, (size_t)t.cnt[k] * sizeof *R); if (how == 1 && m > aim + 12) break; }
 			if (m > aim) { if (m > aim + HOPE || t.na == AFRESH || !afresh(&t, k, deep, l)) { WHY("too many alive", p->b[k].s, m - aim); goto end; } k = -1; most = 0; continue; } if (m > most) most = m;	/* from the start again: elsewhere there may be more now */
 		}
-		t.lim = lim; if (settle_in(&t, aim < lim ? TRIES : 1, by, l)) break; WHY("no place", 0, most); if (aim < lim - 4) goto end;
+		t.lim = lim; if (settle_in(&t, aim < lim ? TRIES : 1, by, l)) break; WHY("no place", 0, most); if (keep || aim < lim - 4) goto end;
 	}
 	/* the new program: each block starts with a nop that nobody writes, for the jump mark */
 	size_t N = (size_t)p->first + 1, nb = (size_t)p->nb; for (int k = 0; k < p->nb; k++) N += (size_t)t.cnt[k] + 1; *s = *p; s->live = s->need = NULL; s->x = calloc(N, sizeof(ins)); s->b = malloc(nb * sizeof *s->b); s->blk = calloc(N + 1, sizeof(int)); s->in = malloc(nb * sizeof *s->in); s->seen = calloc(nb, 1); *org = malloc(N * sizeof(int)); *map = malloc(nb * GPRS * sizeof(uint16_t));
@@ -1583,7 +1646,7 @@ static int fewer(const prog *p, int limit, prog *s, int **org, uint16_t **map, i
 	int n = p->first; for (int k = 0; k < p->nb; k++) {
 		s->b[k] = p->b[k]; s->b[k].s = n; s->b[k].n = t.cnt[k] + 1; s->blk[n] = k; (*org)[n] = -1; s->x[n].nopi = 1; s->x[n].to = -1; s->x[n].jp = p->x[p->b[k].s].jp; n++;
 		for (int m = 0; m < t.cnt[k]; m++, n++) {
-			const int i = t.L[k][m]; ins *x = &s->x[n]; *x = p->x[i]; s->blk[n] = k; (*org)[n] = i; int32_t q = t.at[i]; for (int j = 0; j < x->ns + x->nd; j++) { ref *f = j < x->ns ? &x->s[j] : &x->d[j - x->ns]; if (f->u >= GPRS) continue; const int d = by[t.us[q]]; q += f->n; if (d) rename_(x, f, (unsigned)(f->u + d)); }
+			const int i = t.L[k][m]; ins *x = &s->x[n]; *x = p->x[i]; s->blk[n] = k; (*org)[n] = i; int32_t q = t.at[i]; for (int j = 0; j < x->ns + x->nd; j++) { ref *f = j < x->ns ? &x->s[j] : &x->d[j - x->ns]; if (f->u >= GPRS || !f->n) continue; const int d = t.un[t.us[q]] + by[t.us[q]]; q += f->n; if (d != f->u) rename_(x, f, (unsigned)d); }
 		}
 		for (unsigned u = 0; u < p->top; u++) { const int32_t v = t.node[(size_t)k * p->top + u]; if (v >= 0 && has(&p->need[k], u) && in_(t.in + (size_t)k * (size_t)t.W, v)) (*map)[(size_t)k * GPRS + (unsigned)(t.un[v] + by[v])] = (uint16_t)u; }
 	}
@@ -1602,7 +1665,7 @@ end:
 /* How many percent more cycles more waves at once are worth, by the limit reached: about half of what the times of whole passes on the 660 say (they go with the waves to the power of -0.43 and
  * with the cycles to the power of 0.65, 2026-12-29); all of it with 128. The more waves there are, the less one more brings */
 static int worth_(int limit, int steps) { static const uint8_t P[] = { 4, 5, 6, 7, 10, 14, 26 }; for (int i = 0; i < (int)sizeof LIMITS; i++) if (LIMITS[i] == limit) return P[i] << (steps >> 7 & 1); return 0; }
-typedef struct { prog s; int *org; uint16_t *map; int *redo, nredo, limit, front; } less;	/* what fewer() made: limit: 0: nothing yet, -1: it does not fit; front: units in use by the part in front */
+typedef struct { prog s; int *org; uint16_t *map; int *redo, nredo, limit, front, keep, saved; } less;	/* what fewer() made: limit: 0: nothing yet, -1: it does not fit; front: units in use by the part in front */
 typedef struct { prog p; int32_t was; int state; } given;	/* the shader as the compiler wrote it, read once: state 0: not yet, or used up, 1: ready, -1: not one that can be ordered */
 /* without: did not work out, but may without these steps. few: with fewer registers, for more waves at once: then it may take a little more cycles than the code of the compiler (worth_), and full, half say how many full and half registers it uses */
 static int better(given *v, uint64_t *c, int n, int room, const uint32_t *table, int32_t *before, int32_t *after, int steps, int *without, less *few, int *full, int *half)
@@ -1613,9 +1676,9 @@ static int better(given *v, uint64_t *c, int n, int room, const uint32_t *table,
 	if (!limit) most_ = was - 1, v->state = 0;	/* what follows writes into p, too */
 	if (limit) {
 		if (!few->limit) {	/* only if the compiler counts as this does: then nobody else uses registers that this does not know of */
-			few->limit = below_(p); few->front = front(c, p->first); if ((*full >= 0 && (*full != (int)(p->ftop + 7) / 8 || *half != (int)(p->htop + 3) / 4)) || !few->limit || few->front > few->limit * 8 || !inside(table, (unsigned)few->limit, (p->top + 7) / 8) || !fewer(p, few->limit, &few->s, &few->org, &few->map, &few->redo, &few->nredo)) few->limit = -1;
+			few->limit = few->keep ? (int)(p->top + 7) / 8 : below_(p); few->front = front(c, p->first); if ((*full >= 0 && (*full != (int)(p->ftop + 7) / 8 || *half != (int)(p->htop + 3) / 4)) || !few->limit || few->front > few->limit * 8 || !inside(table, (unsigned)few->limit, (p->top + 7) / 8) || !fewer(p, few->limit, few->keep, &few->saved, &few->s, &few->org, &few->map, &few->redo, &few->nredo)) few->limit = -1;
 		}
-		if (few->limit < 0) goto end; most_ = was + (int32_t)((int64_t)was * worth_(few->limit, steps) / 100); h = &few->s; org = few->org; map = few->map;
+		if (few->limit < 0) goto end; most_ = few->keep ? was - 1 : was + (int32_t)((int64_t)was * worth_(few->limit, steps) / 100); h = &few->s; org = few->org; map = few->map;
 	}
 	if (room < n) room = n; size_t most = 0; for (int k = 0; k < p->nb; k++) { if ((size_t)p->b[k].n > most) most = (size_t)p->b[k].n; if ((size_t)h->b[k].n > most) most = (size_t)h->b[k].n; } most += MORE; const size_t N = (size_t)h->n, nb = (size_t)p->nb, words = 2 * N + 2 * nb + 16;
 	d.id = malloc(most * 2 * sizeof(int)); d.keep = malloc(most * 2 * sizeof *d.keep); d.g.head = malloc(most * 5 * sizeof(int32_t)); d.g.need = malloc(most); d.g.lastw = malloc(sizeof(int32_t) * UNITS * 2); mine = malloc(N * sizeof *mine); ord = malloc((N + nb * MORE) * sizeof *ord); pos = malloc(nb * sizeof *pos);
@@ -1675,22 +1738,30 @@ static int better(given *v, uint64_t *c, int n, int room, const uint32_t *table,
 		int lost = 0; for (int j = 0; j < l.ne; j++) lost |= (l.e[j].now = now_[l.e[j].id]) < 0; free(now_); if (lost) goto end; qsort(l.e, (size_t)l.ne, sizeof *l.e, by_place);
 	}
 	q.out = p->out; if (!flow(&q, NULL)) goto end; if (!same(p, &q, from, &l, map, limit ? few->redo : NULL, limit ? few->nredo : 0)) { WHY("the new code does something else", 0, l.ne); *without = 8 | 16; goto end; }
-	memcpy(c, nw, (size_t)(at + m > n ? at + m : n) * 8); r = 1; if (limit) { *full = ((int)q.ftop > few->front ? (int)q.ftop + 7 : few->front + 7) / 8; *half = (int)(q.htop + 3) / 4; }
+	memcpy(c, nw, (size_t)(at + m > n ? at + m : n) * 8); r = 1; if (limit && few->keep) *full = *half = 0; else if (limit) { *full = ((int)q.ftop > few->front ? (int)q.ftop + 7 : few->front + 7) / 8; *half = (int)(q.htop + 3) / 4; }
 end:
 	if (before) *before = was; if (after) *after = r ? now : was;
 	free(d.id); free(d.keep); free(d.g.head); free(d.g.need); free(d.g.lastw); free(d.g.e); free(mine); free(ord); free(pos); free(l.L); free(l.cnt); free(l.cap); free(l.from1); free(l.more); free(l.last); free(l.tmp); free(l.been); free(o); free(from); free(nw); free(gone); free(live[0]); free(live[1]); free(l.dom); free(l.ways); free(l.fine); free(l.rd); free(l.e); drop(&q); return r;
 }
 int xpvk_order(uint64_t *c, int n, int room, const uint32_t *table, int32_t *before, int32_t *after, int *full, int *half)
 {
-	int32_t was = 0, now = 0, then = 0; int r = 0, r2 = 0, f = full ? *full : 0, h = half ? *half : 0; if (full) *full = *half = 0; if (room < n) room = n; less few; memset(&few, 0, sizeof few); given v; memset(&v, 0, sizeof v);
-	uint64_t *w = full && xpvk_order_steps & (64 | 128) ? malloc((size_t)room * 8) : NULL; if (w) memcpy(w, c, (size_t)n * 8), memset(w + n, 0, (size_t)(room - n) * 8);
-	/* with fewer registers first: most shaders that can do with fewer lose next to nothing by it, and then the order with all of them need not be looked for */
-	if (w) for (int steps = xpvk_order_steps, without; !r2; steps &= ~without) { without = 0; r2 = better(&v, w, n, room, table, &was, &then, steps, &without, &few, &f, &h); if (!(steps & without)) break; }
-	const int more = r2 ? worth_(few.limit, xpvk_order_steps) : 0;
-	if (!r2 || (int64_t)then * 10000 > (int64_t)was * USUAL * (100 + more)) {	/* not that much better than the compiler's order as most are: see what all registers give */
-		for (int steps = xpvk_order_steps, without; !r; steps &= ~without) { without = 0; r = better(&v, c, n, room, table, &was, &now, steps, &without, NULL, NULL, NULL); if (!(steps & without)) break; }
-		if (r2 && (int64_t)then * 100 > (int64_t)now * (100 + more)) r2 = 0;
+	int32_t was = 0, now = 0, then[3] = { 0, 0, 0 }; int r = 0, all = 0, got = -1, f[3], h[3]; const int waves = full && xpvk_order_steps & (64 | 128), copies_ = full && xpvk_order_steps & 256; if (room < n) room = n; const size_t R = (size_t)room;
+	given v; memset(&v, 0, sizeof v); less few[3]; memset(few, 0, sizeof few); uint64_t *w = waves || copies_ ? malloc(R * 24) : NULL;
+#define FRESH(d) do { memcpy(d, c, (size_t)n * 8); memset((d) + n, 0, (R - (size_t)n) * 8); } while (0)
+#define TRY(res, d, now_, few_, f_, h_) for (int steps = xpvk_order_steps, without; !res; steps &= ~without) { without = 0; res = better(&v, d, n, room, table, &was, now_, steps, &without, few_, f_, h_); if (!(steps & without)) break; }
+	/* with registers chosen anew. k: 0: fewer of them; 1: also without the copies from one to another, another try for long shaders that got little out of the first; 2: as many as now, without the copies */
+	for (int k = 0; w && k < 3; k++) {
+		uint64_t *const to = w + R * (size_t)k; int ok = 0; if (k ? !copies_ : !waves) continue; if (k == 1 ? got < 0 || then[0] < BIG || then[0] * 100ll < was * (int64_t)SOSO : got >= 0) continue;
+		few[k].keep = k == 2; few[k].saved = k > 0; f[k] = *full; h[k] = *half; FRESH(to); TRY(ok, to, &then[k], &few[k], &f[k], &h[k]) if (!ok) continue;
+		if (k == 1) { if (then[1] < then[0]) got = 1; continue; }
+		/* most shaders lose next to nothing by fewer registers, and hardly any does without the copies: then the order with the registers of the compiler need not be looked for. But if this did not
+		 * leave a shader as much better than the compiler's order as most are, see what that gives */
+		const int64_t more = 100 + (k ? 0 : worth_(few[0].limit, xpvk_order_steps)); if (!all && then[k] * 10000ll > was * USUAL * more) { all = 1; FRESH(w + R); TRY(r, w + R, &now, NULL, NULL, NULL) }
+		if (!all || !r || then[k] * 100ll <= now * more) got = k;
 	}
-	if (r2) { memcpy(c, w, (size_t)room * 8); *full = f; *half = h; now = then; r = 1; }
-	if (before) *before = was; if (after) *after = now; free(w); drop(&v.p); drop(&few.s); free(few.org); free(few.map); free(few.redo); return r;
+	if (got < 0 && !all) TRY(r, c, &now, NULL, NULL, NULL) else if (got >= 0 || r) memcpy(c, w + R * (size_t)(got < 0 ? 1 : got), R * 8), r = 1;
+	if (full) *full = got < 0 ? 0 : f[got], *half = got < 0 ? 0 : h[got]; if (before) *before = was; if (after) *after = got < 0 ? now : then[got];
+	free(w); drop(&v.p); for (int k = 0; k < 3; k++) { drop(&few[k].s); free(few[k].org); free(few[k].map); free(few[k].redo); } return r;
+#undef FRESH
+#undef TRY
 }

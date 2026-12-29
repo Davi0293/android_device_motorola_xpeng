@@ -15,9 +15,10 @@
 // to code_cache/xpvk_order in the app's folder, whenever keep.c writes there; a later start takes them from there. Another build of this library starts anew.
 // debug.vendor.xpvk.order=0: off, =1: on (default); persist.vendor.xpvk.order overrides the default. To find out what is wrong with a picture: 2 leaves out the work from behind branches, 3 the
 // other registers as well; both, like debug.vendor.xpvk.trim=0 and weave=0 with 1, leave out what came later: trim: instructions nobody needs go, and work from behind the place where several
-// ways meet runs earlier; weave: order and registers chosen together. debug.vendor.xpvk.regs=0 leaves every shader its number of registers, 1 (default) lowers it where more waves at once are worth
-// the cycles it costs (4 % more from 14 to 16 waves, up to 14 % from 4 to 6: worth_() in order.c), 2 up to twice as many; persist.vendor.xpvk.regs too. debug.vendor.xpvk.tex=0 lets every level put waits
-// between texture reads that the compiler sends off in one go, as it was before. debug.vendor.xpvk.order_range=0-500 orders only the shaders whose number (made from their code, 0 to 999) is from 0 up to but not 500, and so on
+// ways meet runs earlier; weave: order and registers chosen together. debug.vendor.xpvk.copies=0 keeps copies from one register to another where one for both would do. debug.vendor.xpvk.regs=0
+// leaves every shader its number of registers, 1 (default) lowers it where more waves at once are worth the cycles it costs (4 % more from 14 to 16 waves, up to 14 % from 4 to 6: worth_() in
+// order.c), 2 up to twice as many; persist.vendor.xpvk.regs too. debug.vendor.xpvk.tex=0 lets every level put waits between texture reads that the compiler sends off in one go, as it was
+// before. debug.vendor.xpvk.order_range=0-500 orders only the shaders whose number (made from their code, 0 to 999) is from 0 up to but not 500, and so on
 #define _GNU_SOURCE
 #define LOG_TAG "xpvk"
 #include "xpvk.h"
@@ -184,7 +185,7 @@ static void hook(const void *symbol, int which)
 	const size_t at = which ? 0x1ac358 : 0x14bfcb8, copy = which ? 0xd7c3c : 0x102d8a8, from = 0x107177c; Dl_info di; if (g_site[which] || !symbol || !dladdr(symbol, &di) || !di.dli_fbase) return;
 	const char *base = di.dli_fbase, *name = which ? "libllvm-glnext.so" : "libllvm-qgl.so"; if (!is(base, at, up, 4) || !call(base, at)) { ALOGI("%s is another build: its machine code stays as it is", name); return; }
 	const int fine = which ? is(base, copy, copy1, 4) && call(base, copy) : is(base, copy, copy0, 3) && call(base, copy) && is(base, copy - 40, enter, 1) && is(base, from, caller, 3) && call(base, from);
-	if (xpvk_order_steps & (64 | 128)) { if (fine) { if (!which) g_site[4] = base + from; g_site[2 + which] = base + copy; } else ALOGI("%s is another build: shaders keep their number of registers", name); }
+	if (xpvk_order_steps & (64 | 128 | 256)) { if (fine) { if (!which) g_site[4] = base + from; g_site[2 + which] = base + copy; } else ALOGI("%s is another build: shaders keep their number of registers", name); }
 	g_site[which] = base + at; if (!xp_import(di.dli_fbase, "memcpy", (void *)xp_code_memcpy)) g_site[which] = g_site[2 + which] = NULL;
 }
 /* that library loads the compiler when it first needs it */
@@ -202,7 +203,7 @@ void xp_code_init(void)
 {
 	int how = property_get_int32("debug.vendor.xpvk.order", property_get_int32("persist.vendor.xpvk.order", 1)); if (how < 1 || how > 3 || property_get_bool("persist.vendor.xpvk.disable", 0)) return;
 	char range[PROPERTY_VALUE_MAX]; property_get("debug.vendor.xpvk.order_range", range, ""); if (range[0] && sscanf(range, "%d-%d", &g_from, &g_to) != 2) { g_from = 0; g_to = 1000; }
-	xpvk_order_steps = how == 1 ? 3 : how == 2 ? 1 : 0; if (how == 1 && part("trim")) xpvk_order_steps |= 4 | 8; if (how == 1 && part("weave")) xpvk_order_steps |= 16; if (part("tex")) xpvk_order_steps |= 32; const int regs = property_get_int32("debug.vendor.xpvk.regs", property_get_int32("persist.vendor.xpvk.regs", 1)); if (how == 1 && regs) xpvk_order_steps |= regs == 2 ? 128 : 64;
+	xpvk_order_steps = how == 1 ? 3 : how == 2 ? 1 : 0; if (how == 1 && part("trim")) xpvk_order_steps |= 4 | 8; if (how == 1 && part("weave")) xpvk_order_steps |= 16; if (part("tex")) xpvk_order_steps |= 32; if (how == 1 && part("copies")) xpvk_order_steps |= 256; const int regs = property_get_int32("debug.vendor.xpvk.regs", property_get_int32("persist.vendor.xpvk.regs", 1)); if (how == 1 && regs) xpvk_order_steps |= regs == 2 ? 128 : 64;
 	void *lib = dlopen("libllvm-glnext.so", RTLD_NOW | RTLD_NOLOAD), *load = lib ? dlsym(lib, "LoadACC") : NULL; Dl_info di; if (!load || !dladdr(load, &di)) { ALOGI("libllvm-glnext.so is not there: machine code stays as it is"); return; }
 	g_on = 1; hook(load, 1); xp_import(di.dli_fbase, "dlsym", (void *)code_dlsym); dlclose(lib);	/* the driver itself keeps it */
 }

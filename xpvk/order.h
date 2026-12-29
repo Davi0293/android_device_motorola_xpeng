@@ -5,5 +5,6 @@
  * uses (-1: not known); behind it how many it uses now if those are fewer, and 0 if nothing is to change there. NULL for both: that number is fixed */
 extern int xpvk_order_steps;	/* 1: also other registers for results inside a block, 2: also work from behind branches; 3 (both) unless set otherwise. 4: also fewer instructions, 8 (with 2): also work
 			 * from behind the place where several ways meet, 16: also order and registers chosen together, 32 (with any): no more waits between texture reads than
-			 * the compiler has, 64: fewer registers where more waves can run at once then, if they are worth the cycles it costs, 128: the same for up to twice as many */
+			 * the compiler has, 64: fewer registers where more waves can run at once then, if they are worth the cycles it costs, 128: the same for up to twice as many,
+			 * 256: no copies from one register to another where both can be the same one; the last three only if the number of registers is known */
 int xpvk_order(uint64_t *code, int n, int room, const uint32_t *table, int32_t *before, int32_t *after, int *full, int *half);
