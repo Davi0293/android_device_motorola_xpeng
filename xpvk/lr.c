@@ -26,6 +26,7 @@
 
 typedef struct { VkFormat fmt; VkSampleCountFlagBits samples; atomic_int used; } xp_view;	/* used: a pass was made with it */
 
+int xp_flush;
 static xp_map g_images;	/* VkImage -> samples */
 static xp_map g_views;	/* VkImageView -> xp_view */
 static xp_map g_fdrp;	/* VkRenderPass -> its subpasses with float depth, as bits (the last bit: every one from there on); only with unrestricted depth */
@@ -370,7 +371,7 @@ static __attribute__((noinline)) lr_pass *make_pass(xp_device *d, lr_dev *l, con
 		VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 	const VkAccessFlags fb_access = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
 		VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-	VkSubpassDependency2 dep = { VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, NULL, 0, 0, fb_stages, fb_stages, fb_access, fb_access,
+	VkSubpassDependency2 dep = { VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, NULL, 0, 0, fb_stages, fb_stages, xp_flush ? 0 : fb_access, fb_access,	/* see own_deps */
 		VK_DEPENDENCY_BY_REGION_BIT | (ri->viewMask & (ri->viewMask - 1) ? VK_DEPENDENCY_VIEW_LOCAL_BIT : 0), 0 };
 	VkRenderPassCreateInfo2 rpci = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2, NULL, 0, na, ad, 1, &sd, reads, &dep, 0, NULL };
 	VkRenderPass rp = get_rp(d, key, nk, &rpci);
@@ -387,7 +388,7 @@ static __attribute__((noinline)) lr_pass *make_pass(xp_device *d, lr_dev *l, con
 	return p;
 }
 
-static void settle(xp_device *d, VkCommandBuffer cb);
+static void settle(xp_device *d, VkCommandBuffer cb, int depth);
 /* returns 1 if the rendering was begun as a render pass */
 static int begin_as_rp(xp_device *d, VkCommandBuffer cb, const VkRenderingInfo *ri, int reads)
 {
@@ -413,7 +414,7 @@ static int begin_as_rp(xp_device *d, VkCommandBuffer cb, const VkRenderingInfo *
 	}
 	pthread_mutex_unlock(&l->lock);
 	d->CmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
-	if (reads) settle(d, cb);
+	if (reads) settle(d, cb, lr_layout(ri->pDepthAttachment) || lr_layout(ri->pStencilAttachment));
 	return 1;
 }
 
@@ -424,7 +425,7 @@ static int begin_as_rp(xp_device *d, VkCommandBuffer cb, const VkRenderingInfo *
  * this right for attachments that are only read, and an app has no reason to ask for more: nothing in the pass has
  * written the attachment. So the wrapper puts the barrier behind the load. (Not with secondary command buffers, where
  * the primary may not hold one.) */
-static void settle(xp_device *d, VkCommandBuffer cb)
+static void flush(xp_device *d, VkCommandBuffer cb)
 {
 	VkMemoryBarrier b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
 		VK_ACCESS_INPUT_ATTACHMENT_READ_BIT };
@@ -432,24 +433,68 @@ static void settle(xp_device *d, VkCommandBuffer cb)
 		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 1, &b, 0, NULL, 0, NULL);
 }
 
+/* That barrier runs in every tile and flushes all caches. So it waits until a pipeline that reads the attachments is bound, and does not come at all
+ * if the app has one for the same before that (debug.vendor.xpvk.flush, 0: always at once). It cannot be left out for good: it also makes the driver
+ * keep the depth of draws that read the attachments out of its low-resolution depth buffer, or pixels that they read would be rejected as hidden. */
+static void settle(xp_device *d, VkCommandBuffer cb, int depth)
+{
+	xp_settled *s = xp_flush ? xp_cb_settled(cb) : NULL;
+	if (s && !s->reader) s->need = depth ? 3 : 1; else flush(d, cb);
+}
+void xp_lr_bound(xp_device *d, VkCommandBuffer cb, xp_settled *s, VkPipeline p)
+{
+	s->reader = xp_a6xx_reads_pass(p);
+	if (s->reader && s->need) { s->need = 0; flush(d, cb); }
+}
+static inline xp_settled *settled(xp_device *d, VkCommandBuffer cb)
+{
+	xp_settled *s = __builtin_expect(atomic_load_explicit(&d->waits, memory_order_relaxed), 0) ? xp_cb_settled(cb) : NULL;
+	return s && s->need ? s : NULL;
+}
+static inline void forget(xp_device *d, VkCommandBuffer cb) { xp_settled *s = settled(d, cb); if (s) s->need = 0; }
+
+/* what a barrier covers: 1 colour written, then read as input attachment by fragment shaders, 2 the same for depth */
+static uint32_t covers(uint64_t from, uint64_t w, uint64_t to, uint64_t r)
+{
+	const uint64_t all = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+	if (!(to & (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | all)) || !(r & VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT)) return 0;
+	return ((from & (VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | all)) && (w & VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT) ? 1 : 0) |
+		((from & (VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | all)) && (w & VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT) ? 2 : 0);
+}
+static VKAPI_ATTR void VKAPI_CALL xp_CmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags from, VkPipelineStageFlags to, VkDependencyFlags f, uint32_t nm, const VkMemoryBarrier *m,
+							uint32_t nb, const VkBufferMemoryBarrier *b, uint32_t ni, const VkImageMemoryBarrier *i)
+{
+	xp_device *d = xp_dev_of_cmd(cb); xp_settled *s = settled(d, cb);
+	if (s) { uint32_t k = 0; for (uint32_t j = 0; j < nm; j++) k |= covers(from, m[j].srcAccessMask, to, m[j].dstAccessMask); if ((k & s->need) == s->need) s->need = 0; }
+	d->CmdPipelineBarrier(cb, from, to, f, nm, m, nb, b, ni, i);
+}
+static VKAPI_ATTR void VKAPI_CALL xp_CmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *i)
+{
+	xp_device *d = xp_dev_of_cmd(cb); xp_settled *s = settled(d, cb);
+	if (s) { uint32_t k = 0; for (uint32_t j = 0; j < i->memoryBarrierCount; j++) { const VkMemoryBarrier2 *m = &i->pMemoryBarriers[j]; k |= covers(m->srcStageMask, m->srcAccessMask, m->dstStageMask, m->dstAccessMask); } if ((k & s->need) == s->need) s->need = 0; }
+	d->CmdPipelineBarrier2(cb, i);
+}
+
+#define LATER(m) ((m) >> 1 & 0x7fffffff7fffffffull)	/* the bits of the subpasses after this one */
 static void feedback(xp_device *d, VkRenderPass rp, uint64_t bits)
 {
 	if (!bits) return;
 	xp_map_put(&g_fbrp, (uint64_t)rp, (void *)(uintptr_t)bits);
-	atomic_fetch_or(&d->feedback, bits & 1 ? 1 : 0); atomic_fetch_or(&d->feedback, bits >> 1 ? 3 : 0);
+	if (xp_flush) atomic_store(&d->waits, 1);
+	atomic_fetch_or(&d->feedback, bits & 1 ? 1 : 0); atomic_fetch_or(&d->feedback, LATER(bits) ? 3 : 0);
 }
 
-/* sets bit i of m when subpass i of ci reads an attachment it writes and no earlier subpass used it */
+/* sets bit i of m when subpass i of ci reads an attachment it writes and no earlier subpass used it, and bit 32 + i when that is depth */
 #define FEEDBACK_BITS(m, ci) do { \
-	for (uint32_t i = 0; i < (ci)->subpassCount && i < 64; i++) for (uint32_t k = 0; k < (ci)->pSubpasses[i].inputAttachmentCount; k++) { \
-		uint32_t a = (ci)->pSubpasses[i].pInputAttachments[k].attachment; int hit = 0, before = 0; \
+	for (uint32_t i = 0; i < (ci)->subpassCount && i < 32; i++) for (uint32_t k = 0; k < (ci)->pSubpasses[i].inputAttachmentCount; k++) { \
+		uint32_t a = (ci)->pSubpasses[i].pInputAttachments[k].attachment; int hit = 0, before = 0, z = 0; \
 		if (a == VK_ATTACHMENT_UNUSED) continue; \
 		for (uint32_t j = 0; j <= i; j++) { \
 			int w = (ci)->pSubpasses[j].pDepthStencilAttachment && (ci)->pSubpasses[j].pDepthStencilAttachment->attachment == a; \
-			for (uint32_t n = 0; n < (ci)->pSubpasses[j].colorAttachmentCount; n++) w |= (ci)->pSubpasses[j].pColorAttachments[n].attachment == a; \
+			z = w; for (uint32_t n = 0; n < (ci)->pSubpasses[j].colorAttachmentCount; n++) w |= (ci)->pSubpasses[j].pColorAttachments[n].attachment == a; \
 			if (j == i) hit = w; else before |= w; \
 		} \
-		if (hit && !before) m |= 1ull << i; \
+		if (hit && !before) m |= 1ull << i | (uint64_t)z << (32 + i); \
 	} \
 } while (0)
 
@@ -502,18 +547,32 @@ int xp_srgb_only(uint32_t n, const VkFormat *f)
 		const __typeof__(*(ci)->pSubpasses) *u = &(ci)->pSubpasses[i]; VkFormat f[8]; uint32_t n = 0; \
 		for (uint32_t k = 0; k < u->colorAttachmentCount && k < 8; k++) if (u->pColorAttachments[k].attachment != VK_ATTACHMENT_UNUSED) f[n++] = (ci)->pAttachments[u->pColorAttachments[k].attachment].format; \
 		if (xp_srgb_only(n, f)) m |= 1ull << i; }
+
+/* A dependency of a subpass on itself allows barriers inside it, and by what it reads the driver knows what to do about hidden pixels behind such a
+ * barrier (see settle). But the driver also flushes what it writes at the end of every tile, where nothing is left to be read, so it gets it without
+ * the writes. A subpass that reads what it writes in rasterization order needs no dependency; it gets one, or its barrier would do only half. */
+#define OWN_DEPS 32
+#define SELF(p) ((p)->srcSubpass == (p)->dstSubpass && (p)->srcSubpass != VK_SUBPASS_EXTERNAL)
+#define own_deps(d, ci, bits, to, first) ({ uint32_t n = (ci)->dependencyCount, own = 0; uint32_t left = (d)->roaa ? (uint32_t)(bits) : 0; if (xp_flush && n <= OWN_DEPS) { \
+	for (uint32_t i = 0; i < n; i++) { __typeof__(*(to)) *p = &(to)[i]; *p = (ci)->pDependencies[i]; if (SELF(p)) { own = 1; p->srcAccessMask = 0; if (p->srcSubpass < 32) left &= ~(1u << p->srcSubpass); } } \
+	for (; left; left &= left - 1) { __typeof__(*(to)) *p = &(to)[n++]; *p = (first); p->srcSubpass = p->dstSubpass = (uint32_t)__builtin_ctz(left); own = 1; } } \
+	own ? (int)n : -1; })
+#define OWN_DEP VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, VK_ACCESS_INPUT_ATTACHMENT_READ_BIT, VK_DEPENDENCY_BY_REGION_BIT
 int xp_rp_srgb(VkRenderPass rp, uint32_t sub) { return sub < 64 && (uint64_t)(uintptr_t)xp_map_get(&g_sbrp, (uint64_t)rp) >> sub & 1; }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateRenderPass(VkDevice dev, const VkRenderPassCreateInfo *ci, const VkAllocationCallbacks *a, VkRenderPass *out)
 {
-	xp_device *d = xp_dev_of(dev); uint64_t m = 0; VkRenderPassCreateInfo c2 = *ci; VkAttachmentDescription at[LR_MAXATT];
+	xp_device *d = xp_dev_of(dev); uint64_t m = 0, fb = 0; VkRenderPassCreateInfo c2 = *ci; VkAttachmentDescription at[LR_MAXATT]; VkSubpassDependency dp[OWN_DEPS + 32];
+	FEEDBACK_BITS(fb, ci);
+	int nd = own_deps(d, ci, fb, dp, ((VkSubpassDependency){ 0, 0, OWN_DEP }));
+	if (nd >= 0) { c2.pDependencies = dp; c2.dependencyCount = (uint32_t)nd; ci = &c2; }
 #define PNEXT(x) 0
 	if (STORE_NONE(ci, at, LR_MAXATT)) { c2.pAttachments = at; ci = &c2; }
 #undef PNEXT
 	VkResult r = d->CreateRenderPass(dev, ci, a, out);
 	if (r == VK_SUCCESS && KEEPS_COLORS(d)) COLOR_COUNTS(ci);
 	if (r == VK_SUCCESS && d->dbuf) for (uint32_t i = 0; i < ci->subpassCount; i++) if (ci->pSubpasses[i].inputAttachmentCount) { xp_map_put(&g_inrp, (uint64_t)*out, (void *)1); break; }
-	if (r == VK_SUCCESS) { FEEDBACK_BITS(m, ci); feedback(d, *out, m); }
+	if (r == VK_SUCCESS) feedback(d, *out, fb);
 	if (r == VK_SUCCESS && d->logicop) { m = 0; SRGB_BITS(m, ci); if (m) xp_map_put(&g_sbrp, (uint64_t)*out, (void *)(uintptr_t)m); }
 	if (r == VK_SUCCESS && d->unrestricted) { m = 0; DEPTH_BITS(m, ci); if (m) xp_map_put(&g_fdrp, (uint64_t)*out, (void *)(uintptr_t)m); }
 	return r;
@@ -521,14 +580,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateRenderPass(VkDevice dev, const Vk
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_CreateRenderPass2(VkDevice dev, const VkRenderPassCreateInfo2 *ci, const VkAllocationCallbacks *a, VkRenderPass *out)
 {
-	xp_device *d = xp_dev_of(dev); uint64_t m = 0; VkRenderPassCreateInfo2 c2 = *ci; VkAttachmentDescription2 at[LR_MAXATT];
+	xp_device *d = xp_dev_of(dev); uint64_t m = 0, fb = 0; VkRenderPassCreateInfo2 c2 = *ci; VkAttachmentDescription2 at[LR_MAXATT]; VkSubpassDependency2 dp[OWN_DEPS + 32]; VkMemoryBarrier2 mb[OWN_DEPS];
+	FEEDBACK_BITS(fb, ci);
+	int nd = own_deps(d, ci, fb, dp, ((VkSubpassDependency2){ VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, NULL, 0, 0, OWN_DEP, 0 }));
+	for (int i = 0; i < nd && i < OWN_DEPS; i++) if (SELF(&dp[i]) && dp[i].pNext && ((const VkBaseInStructure *)dp[i].pNext)->sType == VK_STRUCTURE_TYPE_MEMORY_BARRIER_2) { mb[i] = *(const VkMemoryBarrier2 *)dp[i].pNext; mb[i].srcAccessMask = 0; dp[i].pNext = &mb[i]; }
+	if (nd >= 0) { c2.pDependencies = dp; c2.dependencyCount = (uint32_t)nd; ci = &c2; }
 #define PNEXT(x) ((x)->pNext != NULL)
 	if (STORE_NONE(ci, at, LR_MAXATT)) { c2.pAttachments = at; ci = &c2; }
 #undef PNEXT
 	VkResult r = d->CreateRenderPass2(dev, ci, a, out);
 	if (r == VK_SUCCESS && KEEPS_COLORS(d)) COLOR_COUNTS(ci);
 	if (r == VK_SUCCESS && d->dbuf) for (uint32_t i = 0; i < ci->subpassCount; i++) if (ci->pSubpasses[i].inputAttachmentCount) { xp_map_put(&g_inrp, (uint64_t)*out, (void *)1); break; }
-	if (r == VK_SUCCESS) { FEEDBACK_BITS(m, ci); feedback(d, *out, m); }
+	if (r == VK_SUCCESS) feedback(d, *out, fb);
 	if (r == VK_SUCCESS && d->logicop) { m = 0; SRGB_BITS(m, ci); if (m) xp_map_put(&g_sbrp, (uint64_t)*out, (void *)(uintptr_t)m); }
 	if (r == VK_SUCCESS && d->unrestricted) { m = 0; DEPTH_BITS(m, ci); if (m) xp_map_put(&g_fdrp, (uint64_t)*out, (void *)(uintptr_t)m); }
 	return r;
@@ -548,25 +611,29 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyRenderPass(VkDevice dev, VkRenderPas
 static void begun(xp_device *d, VkCommandBuffer cb, VkRenderPass rp, VkSubpassContents s)
 {
 	int f = atomic_load_explicit(&d->feedback, memory_order_relaxed);
+	forget(d, cb);
 	if (__builtin_expect(!f, 1)) return;
 	uint64_t m = (uint64_t)(uintptr_t)xp_map_get(&g_fbrp, (uint64_t)rp);
-	if ((m & 1) && s == VK_SUBPASS_CONTENTS_INLINE) settle(d, cb);
-	if (f & 2) { if (m >> 1) xp_map_put(&g_fbcb, (uint64_t)(uintptr_t)cb, (void *)(uintptr_t)(m >> 1)); else xp_map_del(&g_fbcb, (uint64_t)(uintptr_t)cb); }
+	if ((m & 1) && s == VK_SUBPASS_CONTENTS_INLINE) settle(d, cb, m >> 32 & 1);
+	if (f & 2) { if (LATER(m)) xp_map_put(&g_fbcb, (uint64_t)(uintptr_t)cb, (void *)(uintptr_t)LATER(m)); else xp_map_del(&g_fbcb, (uint64_t)(uintptr_t)cb); }
 }
 
 static void next(xp_device *d, VkCommandBuffer cb, VkSubpassContents s)
 {
+	forget(d, cb);
 	if (__builtin_expect(!(atomic_load_explicit(&d->feedback, memory_order_relaxed) & 2), 1)) return;
 	uint64_t m = (uint64_t)(uintptr_t)xp_map_get(&g_fbcb, (uint64_t)(uintptr_t)cb);
 	if (!m) return;
-	if ((m & 1) && s == VK_SUBPASS_CONTENTS_INLINE) settle(d, cb);
-	if (m >> 1) xp_map_put(&g_fbcb, (uint64_t)(uintptr_t)cb, (void *)(uintptr_t)(m >> 1)); else xp_map_del(&g_fbcb, (uint64_t)(uintptr_t)cb);
+	if ((m & 1) && s == VK_SUBPASS_CONTENTS_INLINE) settle(d, cb, m >> 32 & 1);
+	if (LATER(m)) xp_map_put(&g_fbcb, (uint64_t)(uintptr_t)cb, (void *)(uintptr_t)LATER(m)); else xp_map_del(&g_fbcb, (uint64_t)(uintptr_t)cb);
 }
 
 static VKAPI_ATTR void VKAPI_CALL xp_CmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo *i, VkSubpassContents s)
 { xp_device *d = xp_dev_of_cmd(cb); d->CmdBeginRenderPass(cb, i, s); begun(d, cb, i->renderPass, s); }
 static VKAPI_ATTR void VKAPI_CALL xp_CmdBeginRenderPass2(VkCommandBuffer cb, const VkRenderPassBeginInfo *i, const VkSubpassBeginInfo *s)
 { xp_device *d = xp_dev_of_cmd(cb); d->CmdBeginRenderPass2(cb, i, s); begun(d, cb, i->renderPass, s->contents); }
+static VKAPI_ATTR void VKAPI_CALL xp_CmdEndRenderPass(VkCommandBuffer cb) { xp_device *d = xp_dev_of_cmd(cb); forget(d, cb); d->CmdEndRenderPass(cb); }
+static VKAPI_ATTR void VKAPI_CALL xp_CmdEndRenderPass2(VkCommandBuffer cb, const VkSubpassEndInfo *e) { xp_device *d = xp_dev_of_cmd(cb); forget(d, cb); d->CmdEndRenderPass2(cb, e); }
 static VKAPI_ATTR void VKAPI_CALL xp_CmdNextSubpass(VkCommandBuffer cb, VkSubpassContents s)
 { xp_device *d = xp_dev_of_cmd(cb); d->CmdNextSubpass(cb, s); next(d, cb, s); }
 static VKAPI_ATTR void VKAPI_CALL xp_CmdNextSubpass2(VkCommandBuffer cb, const VkSubpassBeginInfo *s, const VkSubpassEndInfo *e)
@@ -590,6 +657,7 @@ int xp_spv_reads_subpass(const uint32_t *code, size_t n)
 static VKAPI_ATTR void VKAPI_CALL xp_CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *ri)
 {
 	xp_device *d = xp_dev_of_cmd(cb); const VkRenderingAttachmentInfo *z = ri->pDepthAttachment, *t = ri->pStencilAttachment; VkRenderingInfo r2; VkRenderingAttachmentInfo z2, t2;
+	forget(d, cb);
 	if (z && z->imageView && keeps(z->loadOp, z->storeOp) && d->store_none && reads_only(z->imageLayout) && !z->pNext && !z->resolveMode && !(ri->flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT))
 	    && (!t || !t->imageView || (reads_only(t->imageLayout) && !t->pNext && !t->resolveMode && (keeps(t->loadOp, t->storeOp) || t->storeOp != VK_ATTACHMENT_STORE_OP_STORE)))) {
 		r2 = *ri; z2 = *z; z2.storeOp = VK_ATTACHMENT_STORE_OP_NONE; r2.pDepthAttachment = &z2; ri = &r2;	/* as in a render pass, see STORE_NONE */
@@ -606,7 +674,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdBeginRendering(VkCommandBuffer cb, const
 static VKAPI_ATTR void VKAPI_CALL xp_CmdEndRendering(VkCommandBuffer cb)
 {
 	xp_device *d = xp_dev_of_cmd(cb);
-	if (open_clear(cb)) { d->CmdEndRenderPass(cb); return; }
+	if (open_clear(cb)) { forget(d, cb); d->CmdEndRenderPass(cb); return; }
 	d->CmdEndRendering(cb);
 }
 
@@ -633,9 +701,11 @@ PFN_vkVoidFunction xp_lr_proc(const char *n)
 		F("vkCreateImageView", xp_CreateImageView) F("vkDestroyImageView", xp_DestroyImageView)
 		F("vkCreateRenderPass", xp_CreateRenderPass) F("vkCreateRenderPass2", xp_CreateRenderPass2) F("vkCreateRenderPass2KHR", xp_CreateRenderPass2) F("vkDestroyRenderPass", xp_DestroyRenderPass)
 		F("vkCmdBeginRenderPass", xp_CmdBeginRenderPass) F("vkCmdBeginRenderPass2", xp_CmdBeginRenderPass2) F("vkCmdBeginRenderPass2KHR", xp_CmdBeginRenderPass2)
+		F("vkCmdEndRenderPass", xp_CmdEndRenderPass) F("vkCmdEndRenderPass2", xp_CmdEndRenderPass2) F("vkCmdEndRenderPass2KHR", xp_CmdEndRenderPass2)
 		F("vkCmdNextSubpass", xp_CmdNextSubpass) F("vkCmdNextSubpass2", xp_CmdNextSubpass2) F("vkCmdNextSubpass2KHR", xp_CmdNextSubpass2)
 		F("vkCmdBeginRendering", xp_CmdBeginRendering) F("vkCmdBeginRenderingKHR", xp_CmdBeginRendering)
 		F("vkCmdEndRendering", xp_CmdEndRendering) F("vkCmdEndRenderingKHR", xp_CmdEndRendering)
+		F("vkCmdPipelineBarrier", xp_CmdPipelineBarrier) F("vkCmdPipelineBarrier2", xp_CmdPipelineBarrier2) F("vkCmdPipelineBarrier2KHR", xp_CmdPipelineBarrier2)
 		F("vkCmdSetRenderingAttachmentLocations", xp_CmdSetRenderingAttachmentLocations)
 		F("vkCmdSetRenderingAttachmentLocationsKHR", xp_CmdSetRenderingAttachmentLocations)
 		F("vkCmdSetRenderingInputAttachmentIndices", xp_CmdSetRenderingInputAttachmentIndices)

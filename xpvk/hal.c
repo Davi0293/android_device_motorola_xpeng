@@ -601,6 +601,8 @@ static VkResult create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
 	if (!d->GetDeviceImageMemoryRequirements) d->GetDeviceImageMemoryRequirements = (PFN_vkGetDeviceImageMemoryRequirements)gdpa(*out, "vkGetDeviceImageMemoryRequirementsKHR");
 	if (!d->CreateRenderPass2) d->CreateRenderPass2 = (PFN_vkCreateRenderPass2)gdpa(*out, "vkCreateRenderPass2KHR");
 	if (!d->CmdBeginRenderPass2) d->CmdBeginRenderPass2 = (PFN_vkCmdBeginRenderPass2)gdpa(*out, "vkCmdBeginRenderPass2KHR");
+	if (!d->CmdEndRenderPass2) d->CmdEndRenderPass2 = (PFN_vkCmdEndRenderPass2)gdpa(*out, "vkCmdEndRenderPass2KHR");
+	if (!d->CmdPipelineBarrier2) d->CmdPipelineBarrier2 = (PFN_vkCmdPipelineBarrier2)gdpa(*out, "vkCmdPipelineBarrier2KHR");
 	if (!d->CmdNextSubpass2) d->CmdNextSubpass2 = (PFN_vkCmdNextSubpass2)gdpa(*out, "vkCmdNextSubpass2KHR");
 	if (!d->CmdSetRenderingAttachmentLocations) d->CmdSetRenderingAttachmentLocations = (PFN_vkCmdSetRenderingAttachmentLocations)gdpa(*out, "vkCmdSetRenderingAttachmentLocationsKHR");
 	if (!d->CmdSetRenderingInputAttachmentIndices) d->CmdSetRenderingInputAttachmentIndices = (PFN_vkCmdSetRenderingInputAttachmentIndices)gdpa(*out, "vkCmdSetRenderingInputAttachmentIndicesKHR");
@@ -717,6 +719,7 @@ static int hook_unneeded(const xp_device *d, const char *n)
 	    (!strcmp(n, "vkDestroyImage") && !d->nolist) || (!strcmp(n, "vkCreateImageView") && !d->degamma && !d->nolist) || !strcmp(n, "vkDestroyImageView"))
 		return !d->local_read && !d->passes;
 	if (!strncmp(n, "vkCmdDrawMulti", 14)) return !d->mdraw;
+	if (!strncmp(n, "vkCmdPipelineBarrier", 20) || !strncmp(n, "vkCmdEndRenderPass", 18)) return !xp_flush;
 	if (!strcmp(n, "vkCreateImage")) return !xp_tile_on && !d->local_read && !d->passes && !d->compctl && !d->ilock && !d->floop;
 	if (!strcmp(n, "vkCreateQueryPool") || !strcmp(n, "vkDestroyQueryPool") || !strcmp(n, "vkCmdBeginQueryIndexedEXT") || !strcmp(n, "vkCmdEndQueryIndexedEXT"))
 		return !d->ext_pgq;
@@ -913,7 +916,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	g_norobust = property_get_bool("debug.vendor.xpvk.norobust", 1);
 	g_logicop = property_get_bool("debug.vendor.xpvk.logicop", 1); g_wide = property_get_bool("debug.vendor.xpvk.widelines", 0);
 	g_twodev = property_get_bool("debug.vendor.xpvk.twodev", 1); g_restart = property_get_bool("debug.vendor.xpvk.restart", 0);
-	xp_small = property_get_bool("debug.vendor.xpvk.small", 1);
+	xp_small = property_get_bool("debug.vendor.xpvk.small", 1); xp_flush = xp_a6xx_ok && property_get_bool("debug.vendor.xpvk.flush", 1);
 	xp_at64 = xp_a6xx_ok && property_get_bool("debug.vendor.xpvk.atomic64", 1);
 	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1); xp_plain = property_get_bool("debug.vendor.xpvk.plain", 1);
 	int fmts = property_get_int32("debug.vendor.xpvk.fmtlist", 2); xp_tile_on = !!property_get_bool("debug.vendor.xpvk.alias", 1) | (fmts > 1 ? 6 : fmts == 1 ? 2 : 0);

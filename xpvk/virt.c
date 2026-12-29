@@ -113,6 +113,7 @@ typedef struct xp_cb {
 	VkPipeline cons_pipe;	/* bound graphics pipeline with conservative variants (bary.c) */
 	VkViewport vp0; int vp0_set;	/* viewport 0 as last set */
 	uint8_t ds_depth_test;	/* last vkCmdSetDepthTestEnable value (0 on reset) */
+	xp_settled settled;	/* lr.c's */
 } xp_cb;
 
 typedef struct xp_pool { pthread_mutex_t lock; xp_cb *head; } xp_pool;
@@ -1043,7 +1044,7 @@ VkResult xp_create_pipelines(xp_device *d, VkPipelineCache cache, uint32_t n, co
 				const VkPipelineShaderStageCreateInfo *st = &ci[i].pStages[k];
 				if (st->stage != VK_SHADER_STAGE_FRAGMENT_BIT) continue;
 				const uint32_t *code = NULL; size_t nw = 0;
-				if (stage_code(st, &code, &nw) && xp_spv_reads_subpass(code, nw)) atomic_store(&d->lr_reads, 1);
+				if (stage_code(st, &code, &nw) && xp_spv_reads_subpass(code, nw)) { atomic_store(&d->lr_reads, 1); if (xp_flush) atomic_store(&d->waits, 1); }
 			}
 		int cdyn; uint32_t cmask, natt = xp_cwe_info(&ci[i], &cdyn, &cmask);
 		if (natt && cdyn && !cwe) cwe = calloc(n, sizeof(*cwe));
@@ -1324,6 +1325,7 @@ void **xp_cb_cmi(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->cmi
 void **xp_cb_pushd(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->pushd : NULL; }
 void **xp_cb_dyn(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->dyn : NULL; }
 void **xp_cb_heap(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->heap : NULL; }
+xp_settled *xp_cb_settled(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->settled : NULL; }
 void **xp_cb_dbuf(VkCommandBuffer c) { xp_cb *cb = cb_of(c); return cb ? &cb->dbuf : NULL; }
 
 static void cb_recycle(xp_cb *cb)
@@ -1345,7 +1347,7 @@ static void cb_recycle(xp_cb *cb)
 	cb->cwe_pipe = VK_NULL_HANDLE; cb->cwe_set = 0;
 	cb->dru_pipe = VK_NULL_HANDLE; cb->vp_out = 0;
 	cb->cons_pipe = VK_NULL_HANDLE; cb->vp0_set = 0;
-	cb->ds_depth_test = 0;
+	cb->ds_depth_test = 0; memset(&cb->settled, 0, sizeof cb->settled);
 	free(cb->cmi); cb->cmi = NULL; cb->scr = NULL;
 	if (cb->dyn) xp_dyn_forget(cb->dyn);
 }
@@ -1425,7 +1427,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_DestroyCommandPool(VkDevice dev, VkCommandP
 static VKAPI_ATTR VkResult VKAPI_CALL xp_BeginCommandBuffer(VkCommandBuffer c, const VkCommandBufferBeginInfo *bi)
 {
 	xp_device *d = xp_dev_of_cmd(c);
-	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->pushd, memory_order_relaxed) || atomic_load_explicit(&d->cwe, memory_order_relaxed) || atomic_load_explicit(&d->ds_seen, memory_order_relaxed) || atomic_load_explicit(&d->ds_dyn, memory_order_relaxed) || d->unrestricted || d->conservative || d->cmi) { xp_cb *cb = cb_of(c); if (cb) cb_recycle(cb); }
+	if (atomic_load_explicit(&d->virt, memory_order_relaxed) || atomic_load_explicit(&d->pushd, memory_order_relaxed) || atomic_load_explicit(&d->cwe, memory_order_relaxed) || atomic_load_explicit(&d->ds_seen, memory_order_relaxed) || atomic_load_explicit(&d->ds_dyn, memory_order_relaxed) || atomic_load_explicit(&d->waits, memory_order_relaxed) || d->unrestricted || d->conservative || d->cmi) { xp_cb *cb = cb_of(c); if (cb) cb_recycle(cb); }
 	if (d->cond) xp_cond_begin(c, !!(bi->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT));
 	return d->BeginCommandBuffer(c, bi);
 }
@@ -1708,8 +1710,10 @@ static __attribute__((noinline)) void bind_pipeline_slow(VkCommandBuffer c, VkPi
 	xp_device *d = xp_dev_of_cmd(c);
 	int bpi = bp_index(bp);
 	xp_cb *cb = NULL; xp_pipe *x = NULL;
+	if (bpi == 0 && atomic_load_explicit(&d->waits, memory_order_relaxed) && (cb = cb_of(c))) xp_lr_bound(d, c, &cb->settled, p);
 	if (bpi == 0 && (atomic_load_explicit(&d->cwe, memory_order_relaxed) || atomic_load_explicit(&d->ds_dyn, memory_order_relaxed) || d->unrestricted || d->conservative)) {
-		cb = cb_of(c); x = pipe_of(p);
+		if (!cb) cb = cb_of(c);
+		x = pipe_of(p);
 		VkPipeline use = p;
 		if (cb) {
 			cb->cwe_pipe = x && x->cwe_n ? p : VK_NULL_HANDLE;
@@ -1943,7 +1947,7 @@ static VKAPI_ATTR void VKAPI_CALL xp_CmdBindDescriptorSets(VkCommandBuffer c, Vk
 
 static VKAPI_ATTR void VKAPI_CALL xp_CmdBindPipeline(VkCommandBuffer c, VkPipelineBindPoint bp, VkPipeline p)
 {
-	XP_FAST(!atomic_load_explicit(&d->cwe, memory_order_relaxed) && !atomic_load_explicit(&d->ds_dyn, memory_order_relaxed) && !d->unrestricted && !d->conservative) { d->CmdBindPipeline(c, bp, p); return; }
+	XP_FAST(!atomic_load_explicit(&d->cwe, memory_order_relaxed) && !atomic_load_explicit(&d->ds_dyn, memory_order_relaxed) && !atomic_load_explicit(&d->waits, memory_order_relaxed) && !d->unrestricted && !d->conservative) { d->CmdBindPipeline(c, bp, p); return; }
 	bind_pipeline_slow(c, bp, p);
 }
 

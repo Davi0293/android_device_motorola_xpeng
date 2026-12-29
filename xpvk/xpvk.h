@@ -53,7 +53,7 @@ void *xp_map_del(xp_map *m, uint64_t k);
 	X(CmdBeginRendering) X(CmdEndRendering) X(CmdBeginRenderPass) X(CmdEndRenderPass) X(CreateRenderPass2) X(DestroyRenderPass) \
 	X(CreateFramebuffer) X(DestroyFramebuffer) X(CreateImage) X(DestroyImage) X(CreateImageView) X(DestroyImageView) \
 	X(CmdSetRenderingAttachmentLocations) X(CmdSetRenderingInputAttachmentIndices) X(CmdSetColorWriteEnableEXT) X(CreatePipelineCache) X(DestroyPipelineCache) X(MergePipelineCaches) X(GetPipelineCacheData) \
-	X(CmdSetViewport) X(CmdSetViewportWithCount) X(CmdSetDepthTestEnable) X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawMultiEXT) X(CmdDrawMultiIndexedEXT) X(CreateRenderPass) X(CmdBeginRenderPass2) X(CmdNextSubpass) X(CmdNextSubpass2) \
+	X(CmdSetViewport) X(CmdSetViewportWithCount) X(CmdSetDepthTestEnable) X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawMultiEXT) X(CmdDrawMultiIndexedEXT) X(CreateRenderPass) X(CmdBeginRenderPass2) X(CmdNextSubpass) X(CmdNextSubpass2) X(CmdPipelineBarrier2) X(CmdEndRenderPass2) \
 	X(CreateSampler) X(DestroySampler) X(CreateSamplerYcbcrConversion) X(DestroySamplerYcbcrConversion)
 
 typedef struct xp_device {
@@ -101,6 +101,7 @@ typedef struct xp_device {
 	int mdraw;	/* the app enabled VK_EXT_multi_draw */
 	atomic_int draw_index;	/* with it: a shader reads DrawIndex, or one whose code was not seen may (ext.c) */
 	atomic_int feedback;	/* lr.c: 1: a render pass with a subpass that reads what it writes exists, 2: past the first subpass */
+	atomic_int waits;	/* lr.c's barrier in passes that read what they write waits for the first pipeline that reads (xp_settled) */
 	atomic_int lr_reads;	/* a dynamic-rendering pipeline reads input attachments (lr.c converts from then on) */
 	int zero_one;	/* the app enabled depthClampZeroOne (ext.c: xp_zero_one_rs) */
 	int unrestricted;	/* the app enabled VK_EXT_depth_range_unrestricted (dru.c) */
@@ -383,6 +384,11 @@ VkDescriptorSet *xp_a6xx_bound_sets(VkCommandBuffer c, int bp);	/* a6xx.c */
 int xp_a6xx_reads_pass(VkPipeline p);	/* its shaders read input attachments; p is a whole graphics pipeline of the driver's, no library */
 uint32_t xp_a6xx_pass_flags(VkCommandBuffer c);	/* of the pass being recorded */
 void xp_a6xx_untile(VkCommandBuffer c);	/* draw it without tiles */
+/* lr.c: need: the barrier that the pass being recorded still owes, 1 colour, 3 depth too, 0 none; reader: the bound pipeline reads input attachments */
+typedef struct { uint32_t need, reader; } xp_settled;
+xp_settled *xp_cb_settled(VkCommandBuffer c);
+void xp_lr_bound(xp_device *d, VkCommandBuffer c, xp_settled *s, VkPipeline p);
+extern int xp_flush;	/* lr.c: no more cache flushes in a pass than needed */
 int xp_pass_reads(VkRenderPass rp);	/* lr.c: some subpass has input attachments */
 void xp_virt_device_init(xp_device *d);
 void xp_virt_device_destroy(xp_device *d);
