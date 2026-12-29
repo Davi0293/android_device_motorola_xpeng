@@ -61,7 +61,8 @@ blob_fixups: blob_fixups_user_type = {
     'vendor/lib64/egl/libGLESv2_adreno.so': blob_fixup()
         .patch_file('blob-patches/xpeng_blob_patches.py', 'gles863-fsr'),
     'vendor/lib64/hw/vulkan.adreno.so': blob_fixup()
-        .patch_file('blob-patches/xpeng_blob_patches.py', 'vk863-zclamp'),
+        .patch_file('blob-patches/xpeng_blob_patches.py', 'vk863-zclamp')
+        .patch_file('blob-patches/xpeng_blob_patches.py', 'vk863-lrz-flush'),
     (
         'vendor/lib/libadreno_utils.so',
         'vendor/lib64/libadreno_utils.so',

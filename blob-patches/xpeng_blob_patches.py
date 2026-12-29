@@ -139,6 +139,7 @@ def qc2_v4l2_ts_underflow(b: bytearray) -> None:
 # written by the fragment shader is clamped to 1.0 with depth clamp on; patched, 1.5 for NDC z 0.75, 0.5 for 0.25,
 # and z 1.2 still clipped; a [0, 1] viewport gives the same results as unpatched.
 VK863_SHA256 = '6198ae003ba124fcfef223a94b6b81fa593638c655e342e9d18fd1897f70aae9'
+VK863_ZCLAMP_SHA256 = '352efdcc0829beb5ad45e1ba6a162e9eaa5071136bd703f8b354e7d10966e751'
 VK863_SITES = ((0x292938, '5fc7a60e', '5f1fba0e'),)
 
 
@@ -150,6 +151,39 @@ def vk863_zclamp(b: bytearray) -> None:
         if b[off:off + 4] != bytes.fromhex(old):
             raise ValueError(f'vk863-zclamp: original bytes differ at {off:#x}')
     for off, old, new in VK863_SITES:
+        b[off:off + 4] = bytes.fromhex(new)
+
+
+# ---- vk863-lrz-flush: flush/invalidate on-chip LRZ cache after read-only LRZ passes in Adreno 863.1 (vulkan.adreno.so)
+# On A650/A660 (gen3+ GPU direction tracking + LRZ fast-clear), CP_EVENT_WRITE(LRZ_FLUSH) both flushes dirty fast-clear
+# cache lines and invalidates the on-chip FC/direction/view cache. In ValidateLrzState (+0x281cf8..+0x281d34), the
+# per-pass LRZ flags word [rp+0x60] tracks bit 3 (0x08: any draw had GRAS_LRZ_CNTL.ENABLE=1, ORed across secondaries at
+# +0x2d6ba8) and bit 6 (0x40: any draw had GRAS_LRZ_CNTL.DIR_WRITE=1, i.e. depth write). All four end-of-pass LRZ_FLUSH
+# emitters (direct +0x27b558, GMEM +0x294634, bin-dir +0x295330, vis +0x29d6bc) only test bit 6 (tbz wR, #6), skipping
+# LRZ_FLUSH at the end of read-only depth passes (Z_WRITE=0, LRZ_ENABLE=1). When a read-only pass on depth buffer A is
+# followed in the same submit by a pass on a different depth buffer B whose LRZ was invalidated via GRAS_LRZ_VIEW_INFO=
+# 0xffffffff (e.g. Super Mario Odyssey Cascade Kingdom half-res 720x405 mist after depth downsample), the A660 reuses
+# buffer A's stale on-chip cache (view=0, dir=LESS, fc1=1) instead of reloading buffer B's 0xffffffff view from RAM,
+# culling ~99% of buffer B's fragments against B's stale/zeroed Z16 LRZ buffer. Changing the four guards from bit 6 to
+# bit 3 (tbz wR, #6 -> #3) matches Turnip's tu_lrz_tiling_end() policy while preserving both HW LRZ fast-clear and full
+# cross-pass LRZ culling (lrz_probe4/5: 3600/291600 -> 291600/291600; lrz_probe2 300-quad cross-pass: 3.45 ms vs 3.35 ms
+# stock and 15.10 ms without cross-pass LRZ; bench3d 32-pass GPU: 6.463 ms vs 6.475 ms stock).
+VK863_LRZ_FLUSH_SITES = (
+    ('direct_end',  0x27b558, '280c3036', '280c1836'),  # tbz w8,  #6 -> #3
+    ('gmem_end',    0x294634, '590c3036', '590c1836'),  # tbz w25, #6 -> #3
+    ('bindir_end',  0x295330, '7c0c3036', '7c0c1836'),  # tbz w28, #6 -> #3
+    ('vis_end',     0x29d6bc, '370c3036', '370c1836'),  # tbz w23, #6 -> #3
+)
+
+
+def vk863_lrz_flush(b: bytearray) -> None:
+    h = sha256(b).hexdigest()
+    if h not in (VK863_SHA256, VK863_ZCLAMP_SHA256):
+        raise ValueError(f'vk863-lrz-flush: input sha256 {h} is not the 863.1 arm64 vulkan.adreno.so')
+    for name, off, old, new in VK863_LRZ_FLUSH_SITES:
+        if bytes(b[off:off + 4]) != bytes.fromhex(old):
+            raise ValueError(f'vk863-lrz-flush: {name} at {off:#x}: original bytes differ')
+    for name, off, old, new in VK863_LRZ_FLUSH_SITES:
         b[off:off + 4] = bytes.fromhex(new)
 
 
@@ -247,6 +281,7 @@ def wfd_lahaina_v4l2(b: bytearray) -> None:
 FIXES = {
     'gles863-fsr': lambda b, f: gles863_fsr(b),
     'vk863-zclamp': lambda b, f: vk863_zclamp(b),
+    'vk863-lrz-flush': lambda b, f: vk863_lrz_flush(b),
     'adreno-utils-align128': lambda b, f: adreno_utils_align128(b),
     'camera-cl-nv12-512': lambda b, f: camera_cl_nv12_512(b, f.split('/')[-1]),
     'qc2-v4l2-ts-underflow': lambda b, f: qc2_v4l2_ts_underflow(b),
