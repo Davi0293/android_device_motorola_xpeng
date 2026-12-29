@@ -168,6 +168,7 @@ def vk863_zclamp(b: bytearray) -> None:
 # bit 3 (tbz wR, #6 -> #3) matches Turnip's tu_lrz_tiling_end() policy while preserving both HW LRZ fast-clear and full
 # cross-pass LRZ culling (lrz_probe4/5: 3600/291600 -> 291600/291600; lrz_probe2 300-quad cross-pass: 3.45 ms vs 3.35 ms
 # stock and 15.10 ms without cross-pass LRZ; bench3d 32-pass GPU: 6.463 ms vs 6.475 ms stock).
+VK863_LRZ_FLUSH_SHA256 = 'c53b399417281c5e1f3df97911ac3f8b087084e66193ca9ce00bfa2aa1eb4379'
 VK863_LRZ_FLUSH_SITES = (
     ('direct_end',  0x27b558, '280c3036', '280c1836'),  # tbz w8,  #6 -> #3
     ('gmem_end',    0x294634, '590c3036', '590c1836'),  # tbz w25, #6 -> #3
@@ -185,6 +186,51 @@ def vk863_lrz_flush(b: bytearray) -> None:
             raise ValueError(f'vk863-lrz-flush: {name} at {off:#x}: original bytes differ')
     for name, off, old, new in VK863_LRZ_FLUSH_SITES:
         b[off:off + 4] = bytes.fromhex(new)
+
+
+# ---- vk863-gs-pc-cntl6: emit PC_PRIMITIVE_CNTL_6 (0x9b06) in Adreno 863.1 GS pipelines (vulkan.adreno.so)
+# On A6XX (Adreno 660), PC_PRIMITIVE_CNTL_6.STRIDE_IN_VPC (0x9b06, bits [10:0]) tells the Primitive Collector the
+# per-primitive GS Local Memory stride in 16-byte vec4s so it caps primitives/wave to fit the 16 KB SP LM budget
+# (Mesa a6xx.xml / Turnip tu_pipeline.cc). Qualcomm's A6x driver computes STRIDE_IN_VPC = (primSizeBytes + 15) >> 4
+# into both A6xGraphicsPipeline+0x524 (+0x2ba1d4..+0x2ba22c) and A6xGraphicsPipelineLibrary+0x55c (+0x32c1f4..+0x32c22c),
+# right after PC_GS_PARAM_0 (0x9b05) at +0x520 / +0x558, but both WriteGsRegs emitters (+0x2c6c1c and +0x32cc78) emit
+# 0x9b05 with count=1 (0x409b0501) and never emit 0x9b06 anywhere in the binary. With 0x9b06=0, PC always packs the max
+# floor(64/vertices_in)=21 triangles/wave; whenever 21*primSize > 16384 B (primSize > 780 B, e.g. Azahar's 7-vec4 + pos
+# + clip[2] VS->GS shader at 840 B/tri under 863.1's 32 B/slot linker stride, or any >=14-vec4 GS even on 819.0), LM
+# wraps/overflows across primitives in the wave, causing stretched geometry explosions and varying corruption.
+# Zero-size-delta in-place fix at both sites: merge consecutive SP_GS_CNTL_0 (0xa870) + SP_GS_CNTL_1 (0xa871) into one
+# count=2 Type4 packet (0x48a87002, saving 1 dword) and expand PC_GS_PARAM_0 (0x9b05) to count=2 (0x409b0502, using that
+# dword to also write +0x524 / +0x55c as 0x9b06). Exact instruction fit (23 and 27 insns, all 8-byte aligned stp), same
+# IB length (+0x38 / +0x30) and preserved callee-saved regs. Verified on A660: Azahar br_ubo (bare & xpvk barycentric)
+# and edge/v7..v28 + vsparse go from 20/20 FAIL to 0/20 FAIL (border=0 inside=0), emitting reg 9b06 = 0x35 on br_ubo.
+VK863_GS_PC_CNTL6_SITES = (
+    ('gfx_pipe_gs', 0x2c6c1c,
+     '25008e5231208e520515a9721115a872f50100b922a09252f54100fc0215a872f90d00b927609252981245b90715a872'
+     '21a080526113a872e56102298b1645b9f12d0329831a45b9e20d0429881e45b9e7210529862245b9e1190629',
+     '45008e520515a972f50100b9f54100fcf90d00b9981245b98b1645b9e561022922a092520215a872eb090329831a45b9'
+     '276092520715a872e31d0429881e45b941a080526113a872e8050529862245b9912645b9e64506291f2003d5'),
+    ('gpl_pipe_gs', 0x32cc78,
+     '603645b9228091520215a97224008e520415a97226208e520615a8722aa09252020100290a15a872634245b92b609252'
+     '0b15a87229a080526913a87201c10091e00313aa62008052040d0129654645b906150229674e45b90a1d0329755245b9'
+     '0b5504296c5a45b909310529',
+     '603645b9228091520215a9720201002944008e520415a972634245b9654645b9040d01292aa092520a15a87205290229'
+     '674e45b92b6092520b15a872072d0329755245b949a080526913a872152504296c5a45b96d5e45b90c35052901c10091'
+     'e00313aa620080521f2003d5'),
+)
+
+
+def vk863_gs_pc_cntl6(b: bytearray) -> None:
+    h = sha256(b).hexdigest()
+    if h not in (VK863_SHA256, VK863_ZCLAMP_SHA256, VK863_LRZ_FLUSH_SHA256):
+        raise ValueError(f'vk863-gs-pc-cntl6: input sha256 {h} is not the 863.1 arm64 vulkan.adreno.so')
+    for name, off, old_hex, new_hex in VK863_GS_PC_CNTL6_SITES:
+        old, new = bytes.fromhex(old_hex), bytes.fromhex(new_hex)
+        assert len(old) == len(new), name
+        if bytes(b[off:off + len(old)]) != old:
+            raise ValueError(f'vk863-gs-pc-cntl6: {name} at {off:#x}: original bytes differ')
+    for name, off, old_hex, new_hex in VK863_GS_PC_CNTL6_SITES:
+        new = bytes.fromhex(new_hex)
+        b[off:off + len(new)] = new
 
 
 # ---- wfd-tinyalsa-capture: use built-in WFDMMSourceAudioTinyalsaCapture in arm64 libwfdmmsrc_proprietary.so
@@ -282,6 +328,7 @@ FIXES = {
     'gles863-fsr': lambda b, f: gles863_fsr(b),
     'vk863-zclamp': lambda b, f: vk863_zclamp(b),
     'vk863-lrz-flush': lambda b, f: vk863_lrz_flush(b),
+    'vk863-gs-pc-cntl6': lambda b, f: vk863_gs_pc_cntl6(b),
     'adreno-utils-align128': lambda b, f: adreno_utils_align128(b),
     'camera-cl-nv12-512': lambda b, f: camera_cl_nv12_512(b, f.split('/')[-1]),
     'qc2-v4l2-ts-underflow': lambda b, f: qc2_v4l2_ts_underflow(b),
