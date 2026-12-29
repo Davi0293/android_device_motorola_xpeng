@@ -32,6 +32,7 @@ static void trace_init(void)
 {
 	char v[PROPERTY_VALUE_MAX], app[200] = "", n[300]; int sec = 0, cnt = 0; property_get("debug.vendor.xpvk.trace", v, ""); if (sscanf(v, "%d:%d", &sec, &cnt) != 2 || cnt < 1) return;
 	FILE *f = fopen("/proc/self/cmdline", "r"); if (f) { if (!fgets(app, sizeof app, f)) app[0] = 0; fclose(f); }
+	app[strcspn(app, ":")] = 0;
 	void *h = dlopen("xpvk.trace.so", RTLD_NOW); void (*go)(const char *, int, int) = h ? (void (*)(const char *, int, int))dlsym(h, "xp_trace") : NULL; if (!go || !app[0]) { ALOGE("trace: %s", h ? "no xp_trace" : dlerror()); return; }
 	snprintf(n, sizeof n, "/sdcard/Android/data/%s/files/xpvk", app); mkdir(n, 0770); strcat(n, "/trace.txt"); go(n, sec, cnt); ALOGI("trace: %d submits after %d s to %s", cnt, sec, n);
 }
