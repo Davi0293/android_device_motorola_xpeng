@@ -266,6 +266,7 @@ int xpvk_conservative(const uint32_t *vs, size_t vsn, const char *vs_entry, cons
 /* a6xx.c: conditional rendering and primitive order, through the driver's own objects */
 extern int xp_at64;	/* spv_at64.c is on: 64-bit atomics */
 extern int xp_small;	/* spv_small.c is on: 8 and 16-bit uniforms, push constants, stage interfaces */
+extern int xp_bytes;	/* spv_8bit.c: 8-bit data by whole words where the place in the word is known */
 extern int xp_matorder;	/* spv_mat.c is on */
 extern int xp_plain;	/* state that changes nothing is switched off (virt.c, plain_state) */
 extern int xp_a6xx_ok;	/* the driver is the build whose offsets are known */

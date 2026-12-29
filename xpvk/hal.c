@@ -916,7 +916,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	g_norobust = property_get_bool("debug.vendor.xpvk.norobust", 1);
 	g_logicop = property_get_bool("debug.vendor.xpvk.logicop", 1); g_wide = property_get_bool("debug.vendor.xpvk.widelines", 0);
 	g_twodev = property_get_bool("debug.vendor.xpvk.twodev", 1); g_restart = property_get_bool("debug.vendor.xpvk.restart", 0);
-	xp_small = property_get_bool("debug.vendor.xpvk.small", 1); xp_flush = xp_a6xx_ok && property_get_bool("debug.vendor.xpvk.flush", 1); xp_lists = xp_a6xx_ok && property_get_bool("debug.vendor.xpvk.lists", 1);
+	xp_small = property_get_bool("debug.vendor.xpvk.small", 1); xp_flush = xp_a6xx_ok && property_get_bool("debug.vendor.xpvk.flush", 1); xp_bytes = property_get_bool("debug.vendor.xpvk.bytes", 1); xp_lists = xp_a6xx_ok && property_get_bool("debug.vendor.xpvk.lists", 1);
 	xp_at64 = xp_a6xx_ok && property_get_bool("debug.vendor.xpvk.atomic64", 1);
 	xp_matorder = property_get_bool("debug.vendor.xpvk.matorder", 1); xp_plain = property_get_bool("debug.vendor.xpvk.plain", 1);
 	int fmts = property_get_int32("debug.vendor.xpvk.fmtlist", 2); xp_tile_on = !!property_get_bool("debug.vendor.xpvk.alias", 1) | (fmts > 1 ? 6 : fmts == 1 ? 2 : 0);
