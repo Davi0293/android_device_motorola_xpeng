@@ -388,6 +388,8 @@ void xp_a6xx_untile(VkCommandBuffer c);	/* draw it without tiles */
 typedef struct { uint32_t need, reader; } xp_settled;
 xp_settled *xp_cb_settled(VkCommandBuffer c);
 void xp_lr_bound(xp_device *d, VkCommandBuffer c, xp_settled *s, VkPipeline p);
+uint32_t xp_a6xx_list(xp_device *d, VkCommandBuffer c, uint32_t n, const char *list, uint32_t stride, uint32_t inst, uint32_t first, int indexed, const int32_t *off);
+extern int xp_lists;	/* ext.c */
 extern int xp_flush;	/* lr.c: no more cache flushes in a pass than needed */
 int xp_pass_reads(VkRenderPass rp);	/* lr.c: some subpass has input attachments */
 void xp_virt_device_init(xp_device *d);

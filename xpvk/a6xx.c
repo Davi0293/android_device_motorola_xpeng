@@ -18,6 +18,8 @@
 
 enum { DRV_STREAM = 0x174940, DRV_RESERVE = 0x1746e0, DRV_BUFFER_ADDR = 0x1def90,	/* functions */
 	CB_INNER = 0x8, CB_STREAMS = 0xd58,	/* VkCommandBuffer -> its object -> packet streams */
+	STREAM_PIECE = 0x1a0, PIECE_USED = 0x14,	/* -> the memory being filled: its CPU address first; words in use, the sum of two numbers */
+	CB_DRAWS = 0x55c, PASS_PARTS = 0x88, PASS_PART = 0x4c4, PART_SIZE = 0x108,	/* draws so far, twice; the pass's subpasses, the one being recorded */
 	CB_SETS = 0x498, CB_VT_BIND = 0x1b0, DRV_BIND_SETS = 0x2891d0,	/* -> the bound sets, graphics then compute; the function that binds them */
 	CB_PASS = 0x590, PASS_FLAGS = 0x9c, PASS_DIRECT = 8,	/* -> the pass being recorded: drawn without tiles */
 	PIPE_SHADERS = 0x858, SHADERS_NIN = 0x9a4,	/* -> what its shaders use: number of input attachment bindings */
@@ -64,7 +66,85 @@ int xp_a6xx_reads_pass(VkPipeline p) { const char *x = p && xp_a6xx_ok ? *(char 
 
 static uint32_t odd(uint32_t v) { return ~__builtin_popcount(v) & 1; }
 static uint32_t pkt7(uint32_t op, uint32_t n) { return 7u << 28 | odd(op) << 23 | op << 16 | odd(n) << 15 | n; }
-enum { CP_NOP = 0x10, CP_WAIT_MEM_WRITES = 0x12, CP_WAIT_FOR_ME = 0x13, CP_DRAW_PRED_ENABLE_GLOBAL = 0x19, CP_SKIP_IB2_ENABLE_LOCAL = 0x23, CP_DRAW_PRED_SET = 0x4e, CP_MEM_TO_MEM = 0x73 };
+enum { CP_NOP = 0x10, CP_WAIT_MEM_WRITES = 0x12, CP_WAIT_FOR_ME = 0x13, CP_DRAW_PRED_ENABLE_GLOBAL = 0x19, CP_SKIP_IB2_ENABLE_LOCAL = 0x23, CP_DRAW_INDX_OFFSET = 0x38, CP_SET_DRAW_STATE = 0x43, CP_DRAW_PRED_SET = 0x4e, CP_MEM_TO_MEM = 0x73 };
+
+/* ---------------- a list of draws (VK_EXT_multi_draw) ----------------
+ * For each draw of a list the driver puts the first vertex into a block of state of its own (group 21: two registers, in memory the command
+ * processor has to fetch) and goes through all of its checks again (0.6 to 0.8 ms for 8000 draws). Nothing else changes from draw to draw, so
+ * after the first ones, which show what the driver sends, the registers and the draws are written into the pass's packets directly. */
+
+enum { VFD_INDEX_OFFSET = 0xa00e, DRAW_PARAMS = 21 };
+static uint32_t pkt4(uint32_t reg, uint32_t n) { return 4u << 28 | odd(reg) << 27 | reg << 8 | odd(n) << 7 | n; }
+
+/* the end of the packets of the pass; *before: how many words before it are in the same piece of memory */
+static uint32_t *tail(const char *cb, uint32_t *before)
+{
+	const char *s = *(char *const *)(cb + CB_STREAMS), *m = s ? *(char *const *)(s + STREAM_PIECE) : NULL;
+	*before = m ? ((const uint32_t *)(m + PIECE_USED))[0] + ((const uint32_t *)(m + PIECE_USED))[1] : 0;
+	return m ? *(uint32_t *const *)m + *before : NULL;
+}
+
+/* what the driver adds up for a subpass (it chooses by that how to draw the pass): once for each draw, and for each vertex */
+static const uint8_t g_perdraw[] = { 20, 28, 36, 48, 52, 56, 60 }, g_pervertex[] = { 16, 32, 64, 68 };
+#define NDRAW (sizeof g_perdraw)
+#define NSUMS (NDRAW + sizeof g_pervertex)
+static uint32_t *sum_at(char *part, size_t i) { return (uint32_t *)(part + (i < NDRAW ? g_perdraw[i] : g_pervertex[i - NDRAW])); }
+
+#define AT(k) ((const VkMultiDrawIndexedInfoEXT *)(list + (size_t)(k) * stride))	/* VkMultiDrawInfoEXT starts with the same two numbers */
+#define BASE(k) (!indexed ? AT(k)->firstIndex : off ? (uint32_t)*off : (uint32_t)AT(k)->vertexOffset)
+/* sends the first draws of the list and returns how many */
+uint32_t xp_a6xx_list(xp_device *d, VkCommandBuffer c, uint32_t n, const char *list, uint32_t stride, uint32_t inst, uint32_t first, int indexed, const int32_t *off)
+{
+	enum { BLOCK = 48, SEEN = 8 };
+	char *cb = *(char **)((char *)c + CB_INNER), *pass = *(char **)(cb + CB_PASS);
+	const uint32_t w = indexed ? 8 : 4, draw = pkt7(CP_DRAW_INDX_OFFSET, w - 1), state = pkt7(CP_SET_DRAW_STATE, 3);
+	uint32_t k, pk[8], sum[NSUMS], own = 0, before; int fixed = 0, moves = 0;
+	if (!pass || !inst) return 0;
+	char *part = *(char **)(pass + PASS_PARTS) + (size_t)PART_SIZE * *(uint32_t *)(pass + PASS_PART);
+	/* through the driver, until one draw was only its packet, or that and the two registers for another first vertex */
+	for (k = 0; k < n && k < SEEN && !moves && !(fixed && BASE(k) == own); k++) {
+		uint32_t *a = tail(cb, &before), *b; const uint32_t was = own; own = BASE(k);
+		for (size_t i = 0; i < NSUMS; i++) sum[i] = *sum_at(part, i);
+		if (indexed) d->CmdDrawIndexed(c, AT(k)->indexCount, inst, AT(k)->firstIndex, (int32_t)own, first); else d->CmdDraw(c, AT(k)->indexCount, inst, own, first);
+		b = tail(cb, &before);
+		fixed = 0;
+		if (!k || !a || !b || !AT(k)->indexCount || before < w + 4) continue;
+		const uint32_t *q = b - w;
+		if (q[0] != draw || q[2] != inst || q[3] != AT(k)->indexCount || (indexed && q[4] != AT(k)->firstIndex) || (q[1] & 0x3f) >= 0x1f || q[1] >> 16) continue;	/* patches, geometry shaders */
+		if (q == a && own == was) fixed = 1;
+		else if (q == a + 4 && a[0] == state && (a[1] & 0x1f00ffff) == (DRAW_PARAMS << 24 | 4)) fixed = moves = 1;
+		if (!fixed) continue;
+		memcpy(pk, q, w * 4);
+		for (size_t i = 0; i < NSUMS; i++) sum[i] = *sum_at(part, i) - sum[i];
+	}
+	if (!fixed) return k;
+	uint32_t set = own, sent = 0, ours = 0; const uint64_t v1 = (uint64_t)pk[3] * inst; uint64_t v = 0;
+	while (k < n) {
+		uint32_t e = k, words = 0, at = set, o = ours, *p;
+		for (; e < n && e - k < BLOCK; e++, words += w) if (BASE(e) != at) { if (!moves) break; words += o ? 2 : 7; o = 1; at = BASE(e); }
+		if (o && e == n) words += 3;
+		if (e == k || !(p = emit(c, STREAM_PASS, words))) break;
+		uint32_t *const end = p + words;
+		for (; k < e; k++) {
+			const uint32_t b = BASE(k), m = AT(k)->indexCount;
+			if (b != set) {
+				if (ours) *p++ = pkt4(VFD_INDEX_OFFSET, 1); else {	/* the driver's block goes: it would be read as late as the next draw that is seen */
+					*p++ = state; *p++ = DRAW_PARAMS << 24 | 2u << 16; *p++ = 0; *p++ = 0; *p++ = pkt4(VFD_INDEX_OFFSET, 2);
+				}
+				*p++ = set = b; if (!ours) *p++ = first;
+				ours = 1;
+			}
+			if (!m) continue;
+			memcpy(p, pk, w * 4); p[3] = m; if (indexed) p[4] = AT(k)->firstIndex;
+			p += w; v += m; sent++;
+		}
+		if (o && k == n) { *p++ = pkt4(VFD_INDEX_OFFSET, 2); *p++ = own; *p++ = first; }	/* what the driver believes to be set */
+		if (p < end) *p = pkt7(CP_NOP, (uint32_t)(end - p) - 1);
+	}
+	for (int i = 0; i < 2; i++) ((uint32_t *)(cb + CB_DRAWS))[i] += sent;
+	for (size_t i = 0; i < NSUMS; i++) *sum_at(part, i) += i < NDRAW ? sum[i] * sent : (uint32_t)(sum[i] / v1 * (v * inst));
+	return k;
+}
 
 /* ---------------- primitive order ---------------- */
 

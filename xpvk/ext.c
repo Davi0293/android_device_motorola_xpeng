@@ -264,18 +264,23 @@ void xp_cwe_blend(const VkPipelineColorBlendStateCreateInfo *in, uint32_t mask, 
 
 /* VK_EXT_multi_draw. The driver gives every draw of the list its DrawIndex, and that makes the list slower than the
  * same draws one by one (bench3d multi, 8000 draws, 2026-12-24: 3.9 against 2.7 ms on the GPU, 0.81 against 0.61 ms to
- * record). While no shader of the device reads DrawIndex, single draws they are. */
+ * record). While no shader of the device reads DrawIndex, single draws they are, and most of a long list is written into
+ * the command buffer without the driver (xp_a6xx_list; debug.vendor.xpvk.lists, 0: all of them through the driver). */
+int xp_lists;
+enum { LIST = 6 };	/* shorter ones are not worth it: the first two or three draws of a list always go through the driver */
 static VKAPI_ATTR void VKAPI_CALL xp_CmdDrawMultiEXT(VkCommandBuffer c, uint32_t n, const VkMultiDrawInfoEXT *i, uint32_t inst, uint32_t first, uint32_t stride)
 {
-	xp_device *d = xp_dev_of_cmd(c);
+	xp_device *d = xp_dev_of_cmd(c); const char *p = (const char *)i;
 	if (atomic_load_explicit(&d->draw_index, memory_order_relaxed)) { d->CmdDrawMultiEXT(c, n, i, inst, first, stride); return; }
-	for (; n; n--, i = (const void *)((const char *)i + stride)) d->CmdDraw(c, i->vertexCount, inst, i->firstVertex, first);
+	for (uint32_t k; xp_lists && n >= LIST && (k = xp_a6xx_list(d, c, n, p, stride, inst, first, 0, NULL)); p += (size_t)k * stride) n -= k;
+	for (; n; n--, p += stride) { i = (const void *)p; d->CmdDraw(c, i->vertexCount, inst, i->firstVertex, first); }
 }
 static VKAPI_ATTR void VKAPI_CALL xp_CmdDrawMultiIndexedEXT(VkCommandBuffer c, uint32_t n, const VkMultiDrawIndexedInfoEXT *i, uint32_t inst, uint32_t first, uint32_t stride, const int32_t *off)
 {
-	xp_device *d = xp_dev_of_cmd(c);
+	xp_device *d = xp_dev_of_cmd(c); const char *p = (const char *)i;
 	if (atomic_load_explicit(&d->draw_index, memory_order_relaxed)) { d->CmdDrawMultiIndexedEXT(c, n, i, inst, first, stride, off); return; }
-	for (; n; n--, i = (const void *)((const char *)i + stride)) d->CmdDrawIndexed(c, i->indexCount, inst, i->firstIndex, off ? *off : i->vertexOffset, first);
+	for (uint32_t k; xp_lists && n >= LIST && (k = xp_a6xx_list(d, c, n, p, stride, inst, first, 1, off)); p += (size_t)k * stride) n -= k;
+	for (; n; n--, p += stride) { i = (const void *)p; d->CmdDrawIndexed(c, i->indexCount, inst, i->firstIndex, off ? *off : i->vertexOffset, first); }
 }
 
 PFN_vkVoidFunction xp_ext_instance_proc(const char *n)
