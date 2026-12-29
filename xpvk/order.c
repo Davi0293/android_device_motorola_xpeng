@@ -641,7 +641,7 @@ static int explain(prog *p, int note, int32_t *cycles)
 }
 
 /* ---- a new order inside a block ---- */
-enum { WINDOW = 96, EDGES = 24, SFU_TIME = 10, TEX_TIME = 24, CUT = 96, NEVER = 1 << 28, LONG = 160 };
+enum { WINDOW = 96, EDGES = 24, SFU_TIME = 10, TEX_TIME = 24, CUT = 96, NEVER = 1 << 28, CLOSE = 12 };
 
 typedef struct { int32_t to, next; int16_t d; } edge;	/* to must come after; d: how far apart it would like to be */
 typedef struct { edge *e; int ne, cap; int32_t *head, *left, *prio; int32_t *lastw, *lastr, *list, *when; uint8_t *need; int care; } dag;	/* lastr: chains of readers since the last write, by unit; list: what may come next, when, need: from which cycle on and with which sync bits; care: look after texture reads, see waits() */
@@ -904,7 +904,7 @@ static int32_t place(loom *m, dag *g, const ins *y, const state *S, int32_t t, i
 	}
 	return best;
 }
-static int weave(const ins *x, const int *id, int n, state *S, const set *out, unsigned limit, unsigned ftop, unsigned htop, dag *g, int *order, ins *y, tally *score, int32_t lose, int32_t cuts)
+static int weave(const ins *x, const int *id, int n, state *S, const set *out, unsigned limit, unsigned ftop, unsigned htop, dag *g, int *order, ins *y, tally *score, int32_t lose, int32_t cuts, int win)
 {
 	const int G = (int)limit; size_t refs = 1, su = 1, units = (size_t)G + 1; const int last = x[id[n - 1]].flow; int r = 0;
 	for (int i = 0; i < n; i++) { const ins *a = &x[id[i]]; if (a->wild && !a->sure) return 0; refs += a->ns; for (int j = 0; j < a->ns; j++) su += a->s[j].n; for (int j = 0; j < a->nd; j++) units += a->d[j].n; }
@@ -956,7 +956,7 @@ static int weave(const ins *x, const int *id, int n, state *S, const set *out, u
 	free(rn); if (!ok) goto end;
 	for (int i = n - 1; i >= 0; i--) { int32_t w = x[id[i]].rpt + 1; for (int q = g->head[i]; q >= 0; q = g->e[q].next) { int32_t e = g->e[q].d + g->prio[g->e[q].to]; if (e > w) w = e; } g->prio[i] = w; }
 	/* one after the other */
-	int32_t t = 0, c = 0, sfu = FAR, tex = FAR, work = 0; int nl = 0, lim = n < WINDOW ? n : WINDOW; for (int i = 0; i < n; i++) if (!g->left[i]) g->list[nl++] = i, known[i] = 2;	/* known: 2: only on the list */
+	int32_t t = 0, c = 0, sfu = FAR, tex = FAR, work = 0; int nl = 0, lim = n < win ? n : win; for (int i = 0; i < n; i++) if (!g->left[i]) g->list[nl++] = i, known[i] = 2;	/* known: 2: only on the list */
 	*score = START;
 	for (int q = 0; q < n; q++) {
 		int best = -1, may = 0, who[WINDOW]; int64_t worth[WINDOW];
@@ -982,7 +982,7 @@ static int weave(const ins *x, const int *id, int n, state *S, const set *out, u
 			int32_t d = dv[i], one = -1; for (int j = 0; fits && j < a->nd; j++) if (x[id[i]].d[j].u < GPRS) { int32_t w = v[d].up; if (!m.fix[w] && !m.set[w] && w != one) { one = w; int32_t s = place(&m, g, y, S, w, t, i, 0); if (s == NEVER && borrow) s = place(&m, g, y, S, w, t, i, 1); if (s == NEVER) fits = 0; if (whose < 0) whose = w, spot = s; } d += x[id[i]].d[j].n; }
 			if (!slow) release(&m, a, first[i], 1); if (fits) best = i; else may--, who[o] = who[may], worth[o] = worth[may];
 		}
-		if (best < 0) goto end;
+		if (best < 0) { r = -1; goto end; }
 		ins *a = &y[best]; const int slow = a->rpt || a->cat > 4; if (!slow) m.free_ += release(&m, a, first[best], 0);
 		for (int j = 0, d = dv[best]; j < a->nd; j++) if (x[id[best]].d[j].u < GPRS) {
 			int32_t w = v[d].up; const int num = x[id[best]].d[j].n; if (!m.fix[w] && !m.set[w]) {
@@ -1250,15 +1250,17 @@ static void improve(prog *g, int k, lists *l, desk *d, int rounds, state *S)
 #define GAIN (3 * (old.c - bare) + old.s)
 #define CUTS (care ? old.v : NEVER)
 	memcpy(d->id, best, (size_t)m * sizeof *d->id); for (int i = 0; i < m; i++) d->keep[i] = g->x[best[i]]; d->out = g->live[k]; merge(&d->out, &l->more[k]);
-	/* in a long block a second try of other registers only where the first one helped, and none of this again before weave(), which begins from scratch: there both take long and hardly ever bring anything */
-	for (int round = d->weave && m >= LONG, took = 1; round <= rounds && (old.c > all || old.s) && (round < 2 || took || m < LONG); round++) {
+	/* none of this again before weave(), which begins from scratch; a second try of other registers only where the first one helped */
+	for (int round = 0, took = 1; !d->weave && round <= rounds && (old.c > all || old.s) && (round < 2 || took); round++) {
 		if (round && !spread(g->x, d->id, m, &d->out, g->top, g->ftop, g->htop)) break;
 		state U = *S; if (!arrange(g, d->id, m, &U, &d->g, d->new, &new, round < rounds ? NEVER : GAIN, round < rounds ? NEVER : CUTS)) break;
 		if ((!care || new.v <= old.v) && 3 * new.c + new.s < 3 * old.c + old.s) { old = new; T = U; memcpy(best, d->new, (size_t)m * sizeof *best); for (int i = 0; i < m; i++) d->keep[i] = g->x[best[i]]; took = 1; } else took = 0;
 		memcpy(d->id, d->new, (size_t)m * sizeof *d->id);
 	}
 	for (int i = 0; i < m; i++) g->x[best[i]] = d->keep[i];
-	state U = *S; if (d->weave && (old.c > all || old.s) && weave(g->x, best, m, &U, &d->out, g->top, g->ftop, g->htop, &d->g, d->new, d->other, &new, GAIN, CUTS)) {
+	/* where the registers do not last (-1), instructions from less far ahead: fewer values are begun before others are done with */
+	state U = *S; int way = 0; if (d->weave && (old.c > all || old.s)) for (int win = WINDOW; win >= CLOSE; win = way < 0 && win * 3 / 8 < m ? win * 3 / 8 : 0) { U = *S; way = weave(g->x, best, m, &U, &d->out, g->top, g->ftop, g->htop, &d->g, d->new, d->other, &new, GAIN, CUTS, win); }
+	if (way > 0) {
 		T = U; for (int i = 0; i < m; i++) d->id[i] = best[i]; for (int i = 0; i < m; i++) g->x[d->id[i]] = d->other[i], best[i] = d->id[d->new[i]]; old = new;
 	}
 	struct been *q = &l->been[k]; q->k = old; q->out = T; q->nroot = 255; *S = T;	/* q->in is S as it was */
