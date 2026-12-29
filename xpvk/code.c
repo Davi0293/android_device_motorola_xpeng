@@ -15,8 +15,8 @@
 // to code_cache/xpvk_order in the app's folder, whenever keep.c writes there; a later start takes them from there. Another build of this library starts anew.
 // debug.vendor.xpvk.order=0: off, =1: on (default); persist.vendor.xpvk.order overrides the default. To find out what is wrong with a picture: 2 leaves out the work from behind branches, 3 the
 // other registers as well; both, like debug.vendor.xpvk.trim=0 and weave=0 with 1, leave out what came later: trim: instructions nobody needs go, and work from behind the place where several
-// ways meet runs earlier; weave: order and registers chosen together. debug.vendor.xpvk.regs=0 leaves every shader its number of registers, 1 (default) lowers it where that costs at most 1 % more
-// cycles, 2 where it costs at most 8 %; persist.vendor.xpvk.regs too. debug.vendor.xpvk.tex=0 lets every level put waits
+// ways meet runs earlier; weave: order and registers chosen together. debug.vendor.xpvk.regs=0 leaves every shader its number of registers, 1 (default) lowers it where more waves at once are worth
+// the cycles it costs (4 % more from 14 to 16 waves, up to 14 % from 4 to 6: worth_() in order.c), 2 up to twice as many; persist.vendor.xpvk.regs too. debug.vendor.xpvk.tex=0 lets every level put waits
 // between texture reads that the compiler sends off in one go, as it was before. debug.vendor.xpvk.order_range=0-500 orders only the shaders whose number (made from their code, 0 to 999) is from 0 up to but not 500, and so on
 #define _GNU_SOURCE
 #define LOG_TAG "xpvk"
