@@ -15,10 +15,12 @@ enum { RL_BOUND, RL_EXT, RL_RQ, RL_VOID, RL_UINT, RL_UVEC2, RL_UVEC4, RL_TRUE, R
 	RL_PAD1, RL_PAD2, RL_PAD4, RL_PAD8, RL_N };
 typedef struct { const uint32_t *ann, *ann_id; size_t nann; const uint32_t *glob, *glob_id; size_t nglob; const uint32_t *fn, *fn_id; size_t nfn; uint32_t id[RL_N]; } rl_lib;
 #include "rqlib.inc"
+#include "rqlib_old.inc"
 #ifndef XP_AS_MID
 #define XP_AS_MID (1u << 26)
 #endif
 int xp_rq_early = 1;	/* spv_early.c is on */
+int xp_rq_lib = 1;	/* 0: the library as it was before (rqlib_old.inc) */
 int xp_rq_pad;	/* debug: code that never runs, 1..15 before the traversal, 16.. behind it (the instruction cache) */
 enum { TRayQuery = 4472, TAccel = 5341, CRayQuery = 4472, CCulling = 4478, CAddresses = 5347 };
 #define ISID(m, k) ((m)[(k) >> 5] >> ((k) & 31) & 1)
@@ -36,7 +38,7 @@ static int ray_query(const uint32_t *code, size_t nw, int near, uint32_t **out, 
 	spv_mod m; if (spv_parse(&m, code, nw)) return -1;
 	int has = 0; for (int i = 0; i < m.nins && SPV_OP(m.ins[i]) == SpvOpCapability; i++) has |= m.ins[i].w[1] == CRayQuery;
 	if (!has) { spv_free(&m); return 0; }
-	const rl_lib *l = near ? &rl_near : &rl_far;
+	const rl_lib *l = xp_rq_lib ? near ? &rl_near : &rl_far : near ? &rl_near0 : &rl_far0;
 	if (near) {	/* one acceleration structure, and no others by address */
 		uint32_t t = 0, p = 0, var = 0; for (int i = 0; i < m.nins; i++) { const uint32_t *w = m.ins[i].w; uint32_t op = SPV_OP(m.ins[i]);
 			if (op == TAccel) t = w[1]; else if (op == SpvOpTypePointer && t && w[3] == t && w[2] == 0) p = w[1]; else if (op == SpvOpVariable && p && w[1] == p) var++; else if (op == 4447 || ((op == SpvOpTypeArray || op == SpvOpTypeRuntimeArray) && t && w[2] == t)) var = 9; }
@@ -149,7 +151,7 @@ int xpvk_ray_query(const uint32_t *code, size_t nw, int near, uint32_t **out, si
 #include <stdio.h>
 int main(int c, char **v)
 {
-	static uint32_t w[1 << 20]; if (getenv("PAD")) xp_rq_pad = atoi(getenv("PAD")); FILE *f = fopen(v[1], "rb"); if (c < 3 || !f) return 1; size_t n = fread(w, 4, 1 << 20, f), on = 0; fclose(f); uint32_t *o = NULL; int r = xpvk_ray_query(w, n, c > 3 && atoi(v[3]), &o, &on);
+	static uint32_t w[1 << 20]; if (getenv("PAD")) xp_rq_pad = atoi(getenv("PAD")); if (getenv("LIB")) xp_rq_lib = atoi(getenv("LIB")); FILE *f = fopen(v[1], "rb"); if (c < 3 || !f) return 1; size_t n = fread(w, 4, 1 << 20, f), on = 0; fclose(f); uint32_t *o = NULL; int r = xpvk_ray_query(w, n, c > 3 && atoi(v[3]), &o, &on);
 	if (r != 1) { printf("result %d\n", r); return 1; } f = fopen(v[2], "wb"); fwrite(o, 4, on, f); fclose(f); return 0;
 }
 #endif

@@ -46,21 +46,13 @@ struct RQ {
 #endif
 	AT cur; vec3 o, d;				// the level being walked, and the ray in its grid
 	uvec2 g; HU gv, tris, sp, spInst; uint inst;	// spInst: the stack where the instance began, or NOINST; inst: slot of the instance in the top level | its flags << 24
-	float t; uint hit, slot;			// committed: leaf | kind << 24 (0 none 1 triangle 2 made by the shader) | front << 26 | second << 28, and its instance
-	float ct; uint chit;				// candidate: leaf | kind << 24 (0 triangle 1 box) | front << 26 | opaque << 27 | the leaf's second triangle << 28, ~0 none; its instance is inst
+	float t; uint hit, slot;			// committed: leaf | kind << 24 (0 none 1 triangle 2 made by the shader) | second << 28, and its instance
+	float ct; uint chit;				// candidate: leaf | kind << 24 (0 triangle 1 box) | opaque << 27 | the leaf's second triangle << 28, ~0 none; its instance is inst
 };
 const uint F_OPAQUE = 1u, F_NOOPAQUE = 2u, F_FIRST = 4u, F_CULLBACK = 16u, F_CULLFRONT = 32u, F_CULLOPAQUE = 64u, F_CULLNOOPAQUE = 128u, F_NOTRI = 256u, F_NOBOX = 512u;
 
 const HU NOINST = HU(0xffff);
-uint order_bits(uint m_, HU oct)
-{
-	HU m = HU(m_);
-	m = (oct & HU(1)) != HU(0) ? ((m & HU(0x55)) << 1) | ((m >> 1) & HU(0x55)) : m;
-	m = (oct & HU(2)) != HU(0) ? ((m & HU(0x33)) << 2) | ((m >> 2) & HU(0x33)) : m;
-	return uint((oct & HU(4)) != HU(0) ? ((m & HU(0x0f)) << 4) | (m >> 4) : m);
-}
 vec3 safe(vec3 d) { return mix(d, mix(vec3(1e-18), vec3(-1e-18), lessThan(d, vec3(0))), lessThan(abs(d), vec3(1e-18))); }	// a direction that can be divided by
-HU oct_of(vec3 i) { return (i.x < 0.0 ? HU(1) : HU(0)) | (i.y < 0.0 ? HU(2) : HU(0)) | (i.z < 0.0 ? HU(4) : HU(0)); }
 vec4 bytes(uint w) { return vec4(uvec4(w, w >> 8, w >> 16, w >> 24) & 255u); }
 // The corners of a leaf's two triangles (0 1 2 and 2 1 3; a lone one has 3 = 2; a box: its ends) as the ray sees them: x and y across it, z along its main axis.
 // (Woop, Benthin, Wald: Watertight Ray/Triangle Intersection, 2013.) Leaves hold all x, all y, all z, so the axes are only which row to read. o and d are turned
@@ -90,36 +82,40 @@ uint node_test(AT at, uint n, vec3 o, vec3 d, vec3 inv, float tmin, float tmax, 
 	return (hits | h.x | h.y | h.z | h.w) & valid;
 }
 #else
-// The same in half precision (a quarter less time on the 660, exactly the same hits). Everything is taken relative to the ray's stretch inside the
-// node: position c at its start in plane steps (0..255), time 0..1. c is made from times, not from o + a0 * d: on a thin axis (a floor's height) that is off by many
-// steps, while the difference of two times is exact for the axis that decides. All rounding together stays below half a plane step (c 1/8, plane - c 1/16, both
-// products 1/8 each), so the planes are moved outwards by that much: a box can only be met too often, never missed. Clamping a slope only brings planes
-// closer in time, which is safe too.
-f16vec4 bytes16(uint w) { return f16vec4(u16vec4(u16vec2(w & 0xffffu, w >> 16).xxyy >> u16vec4(0, 8, 0, 8)) & uint16_t(255)); }
+// The same in half precision (a quarter less time on the 660, the same hits). Everything is taken relative to the ray's stretch inside the node: a plane's time
+// is plane * k + c, one mad each, 0 at the start of the stretch and 1 at its end. c is the time of plane 0, a difference of two times: made from o + a0 * d it would be
+// off by many steps on a thin axis (a floor's height), while the difference is exact for the axis that decides.
+// Rounding (k, c, the product: at most 1/8 of a plane step each, and where the sum rounds the others are smaller) stays below 0.375 steps (0.358 is the worst found, 0.25
+// if mad.f16 is fused), so near planes come 0.4 steps early and far ones 0.4 late: a box can only be met too often, never missed.
+// A ray that moves less than 1/128 of a step along an axis gets a slope of 128 there (r): its near planes only come earlier, its far ones stay behind the end (0.4 * 128 > 1).
+#define MARGIN 0.4
+#define HITS(b) u16vec4 h##b = mix(u16vec4(0), u16vec4(1), lessThan(p, q)); uint16_t m##b = ((h##b.w << 1 | h##b.z) << 1 | h##b.y) << 1 | h##b.x;
+f16vec4 bytes16(uint w) { return f16vec4(uvec4(w & 255u, (w >> 8) & 255u, (w >> 16) & 255u, w >> 24)); }
+#define AXIS(w, k, c) fma(bytes16(w), f16vec4(k), f16vec4(c))
 uint node_test(AT at, uint n, vec3 o, vec3 d, vec3 inv, float tmin, float tmax, out uint kids, out uint valid)
 {
 	uvec4 a, lo0, lo1, hi1; NODE4(at, n, a, lo0, lo1, hi1)
 	kids = a.z; valid = a.w & 0xffffu;
-	vec3 base = vec3(a.x & 0xffffu, a.x >> 16, a.y & 0xffffu); uvec3 e = (uvec3(a.y >> 16, a.y >> 20, a.y >> 24) & 15u) << 23;
-	vec3 scale = uintBitsToFloat(e + 0x3f800000u), rscale = uintBitsToFloat(0x3f800000u - e), rel = o - base; bvec3 s = lessThan(inv, vec3(0));
-	vec3 t0 = -rel * inv, t1 = (255.0 * scale - rel) * inv, tn = mix(t0, t1, s), tf = mix(t1, t0, s);
+	vec3 base = vec3(a.x & 0xffffu, a.x >> 16, a.y & 0xffffu); uvec3 e = (uvec3(a.y >> 16, a.y >> 20, a.y >> 24) & 15u) << 23; bvec3 s = lessThan(inv, vec3(0));
+	vec3 st = uintBitsToFloat(e + 0x3f800000u) * inv, t0 = (base - o) * inv, t1 = t0 + 255.0 * st, tn = mix(t0, t1, s), tf = mix(t1, t0, s);
 	float a0 = max(max(tn.x, tn.y), max(tn.z, tmin)), a1 = min(min(tf.x, tf.y), min(tf.z, tmax)), rs = 1.0 / max(a1 - a0, abs(a0) * 1e-6 + 1e-30);
-	f16vec3 k = f16vec3(clamp(inv * scale * rs, vec3(-120), vec3(120))), h = mix(f16vec3(0.5), f16vec3(-0.5), s), c = f16vec3(clamp((a0 - t0) * d * rscale, vec3(-1), vec3(256))), cn = c + h, cf = c - h;
+	vec3 r = min(vec3(rs), abs(d) * uintBitsToFloat(0x43000000u - e)), k32 = st * r, c32 = (t0 - a0) * r;
+	f16vec3 k = f16vec3(k32), cn = f16vec3(c32 - abs(k32) * MARGIN), cf = f16vec3(c32 + abs(k32) * MARGIN);
 	uvec2 lx = lo0.xy, ly = lo0.zw, lz = lo1.xy, hx = lo1.zw, hy = hi1.xy, hz = hi1.zw;
 	uvec2 nx = s.x ? hx : lx, fx = s.x ? lx : hx, ny = s.y ? hy : ly, fy = s.y ? ly : hy, nz = s.z ? hz : lz, fz = s.z ? lz : hz;
-	f16vec4 p = max(max((bytes16(nx.x) - cn.x) * k.x, (bytes16(ny.x) - cn.y) * k.y), max((bytes16(nz.x) - cn.z) * k.z, float16_t(0)));
-	f16vec4 q = min(min((bytes16(fx.x) - cf.x) * k.x, (bytes16(fy.x) - cf.y) * k.y), min((bytes16(fz.x) - cf.z) * k.z, float16_t(1)));
-	u16vec4 m = mix(u16vec4(0), u16vec4(1, 2, 4, 8), lessThanEqual(p, q));
-	p = max(max((bytes16(nx.y) - cn.x) * k.x, (bytes16(ny.y) - cn.y) * k.y), max((bytes16(nz.y) - cn.z) * k.z, float16_t(0)));
-	q = min(min((bytes16(fx.y) - cf.x) * k.x, (bytes16(fy.y) - cf.y) * k.y), min((bytes16(fz.y) - cf.z) * k.z, float16_t(1)));
-	m |= mix(u16vec4(0), u16vec4(16, 32, 64, 128), lessThanEqual(p, q));
-	return uint(m.x | m.y | m.z | m.w) & valid;
+	f16vec4 p = max(max(AXIS(nx.x, k.x, cn.x), AXIS(ny.x, k.y, cn.y)), clamp(AXIS(nz.x, k.z, cn.z), float16_t(0), float16_t(1)));
+	f16vec4 q = min(min(AXIS(fx.x, k.x, cf.x), AXIS(fy.x, k.y, cf.y)), clamp(AXIS(fz.x, k.z, cf.z), float16_t(0), float16_t(1)));
+	HITS(0)
+	p = max(max(AXIS(nx.y, k.x, cn.x), AXIS(ny.y, k.y, cn.y)), clamp(AXIS(nz.y, k.z, cn.z), float16_t(0), float16_t(1)));
+	q = min(min(AXIS(fx.y, k.x, cf.x), AXIS(fy.y, k.y, cf.y)), clamp(AXIS(fz.y, k.z, cf.z), float16_t(0), float16_t(1)));
+	HITS(4)
+	return uint(m4 << 4 | m0) & valid;
 }
 #endif
 
-// Children of one node still to visit: x = its first child | inner children << 24, y = in visiting order | the node << 8; and gv = its children's slots | the opaque leaves among them << 8.
+// Children of one node still to visit: x = its first child | inner children << 24, y = their slots, one bit each | the node << 8; and gv = its children's slots | the opaque leaves among them << 8.
 // On the stack only y: the rest is read from the node again (half the registers, so more rays run at once).
-#define ONLY(slot, d) uvec2(0xff000000u + (slot), 1u << uint(oct_of(d)))	// a group whose only member is the node in that slot (0: the root): the ray visits this bit first, as child 0
+#define ONLY(slot) uvec2(0xff000000u + (slot), 1u)	// a group whose only member is the node in that slot (0: the root), as child 0
 void rq_init(inout RQ q, uvec2 as, uint flags, uint mask, vec3 o, float tmin, vec3 d, float tmax)
 {
 	q.ow = o; q.dw = d; q.tmin = tmin; q.flags = (flags & 0xffffffu) | mask << 24; q.gv = HU(0); q.sp = HU(0); q.spInst = NOINST; q.tris = HU(0); q.inst = 0u;
@@ -128,12 +124,13 @@ void rq_init(inout RQ q, uvec2 as, uint flags, uint mask, vec3 o, float tmin, ve
 	q.top = as;
 #endif
 	q.cur = TOP; if (all(equal(as, uvec2(0)))) return;
-	vec3 mn = uintBitsToFloat(TEXEL(q.cur, 0u).xyz), sc = uintBitsToFloat(TEXEL(q.cur, 1u).xyz); q.o = (o - mn) * sc; q.d = safe(d * sc); q.g = ONLY(0u, q.d);
+	vec3 mn = uintBitsToFloat(TEXEL(q.cur, 0u).xyz), sc = uintBitsToFloat(TEXEL(q.cur, 1u).xyz); q.o = (o - mn) * sc; q.d = safe(d * sc); q.g = ONLY(0u);
 }
+// The top of the stack is always stk[0]: moving the entries takes less time than picking one by number, which goes through an address register.
 // The stack is apart from the state: an array that is indexed takes everything in its struct out of the registers (400 bytes of scratch memory per ray
 // on the 660, three times as slow).
-#define PUSH(v) { if (sp < HU(STACK)) stk[uint(sp)] = v; else deep[min(uint(sp) - STACK, DEEP - 1u)] = v; sp++; }
-#define POP(v) { --sp; if (sp < HU(STACK)) v = stk[uint(sp)]; else v = deep[min(uint(sp) - STACK, DEEP - 1u)]; }
+#define PUSH(v) { if (sp >= HU(STACK)) deep[min(uint(sp) - STACK, DEEP - 1u)] = stk[3]; stk[3] = stk[2]; stk[2] = stk[1]; stk[1] = stk[0]; stk[0] = v; sp++; }
+#define POP(v) { v = stk[0]; stk[0] = stk[1]; stk[1] = stk[2]; stk[2] = stk[3]; --sp; if (sp >= HU(STACK)) stk[3] = deep[min(uint(sp) - STACK, DEEP - 1u)]; }
 #ifdef STATS	// direct.comp: boxes of 8, triangles, instances; deepest stack
 uint s_node, s_tri, s_inst, s_deep, s_top;
 #define COUNT(x) x
@@ -146,17 +143,17 @@ uint s_node, s_tri, s_inst, s_deep, s_top;
 bool rq_proceed(inout RQ q, inout uint stk[STACK] DEEPARG)
 {
 	AT cur = q.cur; uvec2 g = q.g; vec3 o = q.o, d = safe(q.d); HU tris = q.tris, gv = q.gv, sp = q.sp, spInst = q.spInst; uint inst = q.inst, flags = q.flags; float tmin = q.tmin, tbest = q.t;
-	bool found = false;
+	bool found = false; const bool sure = (flags & F_OPAQUE) != 0u, nobox = (flags & F_NOBOX) != 0u, notri = (flags & F_NOTRI) != 0u;	// mostly numbers the compiler knows
 	for (;;) {
 		while (tris != HU(0)) {	// leaves of the last node, whose children g still is
-			uint s = uint(findLSB(uint(tris))); tris &= tris - HU(1); bool late = s > 7u; s &= 7u; uint l = (g.x & 0xffffffu) + uint(bitCount(uint(gv) & ((1u << s) - 1u))), n = l << 2;	// late: only the second triangle, the shader was asked about the first
-			COUNT(s_tri++;) bool box = (inst & 16u << 24) != 0u, opaque = (uint(gv) >> (8u + s) & 1u) != 0u;
+			HU m = tris & (~tris + HU(1)); tris ^= m; bool late = !sure && m > HU(255); if (late) m >>= 8; uint l = (g.x & 0xffffffu) + uint(bitCount(uint(gv & (m - HU(1))))), n = l << 2;	// m: the first one's bit; late: only the second triangle, the shader was asked about the first
+			COUNT(s_tri++;) bool box = (inst & 16u << 24) != 0u, opaque = (gv >> 8 & m) != HU(0);
+			if (box ? nobox : notri) continue;
 			if ((inst & 4u << 24) != 0u) opaque = true; else if ((inst & 8u << 24) != 0u) opaque = false;
-			if ((flags & F_OPAQUE) != 0u) opaque = true; else if ((flags & F_NOOPAQUE) != 0u) opaque = false;
+			if (sure) opaque = true; else if ((flags & F_NOOPAQUE) != 0u) opaque = false;
 			if ((flags & (opaque ? F_CULLOPAQUE : F_CULLNOOPAQUE)) != 0u) continue;
-			if ((flags & (box ? F_NOBOX : F_NOTRI)) != 0u) continue;
 			vec3 ro = o, rd = d; vec4 x, y, z; seen(cur, n, ro, rd, x, y, z);
-			if (box) {	// back to upright, and to the ends of the ray's stretch inside
+			if (!nobox && box) {	// back to upright, and to the ends of the ray's stretch inside
 				vec2 e = z.xy * rd.z, f = (x.xy - rd.x * z.xy) * (-1.0 / rd.x) * rd.z, h = (y.xy - rd.y * z.xy) * (-1.0 / rd.y) * rd.z; float t0 = max(max(min(e.x, e.y), min(f.x, f.y)), max(min(h.x, h.y), tmin)), t1 = min(min(max(e.x, e.y), max(f.x, f.y)), min(max(h.x, h.y), tbest));
 				if (!(t0 <= t1)) continue;
 				q.ct = t0; q.chit = l | 1u << 24 | (opaque ? 1u << 27 : 0u); found = true; break;
@@ -167,8 +164,8 @@ bool rq_proceed(inout RQ q, inout uint stk[STACK] DEEPARG)
 			float s0 = U + V + W, s1 = X + Y - U, t0 = (U * z.x + V * z.y + W * z.z) / s0 * r, t1 = (X * z.z + Y * z.y - U * z.w) / s1 * r;	// nothing to see of it: 0 / 0, no hit
 			bool turn = (r < 0.0) != ((inst & 2u << 24) != 0u); float side = (inst & 1u << 24) != 0u || (flags & (F_CULLFRONT | F_CULLBACK)) == 0u ? 0.0 : ((flags & F_CULLBACK) != 0u) != turn ? 1.0 : -1.0;	// the sign of a front face is that of s0, or the other if turned
 			h0 = h0 && t0 >= tmin && t0 < tbest && s0 * side >= 0.0; h1 = h1 && t1 >= tmin && t1 < tbest && s1 * side >= 0.0; if (!h0 && !h1) continue;
-			if (!opaque && h0 && h1) tris |= HU(256u << s);
-			bool second = !h0 || (opaque && h1 && t1 < t0); float t = second ? t1 : t0; if (((second ? s1 : s0) > 0.0) != turn) l |= 1u << 26; if (second) l |= 1u << 28;
+			if (!opaque && h0 && h1) tris |= m << 8;
+			bool second = !h0 || (opaque && h1 && t1 < t0); float t = second ? t1 : t0; if (second) l |= 1u << 28;
 			if (!opaque) { q.ct = t; q.chit = l; found = true; break; }
 			tbest = t; q.hit = l | 1u << 24; q.slot = inst;
 			if ((flags & F_FIRST) != 0u) { tris = HU(0); g = uvec2(0); sp = HU(0); spInst = NOINST; break; }
@@ -182,8 +179,9 @@ bool rq_proceed(inout RQ q, inout uint stk[STACK] DEEPARG)
 				if (sp == HU(0)) break;
 				POP(g.y) uvec4 w = NODE(cur, (g.y >> 8) << 2); g.x = w.z; gv = HU(w.w & 0xffffu);
 			}
-			uint s = uint(findLSB(g.y)) ^ uint(oct_of(d)); g.y &= g.y - 1u; n = (g.x & 0xffffffu) + uint(bitCount(uint(gv) & ((1u << s) - 1u)));
-			node = ((g.x >> (24u + s)) & 1u) != 0u;
+			uint m = g.y & 255u, w = m & (d.z < 0.0 ? 240u : 15u); m = w != 0u ? w : m; w = m & (d.y < 0.0 ? 204u : 51u); m = w != 0u ? w : m; w = m & (d.x < 0.0 ? 170u : 85u); m = w != 0u ? w : m;	// the first in the ray's direction
+			g.y ^= m; n = (g.x & 0xffffffu) + uint(bitCount(uint(gv) & (m - 1u)));
+			node = (g.x >> 24 & m) != 0u;
 			if (!node) {	// an instance
 				uvec4 w = NODE(cur, n * 4u + 3u); if (((w.y & flags) >> 24) == 0u) continue;
 #ifdef NEAR
@@ -198,21 +196,21 @@ bool rq_proceed(inout RQ q, inout uint stk[STACK] DEEPARG)
 #else
 				cur = blas_of(w);
 #endif
-				spInst = sp; g = ONLY(w.z >> 31 != 0u ? 1u + (w.z >> 28 & 7u) : 0u, d);	// a part: the root's children are slots 1 to 8
+				spInst = sp; g = ONLY(w.z >> 31 != 0u ? 1u + (w.z >> 28 & 7u) : 0u);	// a part: the root's children are slots 1 to 8
 			}
 		}
 		if (!node) break;	// all done
 		if ((g.y & 255u) != 0u) PUSH(g.y)
 		COUNT(s_node++; if (spInst == NOINST) s_top++; s_deep = max(s_deep, uint(sp));) uint kids, valid, hits = node_test(cur, n * 4u, o, d, 1.0 / d, tmin, tbest, kids, valid), im = kids >> 24;
 		if (spInst != NOINST) { tris = HU(hits & ~im); hits &= im; }
-		g = uvec2(kids, order_bits(hits, oct_of(d)) | n << 8); gv = HU(valid);
+		g = uvec2(kids, hits | n << 8); gv = HU(valid);
 	}
 	if (!found) { q.chit = ~0u; q.ct = 0.0; }
 	q.cur = cur; q.g = g; q.gv = gv; q.o = o; q.d = d; q.tris = tris; q.inst = inst; q.sp = sp; q.spInst = spInst; q.t = tbest;
 	return found;
 }
 void rq_end(inout RQ q) { q.tris = HU(0); q.g = uvec2(0); q.sp = HU(0); q.spInst = NOINST; }
-void rq_confirm(inout RQ q) { q.t = q.ct; q.hit = (q.chit & 0x14ffffffu) | 1u << 24; q.slot = q.inst; if ((q.flags & F_FIRST) != 0u) { q.tris = HU(0); q.g = uvec2(0); q.sp = HU(0); q.spInst = NOINST; } }
+void rq_confirm(inout RQ q) { q.t = q.ct; q.hit = (q.chit & 0x10ffffffu) | 1u << 24; q.slot = q.inst; if ((q.flags & F_FIRST) != 0u) { q.tris = HU(0); q.g = uvec2(0); q.sp = HU(0); q.spInst = NOINST; } }
 void rq_generate(inout RQ q, float t)
 {
 	if (!(t >= q.tmin && t <= q.t)) return;
@@ -235,7 +233,12 @@ vec2 rq_uv(inout RQ q, bool c)
 uint rq_prim(inout RQ q, bool c)	// no [i] with a computed i: the 863.1 compiler reads the wrong word (2026-12-25)
 { if (none(q, c)) return 0u; uvec4 w = NODE(leaf_of(q, c), leaf_at(q, c) + 3u); return ((c ? q.hit : q.chit) >> 28 & 1u) != 0u ? w.z : w.x; }
 uint rq_geom(inout RQ q, bool c) { return none(q, c) ? 0u : NODE(leaf_of(q, c), leaf_at(q, c) + 3u).y; }
-bool rq_front(inout RQ q, bool c) { return ((c ? q.hit : q.chit) >> 26 & 1u) != 0u; }
+bool rq_front(inout RQ q, bool c)	// the sign of the triangle's area as the ray sees it: worked out only for shaders that ask
+{
+	if (none(q, c)) return false; vec3 o, d; obj_ray(q, c, o, d); vec4 x, y, z; seen(leaf_of(q, c), leaf_at(q, c), o, d, x, y, z);
+	if (((c ? q.hit : q.chit) >> 28 & 1u) != 0u) { x = x.zyww; y = y.zyww; } vec3 w = vec3(x.z * y.y - y.z * x.y, x.x * y.z - y.x * x.z, x.y * y.x - y.y * x.x);
+	return (w.x + w.y + w.z > 0.0) != ((d.z < 0.0) != (((c ? q.slot : q.inst) & 2u << 24) != 0u));
+}
 bool rq_boxopaque(inout RQ q) { return (q.chit >> 27 & 1u) != 0u; }
 uint rq_id(inout RQ q, bool c) { return none(q, c) ? 0u : NODE(TOP, slot_of(q, c) * 4u + 3u).w & 0xffffffu; }
 uint rq_custom(inout RQ q, bool c) { return none(q, c) ? 0u : NODE(TOP, slot_of(q, c) * 4u + 3u).y & 0xffffffu; }
