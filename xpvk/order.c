@@ -114,8 +114,10 @@ static int src13(ins *x, unsigned l, int half, int step, int late, int alt)
 	return (v & 0x400) && rd(x, 61 << 2, 0, 1, 0, 0) && rdc(x);
 }
 /* The cycles an instruction counts for in the waits of others. The compiler of 863.1 counts no special function, texture read or memory access; Mesa counts one.
- * Nor does it count the 7 empty cycles behind prede (see parse()). */
-static inline int len(const ins *x) { return x->sfu || x->tex || x->ldst || (x->flow && x->rpt == 6) ? 0 : x->rpt + 1; }
+ * Nor does it count the 7 empty cycles behind prede (see parse()), nor a move into the registers that all threads of a wave share (r48 to r55), however many it writes: behind
+ * "p0.y = ..., (rpt3)mov r48.w, 0" there are always 6 empty cycles before the branch. With them counted, the 660 branched on the old p0.y (sort.comp, 2026-12-30). */
+static inline int to_shared(const ins *x) { const unsigned d = (unsigned)(x->w >> 32 & 255); return x->cat == 1 && !(x->w >> 57 & 3) && !(x->w >> 49 & 1) && d >= 48 << 2 && d < 56 << 2; }
+static inline int len(const ins *x) { return to_shared(x) || x->sfu || x->tex || x->ldst || (x->flow && x->rpt == 6) ? 0 : x->rpt + 1; }
 static int32_t target(int at, int32_t by) { int64_t to = (int64_t)at + by; return to < 0 || to > 1 << 24 ? 1 << 24 : (int32_t)to; }	/* outside: parse() gives up */
 static int halftype(unsigned t) { return t == 0 || t == 2 || t == 4 || t == 6; }
 
