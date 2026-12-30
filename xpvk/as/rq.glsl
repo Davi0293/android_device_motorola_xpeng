@@ -48,6 +48,7 @@ struct RQ {
 	uvec2 g; HU gv, tris, sp, spInst; uint inst;	// spInst: the stack where the instance began, or NOINST; inst: slot of the instance in the top level | its flags << 24
 	float t; uint hit, slot;			// committed: leaf | kind << 24 (0 none 1 triangle 2 made by the shader) | second << 28, and its instance
 	float ct; uint chit;				// candidate: leaf | kind << 24 (0 triangle 1 box) | opaque << 27 | the leaf's second triangle << 28, ~0 none; its instance is inst
+	vec2 cuv; bool cfront;				// and what is at hand when a triangle is found. Registers only in shaders that ask, and only until the next step
 };
 const uint F_OPAQUE = 1u, F_NOOPAQUE = 2u, F_FIRST = 4u, F_CULLBACK = 16u, F_CULLFRONT = 32u, F_CULLOPAQUE = 64u, F_CULLNOOPAQUE = 128u, F_NOTRI = 256u, F_NOBOX = 512u;
 
@@ -63,6 +64,9 @@ void seen(AT at, uint n, inout vec3 o, inout vec3 d, out vec4 x, out vec4 y, out
 	o = kz == 0u ? o.yzx : kz == 1u ? o.zxy : o; d = kz == 0u ? d.yzx : kz == 1u ? d.zxy : d; d.z = 1.0 / d.z; d.xy *= -d.z;
 	vec4 w = uintBitsToFloat(NODE(at, n + kz)); z = w - o.z; w = uintBitsToFloat(NODE(at, n + kx)); x = (w - o.x) + d.x * z; w = uintBitsToFloat(NODE(at, n + ky)); y = (w - o.y) + d.y * z;
 }
+
+vec2 weights(AT at, uint n, bool second, vec3 w, float sum)	// the first corner here was the triangle's r-th
+{ uint r = NODE(at, n + 3u).w; r = (second ? r >> 2 : r) & 3u; return (r == 0u ? w.yz : r == 1u ? w.xy : w.zx) / sum; }
 
 #ifndef F16
 uint node_test(AT at, uint n, vec3 o, vec3 d, vec3 inv, float tmin, float tmax, out uint kids, out uint valid)
@@ -119,7 +123,7 @@ uint node_test(AT at, uint n, vec3 o, vec3 d, vec3 inv, float tmin, float tmax, 
 void rq_init(inout RQ q, uvec2 as, uint flags, uint mask, vec3 o, float tmin, vec3 d, float tmax)
 {
 	q.ow = o; q.dw = d; q.tmin = tmin; q.flags = (flags & 0xffffffu) | mask << 24; q.gv = HU(0); q.sp = HU(0); q.spInst = NOINST; q.tris = HU(0); q.inst = 0u;
-	q.t = tmax; q.hit = 0u; q.slot = 0u; q.ct = tmax; q.chit = ~0u; q.o = vec3(0); q.d = vec3(0); q.g = uvec2(0);
+	q.t = tmax; q.hit = 0u; q.slot = 0u; q.ct = tmax; q.chit = ~0u; q.cuv = vec2(0); q.cfront = false; q.o = vec3(0); q.d = vec3(0); q.g = uvec2(0);
 #ifndef NEAR
 	q.top = as;
 #endif
@@ -142,7 +146,8 @@ uint s_node, s_tri, s_inst, s_deep, s_top;
 #endif
 bool rq_proceed(inout RQ q, inout uint stk[STACK] DEEPARG)
 {
-	AT cur = q.cur; uvec2 g = q.g; vec3 o = q.o, d = safe(q.d); HU tris = q.tris, gv = q.gv, sp = q.sp, spInst = q.spInst; uint inst = q.inst, flags = q.flags; float tmin = q.tmin, tbest = q.t;
+	AT cur = q.cur; uvec2 g = q.g; vec3 o = q.o, d = q.d; HU tris = q.tris, gv = q.gv, sp = q.sp, spInst = q.spInst; uint inst = q.inst, flags = q.flags; float tmin = q.tmin, tbest = q.t;
+	float ct = 0.0; uint chit = ~0u; vec2 cuv = vec2(0); bool cfront = false;	// not the last candidate's, which would take registers all the way
 	bool found = false; const bool sure = (flags & F_OPAQUE) != 0u, nobox = (flags & F_NOBOX) != 0u, notri = (flags & F_NOTRI) != 0u;	// mostly numbers the compiler knows
 	for (;;) {
 		while (tris != HU(0)) {	// leaves of the last node, whose children g still is
@@ -156,7 +161,7 @@ bool rq_proceed(inout RQ q, inout uint stk[STACK] DEEPARG)
 			if (!nobox && box) {	// back to upright, and to the ends of the ray's stretch inside
 				vec2 e = z.xy * rd.z, f = (x.xy - rd.x * z.xy) * (-1.0 / rd.x) * rd.z, h = (y.xy - rd.y * z.xy) * (-1.0 / rd.y) * rd.z; float t0 = max(max(min(e.x, e.y), min(f.x, f.y)), max(min(h.x, h.y), tmin)), t1 = min(min(max(e.x, e.y), max(f.x, f.y)), min(max(h.x, h.y), tbest));
 				if (!(t0 <= t1)) continue;
-				q.ct = t0; q.chit = l | 1u << 24 | (opaque ? 1u << 27 : 0u); found = true; break;
+				ct = t0; chit = l | 1u << 24 | (opaque ? 1u << 27 : 0u); found = true; break;
 			}
 			float r = rd.z;
 			precise float U = x.z * y.y - y.z * x.y, V = x.x * y.z - y.x * x.z, W = x.y * y.x - y.y * x.x, X = x.w * y.y - y.w * x.y, Y = x.z * y.w - y.z * x.w;	// an edge seen from its other side must be the exact negative
@@ -166,7 +171,7 @@ bool rq_proceed(inout RQ q, inout uint stk[STACK] DEEPARG)
 			h0 = h0 && t0 >= tmin && t0 < tbest && s0 * side >= 0.0; h1 = h1 && t1 >= tmin && t1 < tbest && s1 * side >= 0.0; if (!h0 && !h1) continue;
 			if (!opaque && h0 && h1) tris |= m << 8;
 			bool second = !h0 || (opaque && h1 && t1 < t0); float t = second ? t1 : t0; if (second) l |= 1u << 28;
-			if (!opaque) { q.ct = t; q.chit = l; found = true; break; }
+			if (!opaque) { ct = t; chit = l; float s = second ? s1 : s0; cuv = weights(cur, n, second, second ? vec3(X, Y, -U) : vec3(U, V, W), s); cfront = (s > 0.0) != turn; found = true; break; }
 			tbest = t; q.hit = l | 1u << 24; q.slot = inst;
 			if ((flags & F_FIRST) != 0u) { tris = HU(0); g = uvec2(0); sp = HU(0); spInst = NOINST; break; }
 		}
@@ -205,7 +210,7 @@ bool rq_proceed(inout RQ q, inout uint stk[STACK] DEEPARG)
 		if (spInst != NOINST) { tris = HU(hits & ~im); hits &= im; }
 		g = uvec2(kids, hits | n << 8); gv = HU(valid);
 	}
-	if (!found) { q.chit = ~0u; q.ct = 0.0; }
+	q.ct = ct; q.chit = chit; q.cuv = cuv; q.cfront = cfront;
 	q.cur = cur; q.g = g; q.gv = gv; q.o = o; q.d = d; q.tris = tris; q.inst = inst; q.sp = sp; q.spInst = spInst; q.t = tbest;
 	return found;
 }
@@ -219,23 +224,22 @@ void rq_generate(inout RQ q, float t)
 // What a shader may ask about a hit. Asking about one that is not there gives nothing useful, but must not read from a wild address.
 bool none(RQ q, bool c) { return c ? (q.hit >> 24 & 3u) == 0u : q.chit == ~0u; }
 uint slot_of(RQ q, bool c) { return (c ? q.slot : q.inst) & 0xffffffu; }	// the instance
-AT leaf_of(RQ q, bool c) { return blas_of(NODE(TOP, slot_of(q, c) * 4u + 3u)); }	// its tree
+AT leaf_of(RQ q, bool c) { return c ? blas_of(NODE(TOP, slot_of(q, c) * 4u + 3u)) : q.cur; }	// its tree: a candidate's is the one being walked
 uint leaf_at(RQ q, bool c) { return ((c ? q.hit : q.chit) & 0xffffffu) << 2; }
 void obj_ray(RQ q, bool c, out vec3 o, out vec3 d) { uint n = slot_of(q, c) * 4u; vec4 r0 = uintBitsToFloat(NODE(TOP, n)), r1 = uintBitsToFloat(NODE(TOP, n + 1u)), r2 = uintBitsToFloat(NODE(TOP, n + 2u)), p = vec4(q.ow, 1); o = vec3(dot(r0, p), dot(r1, p), dot(r2, p)); d = safe(vec3(dot(r0.xyz, q.dw), dot(r1.xyz, q.dw), dot(r2.xyz, q.dw))); }	// as in rq_proceed
 uint rq_type(inout RQ q, bool c) { return (c ? q.hit : q.chit) >> 24 & 3u; }
 float rq_t(inout RQ q, bool c) { return c ? q.t : q.ct; }
 vec2 rq_uv(inout RQ q, bool c)
 {
-	if (none(q, c)) return vec2(0); AT b = leaf_of(q, c); uint n = leaf_at(q, c); vec3 o, d; obj_ray(q, c, o, d);
-	vec4 x, y, z; seen(b, n, o, d, x, y, z); bool second = ((c ? q.hit : q.chit) >> 28 & 1u) != 0u; uint r = (second ? NODE(b, n + 3u).w >> 2 : NODE(b, n + 3u).w) & 3u;	// the first corner here was the triangle's r-th
-	if (second) { x = x.zyww; y = y.zyww; } vec3 w = vec3(x.z * y.y - y.z * x.y, x.x * y.z - y.x * x.z, x.y * y.x - y.y * x.x); return (r == 0u ? w.yz : r == 1u ? w.xy : w.zx) / (w.x + w.y + w.z);
+	if (none(q, c)) return vec2(0); if (!c) return q.cuv; AT b = leaf_of(q, c); uint n = leaf_at(q, c); vec3 o, d; obj_ray(q, c, o, d); vec4 x, y, z; seen(b, n, o, d, x, y, z); bool second = (q.hit >> 28 & 1u) != 0u;
+	if (second) { x = x.zyww; y = y.zyww; } vec3 w = vec3(x.z * y.y - y.z * x.y, x.x * y.z - y.x * x.z, x.y * y.x - y.y * x.x); return weights(b, n, second, w, w.x + w.y + w.z);
 }
 uint rq_prim(inout RQ q, bool c)	// no [i] with a computed i: the 863.1 compiler reads the wrong word (2026-12-25)
 { if (none(q, c)) return 0u; uvec4 w = NODE(leaf_of(q, c), leaf_at(q, c) + 3u); return ((c ? q.hit : q.chit) >> 28 & 1u) != 0u ? w.z : w.x; }
 uint rq_geom(inout RQ q, bool c) { return none(q, c) ? 0u : NODE(leaf_of(q, c), leaf_at(q, c) + 3u).y; }
 bool rq_front(inout RQ q, bool c)	// the sign of the triangle's area as the ray sees it: worked out only for shaders that ask
 {
-	if (none(q, c)) return false; vec3 o, d; obj_ray(q, c, o, d); vec4 x, y, z; seen(leaf_of(q, c), leaf_at(q, c), o, d, x, y, z);
+	if (none(q, c)) return false; if (!c) return q.cfront; vec3 o, d; obj_ray(q, c, o, d); vec4 x, y, z; seen(leaf_of(q, c), leaf_at(q, c), o, d, x, y, z);
 	if (((c ? q.hit : q.chit) >> 28 & 1u) != 0u) { x = x.zyww; y = y.zyww; } vec3 w = vec3(x.z * y.y - y.z * x.y, x.x * y.z - y.x * x.z, x.y * y.x - y.y * x.x);
 	return (w.x + w.y + w.z > 0.0) != ((d.z < 0.0) != (((c ? q.slot : q.inst) & 2u << 24) != 0u));
 }
@@ -261,5 +265,6 @@ mat4x3 rq_o2w(inout RQ q, bool c)
 	AT b = blas_of(w); vec3 mn = uintBitsToFloat(TEXEL(b, 0u).xyz), k = 1.0 / uintBitsToFloat(TEXEL(b, 1u).xyz);
 	mat3 m = inverse(mat3(vec3(r0.x, r1.x, r2.x) * k, vec3(r0.y, r1.y, r2.y) * k, vec3(r0.z, r1.z, r2.z) * k)); return mat4x3(m[0], m[1], m[2], -(m * (vec3(r0.w, r1.w, r2.w) * k + mn)));
 }
-vec3 rq_obj_o(inout RQ q, bool c) { if (none(q, c)) return vec3(0); uint n = slot_of(q, c) * 4u; vec4 p = vec4(q.ow, 1); uvec4 w = NODE(TOP, n + 3u); AT b = blas_of(w); return vec3(dot(uintBitsToFloat(NODE(TOP, n)), p), dot(uintBitsToFloat(NODE(TOP, n + 1u)), p), dot(uintBitsToFloat(NODE(TOP, n + 2u)), p)) / uintBitsToFloat(TEXEL(b, 1u).xyz) + uintBitsToFloat(TEXEL(b, 0u).xyz); }
-vec3 rq_obj_d(inout RQ q, bool c) { if (none(q, c)) return vec3(0); uint n = slot_of(q, c) * 4u; vec4 p = vec4(q.dw, 0); uvec4 w = NODE(TOP, n + 3u); AT b = blas_of(w); return vec3(dot(uintBitsToFloat(NODE(TOP, n)), p), dot(uintBitsToFloat(NODE(TOP, n + 1u)), p), dot(uintBitsToFloat(NODE(TOP, n + 2u)), p)) / uintBitsToFloat(TEXEL(b, 1u).xyz); }
+// The ray as the instance sees it. A candidate's is the one being walked, only out of the tree's grid again (d without what safe() put in for 0)
+vec3 rq_obj_o(inout RQ q, bool c) { if (none(q, c)) return vec3(0); AT b = leaf_of(q, c); vec3 o = q.o, d; if (c) obj_ray(q, c, o, d); return o / uintBitsToFloat(TEXEL(b, 1u).xyz) + uintBitsToFloat(TEXEL(b, 0u).xyz); }
+vec3 rq_obj_d(inout RQ q, bool c) { if (none(q, c)) return vec3(0); AT b = leaf_of(q, c); vec3 o, d = q.d; if (c) obj_ray(q, c, o, d); return mix(d, vec3(0), lessThanEqual(abs(d), vec3(1e-18))) / uintBitsToFloat(TEXEL(b, 1u).xyz); }
