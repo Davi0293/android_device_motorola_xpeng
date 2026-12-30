@@ -62,6 +62,7 @@ import kotlinx.coroutines.launch
 import org.xpeng.camera.R
 import org.xpeng.camera.model.CameraMode
 import org.xpeng.camera.model.Lens
+import org.xpeng.camera.ui.theme.LocalChrome
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -270,7 +271,7 @@ fun ModeCarousel(
                     } else {
                         (1f - abs(center(i) - pillCenter.value) / (widths[i] * 0.75f)).coerceIn(0f, 1f)
                     }
-                    val base = if (enabled) Color.White.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.35f)
+                    val base = LocalChrome.current.ink.copy(alpha = if (enabled) 0.85f else 0.35f)
                     ModeLabel(
                         label = stringResource(m.label),
                         color = lerp(base, onPill, coverage),

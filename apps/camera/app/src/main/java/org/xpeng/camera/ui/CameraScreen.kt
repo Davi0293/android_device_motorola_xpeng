@@ -1,7 +1,10 @@
 package org.xpeng.camera.ui
 
 import android.content.ActivityNotFoundException
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,6 +62,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,8 +71,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -95,10 +102,46 @@ import org.xpeng.camera.ui.components.TimeLapseDialog
 import org.xpeng.camera.ui.components.TimeLapseProcessingDialog
 import org.xpeng.camera.ui.components.Viewfinder
 import org.xpeng.camera.ui.components.rememberIconRotation
+import org.xpeng.camera.ui.theme.Chrome
+import org.xpeng.camera.ui.theme.LocalChrome
+import org.xpeng.camera.ui.theme.XpengCameraTheme
 
 @Composable
 fun CameraScreen(vm: CameraViewModel) {
     val state by vm.ui.collectAsStateWithLifecycle()
+    ScreenBrightness(full = state.screenFlash || state.screenLight)
+    val chrome = if (state.screenLight) Chrome.Light else Chrome.Dark
+    val bar by animateColorAsState(chrome.bar, tween(250), label = "bar")
+    val ink by animateColorAsState(chrome.ink, tween(250), label = "ink")
+    XpengCameraTheme(light = state.screenLight) {
+        CompositionLocalProvider(LocalChrome provides chrome.copy(bar = bar, ink = ink)) {
+            CameraContent(vm, state)
+        }
+    }
+}
+
+/** The front camera's flash and light: this window at the display's highest brightness, with dark system bar icons. */
+@Composable
+private fun ScreenBrightness(full: Boolean) {
+    val window = LocalActivity.current?.window ?: return
+    LaunchedEffect(window, full) {
+        window.attributes = window.attributes.apply {
+            screenBrightness = if (full) {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL
+            } else {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+        }
+        WindowCompat.getInsetsController(window, window.decorView).run {
+            isAppearanceLightStatusBars = full
+            isAppearanceLightNavigationBars = full
+        }
+    }
+}
+
+@Composable
+private fun CameraContent(vm: CameraViewModel, state: UiState) {
+    val chrome = LocalChrome.current
     val rotation = rememberIconRotation(state.deviceOrientation)
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
@@ -151,7 +194,7 @@ fun CameraScreen(vm: CameraViewModel) {
         freeze.clear()
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(chrome.bar)) {
         val screenW = maxWidth
         val screenH = maxHeight
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -215,22 +258,22 @@ fun CameraScreen(vm: CameraViewModel) {
                     .blur(28.dp),
             )
         }
-        // black outside the window (covers the cropped parts of the stream)
-        Box(Modifier.fillMaxWidth().height(winTop.coerceAtLeast(0.dp)).background(Color.Black))
-        Box(Modifier.offset(y = winBottom).fillMaxWidth().height((screenH - winBottom).coerceAtLeast(0.dp)).background(Color.Black))
+        // the bars outside the window (covers the cropped parts of the stream)
+        Box(Modifier.fillMaxWidth().height(winTop.coerceAtLeast(0.dp)).background(chrome.bar))
+        Box(Modifier.offset(y = winBottom).fillMaxWidth().height((screenH - winBottom).coerceAtLeast(0.dp)).background(chrome.bar))
         // scrims, only where they lie on the picture: under the top bar (Full) and behind the bottom controls
         Canvas(Modifier.fillMaxSize()) {
             clipRect(top = winTop.toPx(), bottom = winBottom.toPx()) {
                 val topEnd = (barBottom + 56.dp).toPx()
                 drawRect(
-                    Brush.verticalGradient(TopScrim, startY = 0f, endY = topEnd),
+                    Brush.verticalGradient(chrome.scrim(TopScrim), startY = 0f, endY = topEnd),
                     size = Size(size.width, topEnd),
                 )
                 val bottomStart = (screenH - controlsBottom - controlsHeight - 40.dp).toPx()
                 val bottomEnd = winBottom.toPx()
                 if (bottomEnd > bottomStart) {
                     drawRect(
-                        Brush.verticalGradient(BottomScrim, startY = bottomStart, endY = bottomEnd),
+                        Brush.verticalGradient(chrome.scrim(BottomScrim), startY = bottomStart, endY = bottomEnd),
                         topLeft = Offset(0f, bottomStart),
                         size = Size(size.width, bottomEnd - bottomStart),
                     )
@@ -341,6 +384,17 @@ fun CameraScreen(vm: CameraViewModel) {
             )
         }
 
+        // the front camera's flash: white over everything, the picture just visible through it
+        if (state.screenFlash) {
+            Canvas(Modifier.fillMaxSize().pointerInput(Unit) {}) {
+                val top = winTop.toPx().coerceAtLeast(0f)
+                val bottom = winBottom.toPx().coerceAtMost(size.height)
+                drawRect(Color.White, size = Size(size.width, top))
+                drawRect(Color.White.copy(alpha = FLASH_OVER_PICTURE), Offset(0f, top), Size(size.width, bottom - top))
+                drawRect(Color.White, Offset(0f, bottom), Size(size.width, size.height - bottom))
+            }
+        }
+
         SnackbarHost(snackbar, Modifier.align(Alignment.Center))
 
         QuickPanel(
@@ -400,6 +454,13 @@ fun CameraScreen(vm: CameraViewModel) {
 private fun Modifier.placeAt(x: Dp, y: Dp, w: Dp, h: Dp): Modifier =
     offset(x, y).wrapContentSize(Alignment.TopStart, unbounded = true).size(w, h)
 
+/** The front camera's flash over the picture: most of the light, and one still sees oneself. */
+private const val FLASH_OVER_PICTURE = 0.7f
+
 /** Eased scrims: many stops so the darkening has no visible edge. */
-private val TopScrim = listOf(0.42f, 0.34f, 0.22f, 0.11f, 0.04f, 0f).map { Color.Black.copy(alpha = it) }
-private val BottomScrim = listOf(0f, 0.03f, 0.09f, 0.17f, 0.26f, 0.34f).map { Color.Black.copy(alpha = it) }
+private val TopScrim = listOf(0.42f, 0.34f, 0.22f, 0.11f, 0.04f, 0f)
+private val BottomScrim = listOf(0f, 0.03f, 0.09f, 0.17f, 0.26f, 0.34f)
+
+/** Dark ink needs more behind it than white ink does. */
+private fun Chrome.scrim(stops: List<Float>): List<Color> =
+    stops.map { bar.copy(alpha = if (bar.luminance() > 0.5f) (it * 2.8f).coerceAtMost(0.95f) else it) }

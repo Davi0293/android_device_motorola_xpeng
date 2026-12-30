@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import org.xpeng.camera.R
+import org.xpeng.camera.ui.theme.LocalChrome
 import java.util.Locale
 
 @Composable
@@ -281,8 +282,8 @@ fun BottomRow(
                 .rotate(iconRotation)
                 .clip(MaterialShapes.Cookie9Sided.toShape())
                 // dark, not white-ish: stays visible over bright scenes
-                .background(Color.Black.copy(alpha = 0.5f))
-                .border(1.5.dp, Color.White.copy(alpha = 0.75f), MaterialShapes.Cookie9Sided.toShape())
+                .background(LocalChrome.current.button)
+                .border(1.5.dp, LocalChrome.current.ink.copy(alpha = 0.75f), MaterialShapes.Cookie9Sided.toShape())
                 .clickable(enabled = thumbnail != null, onClick = onThumbnail),
             contentAlignment = Alignment.Center,
         ) {
@@ -300,7 +301,7 @@ fun BottomRow(
                     progress = { shown },
                     modifier = Modifier.size(ShutterDiameter + 12.dp),
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = Color.White.copy(alpha = 0.25f),
+                    trackColor = LocalChrome.current.ink.copy(alpha = 0.25f),
                     strokeWidth = 5.dp,
                 )
             } else if (busy && !video) {
@@ -316,8 +317,8 @@ fun BottomRow(
             },
             enabled = canFlip,
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = Color.Black.copy(alpha = 0.5f),
-                contentColor = Color.White,
+                containerColor = LocalChrome.current.button,
+                contentColor = LocalChrome.current.ink,
             ),
             modifier = Modifier.size(56.dp).rotate(iconRotation),
         ) {

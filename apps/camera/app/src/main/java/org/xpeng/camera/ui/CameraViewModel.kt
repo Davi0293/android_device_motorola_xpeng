@@ -186,8 +186,17 @@ data class UiState(
     val pendingTimeLapse: PendingTimeLapse? = null,
     /** Active time-lapse export shown in a blocking modal progress dialog. */
     val timeLapseExport: TimeLapseExportState? = null,
+    /** The front camera's flash is on: the screen is white all over, as bright as it goes. */
+    val screenFlash: Boolean = false,
 ) {
     val mode: CameraMode get() = settings.mode
+
+    /** The flash choice of the camera in use; the front camera's own, its flash is the screen. */
+    val flash: FlashMode get() = if (facing == Facing.FRONT) settings.frontFlash else settings.flash
+
+    /** The front camera's torch: white controls around the picture, on a screen as bright as it goes. */
+    val screenLight: Boolean
+        get() = facing == Facing.FRONT && flash == FlashMode.TORCH && mode != CameraMode.NIGHT && !showSettings && !postRecordingDialog
 
     /** A post-recording popup (slow motion or time-lapse: selection or processing) covers the camera. */
     val postRecordingDialog: Boolean
@@ -913,6 +922,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private fun buildControls(st: UiState, spec: SessionSpec): Controls = Controls(
         zoom = st.zoom,
         flash = when {
+            // no LED there: the screen (UiState.screenFlash, screenLight)
+            st.facing == Facing.FRONT -> FlashMode.OFF
             // slow motion too (high-speed sessions take the torch like any other)
             st.mode.isVideo -> if (st.settings.flash == FlashMode.TORCH) FlashMode.TORCH else FlashMode.OFF
             spec.qcfa && st.settings.flash == FlashMode.TORCH -> FlashMode.OFF
@@ -1018,16 +1029,16 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     fun cycleFlash() {
         val st = _ui.value
         val next = if (st.mode.isVideo) {
-            if (st.settings.flash == FlashMode.TORCH) FlashMode.OFF else FlashMode.TORCH
+            if (st.flash == FlashMode.TORCH) FlashMode.OFF else FlashMode.TORCH
         } else {
-            when (st.settings.flash) {
+            when (st.flash) {
                 FlashMode.OFF -> FlashMode.AUTO
                 FlashMode.AUTO -> FlashMode.ON
                 FlashMode.ON -> FlashMode.TORCH
                 FlashMode.TORCH -> FlashMode.OFF
             }
         }
-        changeSettings { it.copy(flash = next) }
+        changeSettings { if (st.facing == Facing.FRONT) it.copy(frontFlash = next) else it.copy(flash = next) }
     }
 
     fun cycleTimer() {
@@ -1660,11 +1671,21 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         ", portrait failed: $e"
     }
 
+    /** Whether the screen lights this picture: the front camera's flash on, or on auto in dim light. */
+    private fun screenFlashWanted(st: UiState): Boolean = st.facing == Facing.FRONT && st.mode != CameraMode.NIGHT && when (st.flash) {
+        FlashMode.ON -> true
+        FlashMode.AUTO -> st.live.iso * (st.live.exposureNs / 1e9) >= SCREEN_FLASH_LIGHT
+        else -> false
+    }
+
     private suspend fun capturePhoto() {
-        val st = _ui.value
-        _ui.update { it.copy(busy = true) }
-        if (st.settings.shutterSound) sound.play(MediaActionSound.SHUTTER_CLICK)
+        val flash = screenFlashWanted(_ui.value)
+        _ui.update { it.copy(busy = true, screenFlash = flash) }
         try {
+            if (flash) engine.settleOnScreenFlash()
+            // from here on: the exposure with the flash
+            val st = _ui.value
+            if (st.settings.shutterSound) sound.play(MediaActionSound.SHUTTER_CLICK)
             val spec = appliedSpec
             if ((st.mode == CameraMode.NIGHT || st.mode == CameraMode.PHOTO || st.mode == CameraMode.PORTRAIT) &&
                 spec?.burstSize != null
@@ -1704,7 +1725,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             Log.e(TAG, "capture failed", e)
             _ui.update { it.copy(message = ctx.getString(R.string.error_capture, e.message ?: "")) }
         } finally {
-            _ui.update { it.copy(busy = false) }
+            if (flash) engine.endScreenFlash()
+            _ui.update { it.copy(busy = false, screenFlash = false) }
         }
     }
 
@@ -2207,6 +2229,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val TAG = "CameraViewModel"
+
+        /** ISO x exposure time (s) from which the front camera's flash fires on auto. */
+        const val SCREEN_FLASH_LIGHT = 40.0
 
         /** Night: longest frame handheld at 1x (shorter when zoomed), and on a support. */
         const val NIGHT_HANDHELD_EXPOSURE_NS = 125_000_000L
