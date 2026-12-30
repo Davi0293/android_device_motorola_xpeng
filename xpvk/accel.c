@@ -257,10 +257,14 @@ static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommand
 		PASS(P_PLOC) if (b[i].p.n > 1) run(d, c, &b[i].p, GROUPS(b[i].p.n));
 		DONE(P_PLOC);
 	}
-	for (uint32_t i = 0; i < ni; i++) b[i].p.b += 4ull * b[i].p.n;
+	/* wide.comp: threads wait for the tasks of others. With 64 waves the new one leaves tasks undone on the 660 until the waiting ones give up (2026-12-30: up to 1 s and half a tree;
+	 * seen with 3 waves too). Why is not proven: it needs 32 registers and not 48, so more waves share a core, and those that wait may keep the one with work from running. One wave never
+	 * waits for another: always right, 2 to 3 times faster than 64 of the old ones up to 2,500 triangles, the same at 10,000, slower for one mesh of 344,000 (38 ms, not 23) */
+	const uint32_t waves = g_rt & 8 ? 64 : 1;
+	for (uint32_t i = 0; i < ni; i++) b[i].p.b += 4ull * ((b[i].p.n + 1ull) & ~1ull);	/* pairs: at a multiple of 8. There is room: end of the ones rounded up to 64 */
 	PASS(P_ROOT) run(d, c, &b[i].p, 1);
 	DONE(P_ROOT);
-	PASS(P_WIDE) if (b[i].p.n) run(d, c, &b[i].p, GROUPS(b[i].p.n) < 64 ? GROUPS(b[i].p.n) : 64);
+	PASS(P_WIDE) if (b[i].p.n) run(d, c, &b[i].p, GROUPS(b[i].p.n) < waves ? GROUPS(b[i].p.n) : waves);
 	AS_MARK(c, P_WIDE);
 	end(d, c); free(b);
 }

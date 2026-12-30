@@ -56,8 +56,9 @@ void main()
 				id = NONE; vec3 l = blo[me], h = bhi[me]; cand[me] = NONE; barrier();
 				uint best = NONE;
 				if (me < cnt) {	// the 8 in front of it, all at once: the reads wait together
+// (not int(me) - i >> 31: 863.1 makes a 16-bit shift of it, and the 660 then gives 0xffff, not ~0: the first ones chose themselves)
 #define EACH(X) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8)
-#define READ(i) const uint j##i = uint(max(int(me) - i, 0)), no##i = uint(int(me) - i >> 31); const vec3 l##i = blo[j##i], h##i = bhi[j##i];
+#define READ(i) const uint j##i = uint(max(int(me) - i, 0)), no##i = me < uint(i) ? ~0u : 0u; const vec3 l##i = blo[j##i], h##i = bhi[j##i];
 #define LOOK(i) const uint a##i = (floatBitsToUint(area(min(l, l##i), max(h, h##i))) << 1) & ~(S - 1u) | no##i; best = min(best, a##i | j##i);
 #define TELL(i) atomicMin(cand[j##i], a##i | me);
 					EACH(READ) EACH(LOOK) EACH(TELL)
