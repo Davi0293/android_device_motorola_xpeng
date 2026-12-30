@@ -149,7 +149,7 @@ static int decode(uint64_t w, int at, ins *x)
 			if (sub == 2) { for (unsigned i = 0; i < 4; i++) if (!rd(x, R(0) + i, sh, 1, 0, 0) || !wr(x, i ? R(8 * i) : R(32), dh, 1, i)) return 0; return 1; }
 			return 0;
 		}
-		if (op) return 0;	/* movmsk */
+		if (op) { x->rpt = (uint8_t)B(40, 41); x->sfu = x->fence = 1; x->mem = 2; return !(uint32_t)w && st == 3 && dt == 3 && !k && !BIT(42) && !BIT(43) && !BIT(49) && B(32, 39) >= 48 << 2 && wrs(x, R(32), 0); }	/* movmsk: who is here. That hangs on the place, so nothing passes it; its readers need (ss) */
 		x->rpt = (uint8_t)B(40, 41); unsigned d = B(32, 39);
 		if (BIT(49)) { if (x->rpt || BIT(11) || BIT(31) || d >= GPRS / 2 || !rd(x, 61 << 2, 0, 1, 0, 0)) return 0; x->into = (uint8_t)(1 + dh); x->half_dst = (uint8_t)dh; }	/* r<a0.x + n> = */
 		else { if (d >> 2 == 61) dh = 0; if (!wrs(x, R(32), dh)) return 0; }
@@ -209,6 +209,9 @@ static int decode(uint64_t w, int at, ins *x)
 			return 0;
 		}
 		if ((op == 1 || op == 2) && BIT(0) && BIT(23) && !BIT(22)) { x->mem = 1; x->local = op == 1; unsigned n = B(24, 31); return n && n < 5 && wr(x, R(32), h, n, 0) && rd(x, R(14), 0, 1, 0, 0); }	/* ldl, ldp */
+		if (op == 3 && !BIT(0) && BIT(23) && !BIT(22) && BIT(40) && !BIT(52) && !BIT(53) && !B(14, 21)) { x->mem = 2; unsigned n = B(24, 31); return n && n < 5 && rd(x, R(1), h, n, 0, 0) && rd(x, R(41), 0, 2, 0, 0); }	/* stg: to an address in two registers */
+		if (op >= 16 && op <= 26 && op != 21 && BIT(0) && !B(1, 8) && !B(9, 13) && !BIT(22) && !BIT(23) && !BIT(40) && !B(41, 48) && !BIT(53)) {	/* atomics in global memory (an address in two registers) and in the group's, not cmpxchg. inc and dec name a second source, but it means nothing */
+			x->mem = 2; x->local = !BIT(52); return !h && wr(x, R(32), 0, 1, 0) && rd(x, R(14), 0, x->local ? 1 : 2, 0, 0) && (op == 19 || op == 20 || rd(x, R(24), 0, 1, 0, 0)); }
 		if ((op == 4 || op == 5) && BIT(23) && BIT(40)) { x->mem = 2; x->local = op == 4; unsigned n = B(24, 31); return n && n < 5 && rd(x, R(1), h, n, 0, 0) && rd(x, R(41), 0, 1, 0, 0); }	/* stl, stp */
 		return 0; }
 	default: x->fence = 1; return B(55, 58) < 2;	/* bar, fence */
