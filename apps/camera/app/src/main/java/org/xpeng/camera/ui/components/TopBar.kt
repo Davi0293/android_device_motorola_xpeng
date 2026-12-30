@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.FlashAuto
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer10
 import androidx.compose.material.icons.rounded.Timer3
@@ -46,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +58,7 @@ import org.xpeng.camera.model.Facing
 import org.xpeng.camera.model.FlashMode
 import org.xpeng.camera.model.TimerMode
 import org.xpeng.camera.ui.UiState
+import org.xpeng.camera.ui.theme.LocalChrome
 
 private enum class TopContent { MAIN, ASPECT, RECORDING }
 
@@ -131,12 +132,13 @@ private fun MainRow(
 ) {
     val mode = state.mode
     val set = state.settings
-    // each side keeps two slots, so the icons stay put when one of them is not there (front camera, Night)
+    // each side keeps two slots, so the icons stay put when one of them is not there (Night)
     val slot = Modifier.size(52.dp)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically) {
             Box(slot, contentAlignment = Alignment.Center) {
-                if (state.facing == Facing.BACK && mode != CameraMode.NIGHT && mode != CameraMode.PORTRAIT) {
+                // Portrait on the back needs the burst, which the LED does not light; the screen does
+                if (mode != CameraMode.NIGHT && (mode != CameraMode.PORTRAIT || state.facing == Facing.FRONT)) {
                     FlashButton(state, rotation, onFlash)
                 }
             }
@@ -167,8 +169,8 @@ private fun QuickButton(open: Boolean, onClick: () -> Unit) {
     FilledTonalIconButton(
         onClick = onClick,
         colors = IconButtonDefaults.filledTonalIconButtonColors(
-            containerColor = if (open) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.14f),
-            contentColor = if (open) MaterialTheme.colorScheme.onPrimary else Color.White,
+            containerColor = if (open) MaterialTheme.colorScheme.primary else LocalChrome.current.ink.copy(alpha = 0.14f),
+            contentColor = if (open) MaterialTheme.colorScheme.onPrimary else LocalChrome.current.ink,
         ),
         modifier = Modifier.size(width = 56.dp, height = 36.dp),
     ) {
@@ -179,7 +181,7 @@ private fun QuickButton(open: Boolean, onClick: () -> Unit) {
 @Composable
 private fun RecordingRow(state: UiState, rotation: Float, onFlash: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (state.facing == Facing.BACK && state.mode == CameraMode.VIDEO) FlashButton(state, rotation, onFlash)
+        if (state.mode == CameraMode.VIDEO) FlashButton(state, rotation, onFlash)
         RecordingChip(state.recordingStartedAt)
     }
 }
@@ -187,11 +189,11 @@ private fun RecordingRow(state: UiState, rotation: Float, onFlash: () -> Unit) {
 @Composable
 private fun FlashButton(state: UiState, rotation: Float, onFlash: () -> Unit) {
     val video = state.mode.isVideo
-    val icon: ImageVector = when (state.settings.flash) {
+    val icon: ImageVector = when (state.flash) {
         FlashMode.OFF -> Icons.Rounded.FlashOff
         FlashMode.AUTO -> if (video) Icons.Rounded.FlashOff else Icons.Rounded.FlashAuto
         FlashMode.ON -> if (video) Icons.Rounded.FlashOff else Icons.Rounded.FlashOn
-        FlashMode.TORCH -> Icons.Rounded.FlashlightOn
+        FlashMode.TORCH -> if (state.facing == Facing.FRONT) Icons.Rounded.LightMode else Icons.Rounded.FlashlightOn
     }
     BarIcon(icon, stringResource(R.string.cd_flash), rotation, onFlash)
 }
@@ -199,7 +201,7 @@ private fun FlashButton(state: UiState, rotation: Float, onFlash: () -> Unit) {
 @Composable
 private fun AspectRow(state: UiState, onClose: () -> Unit, onAspect: (AspectRatio) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        IconButton(onClick = onClose, colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White)) {
+        IconButton(onClick = onClose, colors = IconButtonDefaults.iconButtonColors(contentColor = LocalChrome.current.ink)) {
             Icon(Icons.Rounded.Close, stringResource(R.string.back))
         }
         val full = stringResource(R.string.aspect_full)
@@ -220,7 +222,7 @@ internal fun aspectLabel(a: AspectRatio, full: String, landscape: Boolean): Stri
 private fun BarIcon(icon: ImageVector, description: String, rotation: Float, onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
-        colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White),
+        colors = IconButtonDefaults.iconButtonColors(contentColor = LocalChrome.current.ink),
         modifier = Modifier.size(52.dp).rotate(rotation),
     ) {
         Icon(icon, description)
@@ -232,7 +234,7 @@ private fun BarIcon(icon: ImageVector, description: String, rotation: Float, onC
 private fun BarChip(top: String, bottom: String?, rotation: Float, onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
-        colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White),
+        colors = IconButtonDefaults.iconButtonColors(contentColor = LocalChrome.current.ink),
         modifier = Modifier.size(52.dp).rotate(rotation),
     ) {
         StackedLabel(top, bottom)

@@ -265,6 +265,9 @@ class CameraEngine(context: Context) {
     private val zslRing = ArrayDeque<Image>()
     private val zslResults = java.util.concurrent.ConcurrentHashMap<Long, TotalCaptureResult>()
     @Volatile private var zslActive = false
+
+    /** The preview's frame rate while the screen is the front camera's flash; null: the session's. */
+    @Volatile private var flashFps: Range<Int>? = null
     @Volatile private var zslHalfRate = false
     /** During a burst on top of the ring: takes the burst's own frames (returns true when it took the image). */
     @Volatile private var burstRouter: ((Image) -> Boolean)? = null
@@ -288,7 +291,7 @@ class CameraEngine(context: Context) {
             if (zslActive) {
                 // frames shorter than ~45 ms (bright light): the ring at half rate; hysteresis to 60 ms
                 val fd = result[CaptureResult.SENSOR_FRAME_DURATION] ?: 0L
-                val half = if (zslHalfRate) fd in 1 until 60_000_000L else fd in 1 until 45_000_000L
+                val half = if (flashFps != null) false else if (zslHalfRate) fd in 1 until 60_000_000L else fd in 1 until 45_000_000L
                 if (half != zslHalfRate) {
                     zslHalfRate = half
                     handler.post { synchronizedRepeating() }
@@ -670,7 +673,7 @@ class CameraEngine(context: Context) {
     }
 
     private fun applySessionKeys(b: CaptureRequest.Builder, sp: SessionSpec) {
-        b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, sp.fps)
+        b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, flashFps ?: sp.fps)
         b.set(
             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
             if (controls.stabilization && sp.kind == SessionSpec.Kind.VIDEO) {
@@ -812,6 +815,60 @@ class CameraEngine(context: Context) {
 
     // ---------------------------------------------------------------------------------------------------------
     // still capture
+
+    /**
+     * The screen has just lit up as the front camera's flash: waits until the exposure and the white balance have
+     * settled on its light, and drops the zero-shutter-lag frames from before that. In the dark the preview runs at
+     * 10 fps and the AE takes 2 s, so it settles at a higher rate, which stays for the picture (shorter exposures,
+     * too) until [endScreenFlash].
+     */
+    suspend fun settleOnScreenFlash() {
+        val info = catalog.byId((spec ?: return).cameraId) ?: return
+        fun now() = if (info.timestampBoottime) android.os.SystemClock.elapsedRealtimeNanos() else System.nanoTime()
+        val start = now()
+        flashFps = info.fpsRanges.filter { it.upper == 30 && it.lower in 20..29 }.minByOrNull { it.lower }
+        handler.post { synchronizedRepeating() }
+        // the white frame has to be drawn, the backlight to come up and the new rate to get through the pipeline
+        val longest = flashFps?.let { 1_050_000_000L / it.lower } ?: Long.MAX_VALUE
+        var seen = 0L
+        var steadyFrom = 0L
+        var steady = 0
+        var last = 0.0
+        val trace = StringBuilder()
+        val ok = withTimeoutOrNull(SCREEN_FLASH_TIMEOUT_MS) {
+            while (steady < SCREEN_FLASH_STEADY) {
+                kotlinx.coroutines.delay(8)
+                val r = lastResult ?: continue
+                val ts = r[CaptureResult.SENSOR_TIMESTAMP] ?: continue
+                if (ts <= seen) continue
+                seen = ts
+                val exposure = r[CaptureResult.SENSOR_EXPOSURE_TIME] ?: 0L
+                val gain = (r[CaptureResult.SENSOR_SENSITIVITY] ?: 0) * (exposure / 1e9)
+                val settled = r[CaptureResult.CONTROL_AE_STATE] != CaptureResult.CONTROL_AE_STATE_SEARCHING &&
+                    r[CaptureResult.CONTROL_AWB_STATE] != CaptureResult.CONTROL_AWB_STATE_SEARCHING
+                trace.append(" ${gain.toInt()}${if (settled) "" else "s"}")
+                if (ts - start >= SCREEN_FLASH_RISE_NS && (exposure <= longest || controls.pro != null) && settled &&
+                    gain > 0 && kotlin.math.abs(gain / last - 1) < 0.03
+                ) {
+                    if (steady++ == 0) steadyFrom = ts
+                } else {
+                    steady = 0
+                }
+                last = gain
+            }
+        } != null
+        val keepFrom = if (ok) steadyFrom else seen
+        synchronized(zslRing) {
+            while (zslRing.isNotEmpty() && zslRing.first().timestamp < keepFrom) zslRing.removeFirst().close()
+        }
+        Log.i(TAG, "screen flash: ${if (ok) "settled" else "TIMED OUT"} after ${(now() - start) / 1_000_000} ms (iso*s):$trace")
+    }
+
+    fun endScreenFlash() {
+        if (flashFps == null) return
+        flashFps = null
+        handler.post { synchronizedRepeating() }
+    }
 
     /**
      * Captures [frames] full-size YUV frames with exposure and white balance locked and hands each to [sink] on the
@@ -1314,5 +1371,10 @@ class CameraEngine(context: Context) {
 
         /** Frames kept for zero shutter lag (Photo mode merges up to 12); leaves buffers for the camera. */
         const val ZSL_FRAMES = 12
+
+        /** The front camera's flash (the screen): time for it to light up, equal frames that count as settled, and the limit. */
+        const val SCREEN_FLASH_RISE_NS = 300_000_000L
+        const val SCREEN_FLASH_STEADY = 3
+        const val SCREEN_FLASH_TIMEOUT_MS = 2_500L
     }
 }

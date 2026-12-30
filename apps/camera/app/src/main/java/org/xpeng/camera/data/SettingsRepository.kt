@@ -52,6 +52,8 @@ data class AppSettings(
     val slowMotion: SlowMotionProfile = SlowMotionProfile.FHD240,
     val timelapseSpeed: Int = 10,
     val flash: FlashMode = FlashMode.OFF,
+    /** The front camera has no flash, the screen is one: [FlashMode.TORCH] keeps it white (see UiState.screenLight). */
+    val frontFlash: FlashMode = FlashMode.OFF,
     val timer: TimerMode = TimerMode.OFF,
     /**
      * Camera torch strength (FLASH_MODE_TORCH), percent of the HAL's 60 mA per LED, up to 250: one for slow motion,
@@ -101,6 +103,7 @@ class SettingsRepository(private val context: Context) {
         val TORCH_SLOWMO = intPreferencesKey("slowmo_torch_strength")
         val PORTRAIT_BLUR = intPreferencesKey("portrait_blur")
         val FLASH = stringPreferencesKey("flash")
+        val FRONT_FLASH = stringPreferencesKey("front_flash")
         val TIMER = stringPreferencesKey("timer")
     }
 
@@ -133,6 +136,7 @@ class SettingsRepository(private val context: Context) {
             p[K.TORCH_SLOWMO] = new.slowMotionTorchStrength
             p[K.PORTRAIT_BLUR] = new.portraitBlur
             p[K.FLASH] = new.flash.name
+            p[K.FRONT_FLASH] = new.frontFlash.name
             p[K.TIMER] = new.timer.name
         }
     }
@@ -161,6 +165,7 @@ class SettingsRepository(private val context: Context) {
             slowMotion = SlowMotionProfile.ALL.getOrNull(p[K.SLOWMO] ?: -1) ?: d.slowMotion,
             timelapseSpeed = p[K.TIMELAPSE]?.takeIf { it in org.xpeng.camera.model.TIMELAPSE_SPEEDS } ?: d.timelapseSpeed,
             flash = enumOr(p[K.FLASH], d.flash),
+            frontFlash = enumOr(p[K.FRONT_FLASH], d.frontFlash),
             timer = enumOr(p[K.TIMER], d.timer),
             torchStrength = p[K.TORCH]?.takeIf { it in 1..250 } ?: d.torchStrength,
             slowMotionTorchStrength = p[K.TORCH_SLOWMO]?.takeIf { it in 1..250 } ?: d.slowMotionTorchStrength,
