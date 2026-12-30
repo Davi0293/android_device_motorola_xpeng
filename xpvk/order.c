@@ -212,7 +212,7 @@ static int decode(uint64_t w, int at, ins *x)
 		}
 		if ((op == 1 || op == 2) && BIT(0) && BIT(23) && !BIT(22)) { x->mem = 1; x->local = op == 1; unsigned n = B(24, 31); return n && n < 5 && wr(x, R(32), h, n, 0) && rd(x, R(14), 0, 1, 0, 0); }	/* ldl, ldp */
 		if (op == 3 && !BIT(0) && BIT(23) && !BIT(22) && BIT(40) && !BIT(52) && !BIT(53) && !B(14, 21)) { x->mem = 2; unsigned n = B(24, 31); return n && n < 5 && rd(x, R(1), h, n, 0, 0) && rd(x, R(41), 0, 2, 0, 0); }	/* stg: to an address in two registers */
-		if (op >= 16 && op <= 26 && op != 21 && BIT(0) && !B(1, 8) && !B(9, 13) && !BIT(22) && !BIT(23) && !BIT(40) && !B(41, 48) && !BIT(53)) {	/* atomics in global memory (an address in two registers) and in the group's, not cmpxchg. inc and dec name a second source, but it means nothing */
+		if (op >= 16 && op <= 26 && op != 21 && BIT(0) && !B(9, 13) && !BIT(22) && !BIT(23) && !BIT(40) && !B(41, 48) && !BIT(53)) {	/* atomics in global memory (an address in two registers) and in the group's, plus a number of bytes (bits 1 to 8), not cmpxchg. inc and dec name a second source, but it means nothing */
 			x->mem = 2; x->local = !BIT(52); return !h && wr(x, R(32), 0, 1, 0) && rd(x, R(14), 0, x->local ? 1 : 2, 0, 0) && (op == 19 || op == 20 || rd(x, R(24), 0, 1, 0, 0)); }
 		if ((op == 4 || op == 5) && BIT(23) && BIT(40)) { x->mem = 2; x->local = op == 4; unsigned n = B(24, 31); return n && n < 5 && rd(x, R(1), h, n, 0, 0) && rd(x, R(41), 0, 1, 0, 0); }	/* stl, stp */
 		return 0; }
@@ -271,6 +271,8 @@ static int sync(const state *s, const ins *x)
 	}
 	return f;
 }
+/* the compiler lets a load or an atomic in global memory overwrite what a store reads without waiting: they go the same way, one after the other. Taken as it is in its code, never made here */
+static int inline_(const state *s, const ins *x) { if (!x->ldst || x->local || !(s->on & 1)) return 0; state *t = (state *)s; const set keep = t->stwar; clear(&t->stwar); const int f = sync(t, x); t->stwar = keep; return !(f & 1); }
 static void apply(state *s, int f) { if (!(f & s->on)) return; s->on &= (uint8_t)~f; if (f & 1) { clear(&s->ss); clear(&s->sswar); clear(&s->stwar); clear(&s->lwar); clear(&s->war); } if (f & 2) clear(&s->sy); }
 static void issue(state *s, const ins *x, int32_t t)
 {
@@ -616,6 +618,12 @@ static void start(prog *p)
 	for (int k = 0; k < p->nb; k++) begin(&p->in[k]); memset(p->seen, 0, (size_t)p->nb); p->seen[0] = 1;
 }
 
+/* how far x moves the clock. For its own waits between plain instructions the compiler does count a move into the shared registers, only not between p0 and a branch; so in its code (note)
+ * the clock goes on and the predicates are as if written later. The order made here never counts it (len()) */
+static int32_t passed(state *s, const ins *x, int note)
+{
+	if (!note || !to_shared(x)) return len(x) + x->nop; for (int u = P0; u < P0 + 4; u++) if (s->t[u] != FAR) s->t[u] += x->rpt + 1; return x->rpt + 1 + x->nop;
+}
 /* follows the state through all blocks until nothing changes; then, with every block's start known, whether the code keeps every rule. Notes the sync bits the model has no reason for. */
 static int explain(prog *p, int note, int32_t *cycles)
 {
@@ -624,7 +632,7 @@ static int explain(prog *p, int note, int32_t *cycles)
 		if (pass == 20) return 0; again = 0;
 		for (int k = 0; k < p->nb; k++) {
 			if (!p->seen[k]) continue; state S = p->in[k]; int32_t t = 0; const block *b = &p->b[k];
-			for (int i = b->s; i < b->s + b->n; i++) { const ins *x = &p->x[i]; apply(&S, x->ss | x->sy << 1); issue(&S, x, t); t += len(x) + x->nop; }
+			for (int i = b->s; i < b->s + b->n; i++) { const ins *x = &p->x[i]; apply(&S, x->ss | x->sy << 1); issue(&S, x, t); t += passed(&S, x, note); }
 			for (int e = 0; e < b->ns; e++) again |= carry(&p->in[b->succ[e]], &S, t, &p->seen[b->succ[e]]) && b->succ[e] <= k;
 		}
 	}
@@ -637,9 +645,9 @@ static int explain(prog *p, int note, int32_t *cycles)
 			if (x->nopi && f && note) {	/* a nop that waits for the next instruction, which cannot: fine; for anything else it stays */
 				int j = i + 1; while (j < b->s + b->n && p->x[j].nopi) j++; int q = j < b->s + b->n ? sync(&S, &p->x[j]) : 0;
 				if (f & ~q) { x->nopi = 0; x->keep = (uint8_t)f; }
-			} else if (!x->nopi) { int q = sync(&S, x); if (q & ~f) { WHY("sync", i, q & ~f); return 0; } if (note) x->keep = (uint8_t)(f & ~q); }
+			} else if (!x->nopi) { int q = sync(&S, x); if (note && (q & ~f) == 1 && inline_(&S, x)) q &= ~1; if (q & ~f) { WHY("sync", i, q & ~f); return 0; } if (note) x->keep = (uint8_t)(f & ~q); }
 			apply(&S, f); if (!x->nopi && ready(&S, x, t) > t) { WHY("early", i, ready(&S, x, t) - t); return 0; }
-			issue(&S, x, t); t += len(x) + x->nop; c += x->rpt + 1 + x->nop;
+			issue(&S, x, t); t += passed(&S, x, note); c += x->rpt + 1 + x->nop;
 		}
 	}
 	if (cycles) *cycles = c; return 1;
