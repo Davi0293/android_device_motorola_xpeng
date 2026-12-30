@@ -1,2 +1,5 @@
 # Wine/Proton in third-party apps: NT synchronization primitives. The per-object fds are anonymous inodes.
 allow untrusted_app_all ntsync_device:chr_file { ioctl read write getattr open };
+
+# xpvk Vulkan 1.4 wrapper knobs read in every app's RenderThread and system_server
+get_prop(domain, vendor_xpeng_xpvk_prop)

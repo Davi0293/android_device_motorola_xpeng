@@ -12,3 +12,7 @@ persist.vendor.xpeng.bypass_charging         u:object_r:vendor_xpeng_charging_pr
 # Camera session torch strength in percent of the camera HAL's torch current (org.xpeng.parts; init.xpeng.rc
 # writes the camera module's camera_torch_strength for FLASH_MODE_TORCH in a session)
 persist.vendor.xpeng.camera_torch_strength   u:object_r:vendor_xpeng_torch_prop:s0 exact int
+
+# xpvk Vulkan 1.4 wrapper knobs (read by every app's Vulkan RenderThread)
+debug.vendor.xpvk.                           u:object_r:vendor_xpeng_xpvk_prop:s0
+persist.vendor.xpvk.                         u:object_r:vendor_xpeng_xpvk_prop:s0
