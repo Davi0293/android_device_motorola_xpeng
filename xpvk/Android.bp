@@ -37,6 +37,7 @@ cc_library_shared {
         "spv_coord.c",
         "spv_early.c",
         "spv_int64.c",
+        "spv_lane.c",
         "spv_mat.c",
         "spv_heap.c",
         "spv_hints.c",

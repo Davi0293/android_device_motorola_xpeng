@@ -232,6 +232,7 @@ uint32_t xpvk_caps(const uint32_t *code, size_t n)
 		case 11: r |= XPC_INT64; break;	/* Int64 */
 		case 12: r |= XPC_AT64; break;	/* Int64Atomics */
 		case 4427: r |= XPC_DRAWPARAMS; break;	/* DrawParameters: nothing to repair, see xpvk_reads_draw_index */
+		case 61: case 4423: r |= XPC_LANE; break;	/* GroupNonUniform, SubgroupBallotKHR */
 		case 5629: r |= XPC_EXPECT; break;	/* ExpectAssumeKHR */
 		case 4472: r |= XPC_RAYQUERY; break;	/* RayQueryKHR */
 		case 5363: case 5372: case 5378: r |= XPC_INTERLOCK; break;	/* FragmentShader{Sample,ShadingRate,Pixel}InterlockEXT */

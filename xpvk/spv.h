@@ -79,6 +79,7 @@ int xpvk_atomic64(const uint32_t *code, size_t nwords, uint64_t locks, uint32_t 
 int xpvk_lower_small(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_coord(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_lane(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);	/* spv_lane.c */
 int xpvk_int64(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_matorder(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_rq_early(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);	/* spv_early.c: before xpvk_ray_query() */

@@ -265,6 +265,7 @@ int xpvk_conservative(const uint32_t *vs, size_t vsn, const char *vs_entry, cons
 
 /* a6xx.c: conditional rendering and primitive order, through the driver's own objects */
 extern int xp_at64;	/* spv_at64.c is on: 64-bit atomics */
+extern int xp_lane;	/* spv_lane.c is on: gl_SubgroupInvocationID in 32 bits */
 extern int xp_small;	/* spv_small.c is on: 8 and 16-bit uniforms, push constants, stage interfaces */
 extern int xp_bytes;	/* spv_8bit.c: 8-bit data by whole words where the place in the word is known */
 extern int xp_matorder;	/* spv_mat.c is on */
@@ -404,6 +405,7 @@ int xpvk_lower_small(const uint32_t *code, size_t nwords, uint32_t **out, size_t
 int xpvk_lower_8bit(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_coord(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_lane(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_int64(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_matorder(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);	/* spv_mat.c */
 typedef struct {
