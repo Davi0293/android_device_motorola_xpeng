@@ -21,7 +21,7 @@
 
 #include "as_spv.inc"
 #include "as_old.inc"
-enum { P_INIT, P_COPY, P_PROP, P_LEAF, P_OTHER, P_KEYS, P_COUNT, P_SUM, P_MOVE, P_SMALL, P_PLOC, P_ROOT, P_WIDE, P_LEVEL, P_N };
+enum { P_INIT, P_COPY, P_PROP, P_LEAF, P_OTHER, P_KEYS, P_COUNT, P_SUM, P_MOVE, P_SMALL, P_PLOC, P_ROOT, P_WIDE, P_LEVEL, P_LEVEL2, P_N };	/* LEVEL2: LEVEL once more, see below */
 enum { HEADER = 128, SLOT = 64, BLOCK = 4096, WORK = 256, MAXLEAVES = 65535 * 64 };
 #define NEXT(X) X(CreateBuffer) X(CreateDescriptorPool) X(CreateDescriptorSetLayout) X(GetDescriptorSetLayoutSupport) X(UpdateDescriptorSets) \
 	X(CreateDescriptorUpdateTemplate) X(DestroyDescriptorUpdateTemplate) X(UpdateDescriptorSetWithTemplate) X(CmdPushDescriptorSet) X(CmdPushDescriptorSet2) \
@@ -54,13 +54,13 @@ static int ready(xp_device *d)
 	if (!x->state) {
 		static const struct { const uint32_t *code; size_t bytes; uint32_t mode; } k[P_N] = {
 			{ g_misc, sizeof(g_misc), 0 }, { g_misc, sizeof(g_misc), 1 }, { g_misc, sizeof(g_misc), 2 }, { g_leaf, sizeof(g_leaf), 0 }, { g_leaf, sizeof(g_leaf), 1 }, { g_sort, sizeof(g_sort), 0 }, { g_sort, sizeof(g_sort), 1 },
-			{ g_sort, sizeof(g_sort), 2 }, { g_sort, sizeof(g_sort), 3 }, { g_sort, sizeof(g_sort), 4 }, { g_ploc, sizeof(g_ploc), 0 }, { g_wide, sizeof(g_wide), 1 }, { g_wide, sizeof(g_wide), 0 }, { g_wide, sizeof(g_wide), 2 } };
+			{ g_sort, sizeof(g_sort), 2 }, { g_sort, sizeof(g_sort), 3 }, { g_sort, sizeof(g_sort), 4 }, { g_ploc, sizeof(g_ploc), 0 }, { g_wide, sizeof(g_wide), 1 }, { g_wide, sizeof(g_wide), 0 }, { g_wide, sizeof(g_wide), 2 }, { g_wide, sizeof(g_wide), 2 } };
 		const int old = !!(g_rt & 8);	/* debug.vendor.xpvk.rt_tree=0 */
 		VkPushConstantRange r = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push) }; int ok;
 		VkPipelineLayoutCreateInfo li = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &r };
 		ok = !d->CreatePipelineLayout(d->dev, &li, NULL, &x->layout);
 		for (int i = 0; ok && i < P_N; i++) {
-			if (old && i == P_LEVEL) continue;	/* it has none */
+			if (old && i >= P_LEVEL) continue;	/* it has none */
 			const int ploc = old && k[i].code == g_ploc, wide = old && k[i].code == g_wide; VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, ploc ? sizeof(g_ploc_old) : wide ? sizeof(g_wide_old) : k[i].bytes, ploc ? g_ploc_old : wide ? g_wide_old : k[i].code }; VkShaderModule m = VK_NULL_HANDLE;
 			uint32_t v[2] = { x->wave, k[i].mode }; VkSpecializationMapEntry e[2] = { { 0, 0, 4 }, { 1, 4, 4 } }; VkSpecializationInfo si = { 2, e, 8, v };
 			VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rq = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, NULL, x->wave };
@@ -273,12 +273,16 @@ static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommand
 	PASS(P_ROOT) run(d, c, &b[i].p, 1);
 	DONE(P_ROOT);
 	if (small) { PASS(P_WIDE) if (b[i].p.n && !b[i].levels) run(d, c, &b[i].p, GROUPS(b[i].p.n) < waves ? GROUPS(b[i].p.n) : waves); }
+	/* The levels take turns with two pipelines of the same shader, and only a barrier in front of an indirect dispatch says so. With one pipeline the first dispatch behind such a barrier did
+	 * nothing, wrote somewhere else or lost the GPU (863.1 on the 660, 2026-12-30, without this layer too). That needs a big shader (a test: 3,768 instructions right, 3,868 wrong; this one has
+	 * 3,757) and an odd number of dispatches before. It looks like the fault of the chip that Mesa works around in tu_dispatch (emit_instrlen_workaround): code that does not fit into the
+	 * instruction memory, 2,032 of them, and the wrong one of two sets of registers */
 	for (uint32_t l = 0; l < deep; l++) {
-		PASS(P_LEVEL) if (l < b[i].levels) {
+		PASS(l & 1 ? P_LEVEL2 : P_LEVEL) if (l < b[i].levels) {
 			push *p = &b[i].p; p->shift = l; if (l < 3) { run(d, c, p, GROUPS(1u << 3 * l)); continue; }
 			const accel *t = ACCEL(info[i].dstAccelerationStructure); d->CmdPushConstants(c, x->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(*p), p); d->CmdDispatchIndirect(c, t->buf, t->off + 80 + 16 * (l & 1));
 		}
-		barrier_to(d, c, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+		if (l + 1 < deep && l + 1 >= 3) barrier_to(d, c, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT); else barrier(d, c);
 	}
 	if (deep) { PASS(P_WIDE) if (b[i].levels) { b[i].p.shift = b[i].levels; run(d, c, &b[i].p, 1); } }
 	AS_MARK(c, P_WIDE);
