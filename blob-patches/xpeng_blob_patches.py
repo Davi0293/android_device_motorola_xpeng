@@ -233,6 +233,38 @@ def vk863_gs_pc_cntl6(b: bytearray) -> None:
         b[off:off + len(new)] = new
 
 
+# ---- vk863-vtx-order: rebuild the vertex attribute list for a new shader in Adreno 863.1 (vulkan.adreno.so)
+# With VK_DYNAMIC_STATE_VERTEX_INPUT_EXT the driver keeps VFD_DECODE (0xa090..) in a per-command-buffer copy (+0xe10), in
+# the order in which the bound vertex shader lists its inputs; VFD_DEST_CNTL (0xa0d0..) comes from the pipeline in the same
+# order. ValidateDraw (+0x28450c) builds that copy again only when dirty bit 12 is set (vkCmdSetVertexInputEXT with other
+# contents), not when another pipeline was bound (bit 3, +0x2efde8). Two shaders with the same vertex input state but
+# another input order, or reading other parts of it, then get each other's attributes. The shader object path in the same
+# driver (+0x2ebd14) tests both: bit 12 and its own "shader changed" bit 51.
+# Seen in Super Mario Odyssey (Cascade Kingdom, two-Chain-Chomp arena): grass lists its inputs 0,2,1,3,4 and the sand pit
+# drawn next 0,1,2,3,4, so the pit took its normal (0, 1, 0) for its colour and turned neon green.
+# The count is already in [sp, #0x98] (+0x284360), so its two loads make room for the second test:
+#   tbnz w17, #12, +8; tbz w17, #3, 0x28493c (keep the list); ldr w5, [sp, #0x98]
+# Verified on A660: tools vtxorder (one vertex input state, 576 shader pairs) 290 wrong -> 0.
+VK863_GS_PC_CNTL6_SHA256 = '35752438a70ee0cf33eeeb6c6cca31e7ac23b354ed58077fa36c7b0565e38a5b'
+VK863_VTX_ORDER_SITES = (
+    ('validate_draw', 0x28450c, '91216036d84640f905f341b9', '5100603771211836e59b40b9'),
+)
+
+
+def vk863_vtx_order(b: bytearray) -> None:
+    h = sha256(b).hexdigest()
+    if h not in (VK863_SHA256, VK863_ZCLAMP_SHA256, VK863_LRZ_FLUSH_SHA256, VK863_GS_PC_CNTL6_SHA256):
+        raise ValueError(f'vk863-vtx-order: input sha256 {h} is not the 863.1 arm64 vulkan.adreno.so')
+    for name, off, old_hex, new_hex in VK863_VTX_ORDER_SITES:
+        old, new = bytes.fromhex(old_hex), bytes.fromhex(new_hex)
+        assert len(old) == len(new), name
+        if bytes(b[off:off + len(old)]) != old:
+            raise ValueError(f'vk863-vtx-order: {name} at {off:#x}: original bytes differ')
+    for name, off, old_hex, new_hex in VK863_VTX_ORDER_SITES:
+        new = bytes.fromhex(new_hex)
+        b[off:off + len(new)] = new
+
+
 # ---- wfd-tinyalsa-capture: use built-in WFDMMSourceAudioTinyalsaCapture in arm64 libwfdmmsrc_proprietary.so
 # The 64-bit WFD stack from nothing_phone2 (taro/calcite) hardcodes WFDMMSourceAudioHalCapture (IDevicesFactory@7.0)
 # in AudioSource::ConfigureAudioProxyDevice() (+0x29000..0x29024), while xpeng runs audio@6.0 (audio.primary.lahaina)
@@ -329,6 +361,7 @@ FIXES = {
     'vk863-zclamp': lambda b, f: vk863_zclamp(b),
     'vk863-lrz-flush': lambda b, f: vk863_lrz_flush(b),
     'vk863-gs-pc-cntl6': lambda b, f: vk863_gs_pc_cntl6(b),
+    'vk863-vtx-order': lambda b, f: vk863_vtx_order(b),
     'adreno-utils-align128': lambda b, f: adreno_utils_align128(b),
     'camera-cl-nv12-512': lambda b, f: camera_cl_nv12_512(b, f.split('/')[-1]),
     'qc2-v4l2-ts-underflow': lambda b, f: qc2_v4l2_ts_underflow(b),
