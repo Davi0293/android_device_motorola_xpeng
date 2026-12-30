@@ -3,6 +3,7 @@ get_prop(vendor_init, vendor_modprobe_prop)
 set_prop(vendor_init, vendor_xpeng_thermal_prop)
 get_prop(vendor_init, vendor_xpeng_charging_prop)
 get_prop(vendor_init, vendor_xpeng_torch_prop)
+set_prop(vendor_init, vendor_xpeng_xpvk_prop)
 # bypass charging: the mmi_charger node
 allow vendor_init vendor_sysfs_battery_supply:file { write open getattr };
 # RT tasks' default uclamp.min (init.xpeng.power.rc)

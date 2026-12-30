@@ -651,11 +651,24 @@ done:
  * combinations of the original clip-space vertices, so depth and every attribute keep the plane of the original
  * triangle (perspective-correct ones with clip-space weights, noperspective ones with window-space weights, flat ones
  * from the provoking vertex). Degenerate triangles, ones crossing w = 0 and ones whose plane's horizon is within a
- * pixel of them are drawn as they are. The fragment shader is not changed. */
+ * pixel of them are drawn as they are.
+ * Where the fragment shader can be changed (one sample, cons_fs) this is better (2026-12-24, probe touch):
+ *   - The A660 runs a geometry shader once per point it may send, so six points cost six runs (extbench touch: 5.4 ms,
+ *     4.0 ms with three). The triangle goes out with its uncut tips, and the fragment shader drops the pixels outside the
+ *     box around the triangle: what lies within the moved edges and that box is exactly what the pixel square touches.
+ *     (Clip distances instead: 140 ms, the A660 cuts very slowly.) A shader that asks for early tests, with depth or
+ *     stencil writes, keeps the hexagon: they would come before the box.
+ *   - Points of a triangle under strong perspective can lie past the horizon of its plane, where there is no clip-space
+ *     point: a third of such pixels had wrong inputs. So all points go out in window space (w = 1), perspective inputs
+ *     divided by w, which is linear there; the fragment shader divides what it loads by the 1/w it gets with them.
+ *   - The depth of a steep triangle leaves 0..1 between its edge and the moved one, and clipping took those pixels: the
+ *     variant does not clip, the fragment shader drops pixels before the near and behind the far plane, only for
+ *     triangles that reach past one. The hexagon has its points' depth held within 0..1 instead.
+ * Triangles that would be culled are dropped first. */
 enum {
 	OpExtInstImport = 11, OpExtInst = 12, OpFNegate = 127, OpFAdd = 129, OpFSub = 131, OpFMul = 133, OpFDiv = 136,
 	OpVectorTimesScalar = 142, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpFConvert = 115, OpFOrdGreaterThan = 186,
-	OpFOrdLessThan = 184, OpLogicalAnd = 167, OpLogicalOr = 166, OpSelectionMerge = 247, OpBranch = 249,
+	OpFOrdLessThan = 184, OpBranchConditional = 250, OpFOrdGreaterThanEqual = 190, OpLogicalAnd = 167, OpLogicalOr = 166, OpSelectionMerge = 247, OpBranch = 249,
 	GlslFAbs = 4, GlslSqrt = 31, GlslFMax = 40,
 };
 
@@ -723,7 +736,7 @@ static int has_f16(const mod *m)
 }
 
 static int make_cons_gs(const mod *fm, const fsinfo *fi, const vsinfo *vi, const float *vp, float extra, int prov_last,
-			uint32_t **out, size_t *outn)
+			int box_loc, int ext_loc, int clip, int cull, uint32_t **out, size_t *outn)
 {
 	gsb g; memset(&g, 0, sizeof(g)); g.next = 1; g.src = fm;
 	g.map = calloc(fm->bound, sizeof(uint32_t));
@@ -768,6 +781,10 @@ static int make_cons_gs(const mod *fm, const fsinfo *fi, const vsinfo *vi, const
 		uout[j] = gvar(&g, t, ScOutput); deco_io(&g, uout[j], f, f->loc, 1);
 		iface[ni++] = uin[j]; iface[ni++] = uout[j];
 	}
+	uint32_t box = 0, ext = 0, v3 = gtype(&g, OpTypeVector, f32, 3, 0);	/* ext: how far in front of the near and the far plane, 1/w */
+	if (box_loc >= 0) { box = gvar(&g, v4, ScOutput); EMIT(&g.dec, OpDecorate, box, DecLocation, (uint32_t)box_loc); EMIT(&g.dec, OpDecorate, box, DecFlat); iface[ni++] = box; }
+	if (ext_loc >= 0) { ext = gvar(&g, v3, ScOutput); EMIT(&g.dec, OpDecorate, ext, DecLocation, (uint32_t)ext_loc); iface[ni++] = ext; }
+	int win = box || ext;	/* points in window space */
 	uint32_t c_hx = gconst_f(&g, vp[2] * 0.5f), c_hy = gconst_f(&g, vp[3] * 0.5f);
 	uint32_t c_ox = gconst_f(&g, vp[0] + vp[2] * 0.5f), c_oy = gconst_f(&g, vp[1] + vp[3] * 0.5f);
 	/* 1/64 px more than the exact reach: pixels touching an edge or corner within the rasterizer's snapping */
@@ -800,6 +817,11 @@ static int make_cons_gs(const mod *fm, const fsinfo *fi, const vsinfo *vi, const
 	uint32_t sg = fsel(&X, fcmp(&X, OpFOrdGreaterThan, area, c_zero), c_one, fneg(&X, c_one));
 	uint32_t ok = land(&X, fcmp(&X, OpFOrdGreaterThan, fext(&X, GlslFAbs, area), c_epsa),
 			   land(&X, fcmp(&X, OpFOrdGreaterThan, w[0], c_eps), land(&X, fcmp(&X, OpFOrdGreaterThan, w[1], c_eps), fcmp(&X, OpFOrdGreaterThan, w[2], c_eps))));
+	if (cull) {	/* the side the pipeline does not draw */
+		uint32_t gone = land(&X, ok, fcmp(&X, cull > 0 ? OpFOrdGreaterThan : OpFOrdLessThan, area, c_zero)), l0 = g.next++, l1 = g.next++;
+		EMIT(b, OpSelectionMerge, l1, 0); EMIT(b, OpBranchConditional, gone, l0, l1);
+		EMIT(b, OpLabel, l0); { uint32_t rh = (1u << 16) | OpReturn; put(b, &rh, 1); } EMIT(b, OpLabel, l1);
+	}
 	/* moved edges k: from vertex k to k+1, n.p = bk */
 	uint32_t nx[3], ny[3], bb[3];
 	for (int k = 0; k < 3; k++) {
@@ -823,6 +845,10 @@ static int make_cons_gs(const mod *fm, const fsinfo *fi, const vsinfo *vi, const
 		uint32_t qx = DIV(SUB(MUL(bb[p], ny[v]), MUL(ny[p], bb[v])), det);
 		uint32_t qy = DIV(SUB(MUL(nx[p], bb[v]), MUL(bb[p], nx[v])), det);
 		uint32_t dx = SUB(qx, sx[v]), dy = SUB(qy, sy[v]);
+		if (box) {	/* a tip farther than 65536 px (corners under 0.001 degrees): drawn as it is */
+			ok = land(&X, ok, fcmp(&X, OpFOrdLessThan, fext2(&X, GlslFMax, fext(&X, GlslFAbs, dx), fext(&X, GlslFAbs, dy)), gconst_f(&g, 65536.0f)));
+			px6[v] = qx; py6[v] = qy; continue;
+		}
 		uint32_t dist = fext(&X, GlslSqrt, ADD(MUL(dx, dx), MUL(dy, dy)));
 		uint32_t cut = fcmp(&X, OpFOrdGreaterThan, dist, c_r);
 		uint32_t id = DIV(c_one, fext2(&X, GlslFMax, dist, c_epsa)), bx = MUL(dx, id), by = MUL(dy, id);
@@ -835,21 +861,28 @@ static int make_cons_gs(const mod *fm, const fsinfo *fi, const vsinfo *vi, const
 			px6[2 * v + h] = fsel(&X, cut, cx, qx); py6[2 * v + h] = fsel(&X, cut, cy, qy);
 		}
 	}
+	int np = box ? 3 : 6;
 	/* weights of each point: window-space (noperspective) and clip-space (perspective, needs the point in front) */
+	uint32_t iw[3]; for (int k = 0; k < 3; k++) iw[k] = DIV(c_one, w[k]);
 	uint32_t ia = DIV(c_one, area), lr[6][3], mr[6][3], Sr[6];
-	for (int j = 0; j < 6; j++) {
+	for (int j = 0; j < np; j++) {
 		uint32_t ax = SUB(sx[1], px6[j]), ay = SUB(sy[1], py6[j]), bx = SUB(sx[2], px6[j]), by = SUB(sy[2], py6[j]), cx = SUB(sx[0], px6[j]), cy = SUB(sy[0], py6[j]);
 		lr[j][0] = MUL(SUB(MUL(ax, by), MUL(ay, bx)), ia); lr[j][1] = MUL(SUB(MUL(bx, cy), MUL(by, cx)), ia);
 		lr[j][2] = SUB(SUB(c_one, lr[j][0]), lr[j][1]);
-		for (int k = 0; k < 3; k++) mr[j][k] = DIV(lr[j][k], w[k]);
+		for (int k = 0; k < 3; k++) mr[j][k] = MUL(lr[j][k], iw[k]);
+		if (win) continue;
 		Sr[j] = ADD(ADD(mr[j][0], mr[j][1]), mr[j][2]);
 	}
 	/* not ok (degenerate, crossing w = 0): the triangle as it is. A point past the horizon of the triangle's plane
 	 * (thin triangles under strong perspective) has no clip-space form with w > 0: it goes out in window space with
 	 * w = 1 and the screen-linear depth, its attributes from the window-space weights */
 	uint32_t mu[6][3], la[6][3], mu16[6][3], front[6], zn[3];
-	for (int k = 0; k < 3; k++) zn[k] = DIV(xtr(&X, f32, c[k], 2), w[k]);
-	for (int j = 0; j < 6; j++) {
+	for (int k = 0; k < 3; k++) zn[k] = MUL(xtr(&X, f32, c[k], 2), iw[k]);
+	for (int j = 0; j < np; j++) {
+		if (win) {	/* mu: over w */
+			for (int k = 0; k < 3; k++) { uint32_t e = k == (box ? j : j / 2) ? c_one : c_zero; la[j][k] = fsel(&X, ok, lr[j][k], e); mu[j][k] = fsel(&X, ok, mr[j][k], e); }
+			continue;
+		}
 		front[j] = land(&X, ok, fcmp(&X, OpFOrdGreaterThan, Sr[j], c_epsa));
 		for (int k = 0; k < 3; k++) {
 			uint32_t e = k == j / 2 ? c_one : c_zero;
@@ -867,19 +900,30 @@ static int make_cons_gs(const mod *fm, const fsinfo *fi, const vsinfo *vi, const
 	int prov = prov_last ? 2 : 0;
 	/* the convex polygon as a strip: P0 P1 P5 P2 P4 P3 (cut-free corners give empty triangles) */
 	static const int order[6] = { 0, 1, 5, 2, 4, 3 };
-	for (int oi = 0; oi < 6; oi++) {
-		int v = order[oi];
-		uint32_t r = 0;
-		for (int k = 0; k < 3; k++) {
+	uint32_t boxv = 0, inside = 0;
+	for (int k = 0; k < 3 && win && clip; k++) {	/* nothing of the triangle itself is to be clipped */
+		uint32_t z = xtr(&X, f32, c[k], 2), t = land(&X, fcmp(&X, OpFOrdGreaterThanEqual, z, c_zero), fcmp(&X, OpFOrdGreaterThanEqual, w[k], z));
+		inside = inside ? land(&X, inside, t) : t;
+	}
+	if (box) {
+		uint32_t mm[4], reach = ADD(c_half, c_ext), big = gconst_f(&g, 1e9f), nbig = gconst_f(&g, -1e9f);
+		for (int q = 0; q < 4; q++) { const uint32_t *t = q & 1 ? sy : sx; uint32_t fn = q < 2 ? 37 : 40, e = fext2(&X, fn, fext2(&X, fn, t[0], t[1]), t[2]); mm[q] = fsel(&X, ok, q < 2 ? SUB(e, reach) : ADD(e, reach), q < 2 ? nbig : big); }	/* FMin, FMax */
+		boxv = g.next++; EMIT(b, OpCompositeConstruct, v4, boxv, mm[0], mm[1], mm[2], mm[3]);
+	}
+	for (int oi = 0; oi < np; oi++) {
+		int v = box ? oi : order[oi];
+		uint32_t r = win ? c[box ? v : v / 2] : 0;
+		for (int k = 0; k < 3 && !win; k++) {
 			uint32_t t = g.next++; EMIT(b, OpVectorTimesScalar, v4, t, c[k], mu[v][k]);
 			if (r) { uint32_t s2 = g.next++; EMIT(b, OpFAdd, v4, s2, r, t); r = s2; } else r = t;
 		}
 		{	/* past the horizon: window-space position */
 			uint32_t wxn = DIV(SUB(px6[v], c_ox), c_hx), wyn = DIV(SUB(py6[v], c_oy), c_hy);
 			uint32_t wz = ADD(ADD(MUL(zn[0], la[v][0]), MUL(zn[1], la[v][1])), MUL(zn[2], la[v][2]));
+			if (inside && !box) wz = fsel(&X, inside, fext2(&X, GlslFMax, fext2(&X, 37, wz, c_one), c_zero), wz);
 			uint32_t wp = g.next++; EMIT(b, OpCompositeConstruct, v4, wp, wxn, wyn, wz, c_one);
-			uint32_t fr = g.next++; EMIT(b, OpCompositeConstruct, gtype(&g, OpTypeVector, bt, 4, 0), fr, front[v], front[v], front[v], front[v]);
-			uint32_t sel = g.next++; EMIT(b, OpSelect, v4, sel, fr, r, wp);
+			uint32_t fr = 0; if (!win) { fr = g.next++; EMIT(b, OpCompositeConstruct, gtype(&g, OpTypeVector, bt, 4, 0), fr, front[v], front[v], front[v], front[v]); }
+			uint32_t sel = g.next++; if (win) sel = wp; else EMIT(b, OpSelect, v4, sel, fr, r, wp);
 			/* not ok at all: the original vertex (mu = e, and r is that) */
 			uint32_t okv = g.next++; EMIT(b, OpCompositeConstruct, gtype(&g, OpTypeVector, bt, 4, 0), okv, ok, ok, ok, ok);
 			uint32_t sel2 = g.next++; EMIT(b, OpSelect, v4, sel2, okv, sel, r);
@@ -896,11 +940,17 @@ static int make_cons_gs(const mod *fm, const fsinfo *fi, const vsinfo *vi, const
 			}
 		}
 		if (prim_in) { uint32_t l = g.next++; EMIT(b, OpLoad, i32, l, prim_in); EMIT(b, OpStore, prim_out, l); }
+		if (box) EMIT(b, OpStore, box, boxv);
+		if (ext) {
+			uint32_t e = g.next++, z = xtr(&X, f32, r, 2), n = c_one, fa = c_one;
+			if (box && clip) { n = fsel(&X, inside, c_one, z); fa = fsel(&X, inside, c_one, SUB(xtr(&X, f32, r, 3), z)); }
+			EMIT(b, OpCompositeConstruct, v3, e, n, fa, ADD(ADD(mu[v][0], mu[v][1]), mu[v][2])); EMIT(b, OpStore, ext, e);
+		}
 		for (int j = 0; j < fi->nin; j++) {
 			if (!uin[j]) continue;
 			const fin *f = &fi->in[j];
 			const uint32_t *ww = f->noper ? la[v] : mu[v];
-			uint32_t val = lerp3(&g, b, f->type, ua[j], ww, f16 && !f->noper ? mu16[v] : NULL, prov, f->flat, 0);
+			uint32_t val = lerp3(&g, b, f->type, ua[j], ww, f16 && !f->noper && !win ? mu16[v] : NULL, prov, f->flat, 0);
 			EMIT(b, OpStore, uout[j], val);
 		}
 		uint32_t h = (1u << 16) | OpEmitVertex; put(b, &h, 1);
@@ -930,7 +980,7 @@ static int make_cons_gs(const mod *fm, const fsinfo *fi, const vsinfo *vi, const
 	EMIT(&g.hdr, OpExecutionMode, main_id, 22);
 	EMIT(&g.hdr, OpExecutionMode, main_id, 0, 1);
 	EMIT(&g.hdr, OpExecutionMode, main_id, 29);
-	EMIT(&g.hdr, OpExecutionMode, main_id, 26, 6);
+	EMIT(&g.hdr, OpExecutionMode, main_id, 26, (uint32_t)np);
 
 	ob o = { 0 };
 	uint32_t hd[5] = { 0x07230203, 0x00010000, 0, g.next, 0 };
@@ -944,9 +994,124 @@ static int make_cons_gs(const mod *fm, const fsinfo *fi, const vsinfo *vi, const
 	return 0;
 }
 
-int xpvk_conservative(const uint32_t *vs, size_t vsn, const char *vs_entry, const uint32_t *fs, size_t fsn, const char *fs_entry,
-		      const float *viewport, float extra, int prov_last, uint32_t **gs_out, size_t *gs_outn)
+/* The fragment shader for points in window space. *box_loc >= 0: with a new entry point where pixels outside the box of
+ * that input (and, with clip, outside the depth range) end, the others call the old one; those whose neighbours may need
+ * them for derivatives go on as helpers. *ext_loc >= 0: perspective inputs come divided by w, their loads are followed by
+ * the division by the 1/w in that input. early: depth or stencil may be 1 tested, 2 written before a shader that asks for it. -1: a shader this is not possible or not the same for */
+static int cons_fs(const mod *m, const fsinfo *fi, uint32_t loc, int clip, int early, int *box_loc, int *ext_loc, uint32_t **out, size_t *outn)
 {
+	enum { Smooth = 1, Coord = 2, CoordV = 4 };	/* a pointer into a perspective input; into gl_FragCoord; its value */
+	const uint32_t *w = m->w; uint32_t next = m->bound, eps = 0, f32 = 0, v4 = 0, bt = 0, fc = 0; int quad = 0, has_cap = 0, has_ext = 0, r = -1;
+	uint8_t *is = calloc(m->bound, 1); if (!is) return -1;
+	ob o = { 0 }, dec = { 0 }, glob = { 0 }, f = { 0 }; int persp = 0, kill = 1; *box_loc = *ext_loc = -1;
+	for (int j = 0; j < fi->nin; j++) {
+		const fin *x = &fi->in[j];
+		if (x->builtin == 15) { fc = x->var; is[fc] = Coord; continue; }
+		if (x->builtin >= 0) continue;
+		if (x->member_builtin || x->member_loc_end || x->loc < 0) goto out;
+		if (!x->flat && !x->noper) { is[x->var] = Smooth; persp = 1; }
+	}
+	for (size_t i = 5; i < m->n; i += w[i] >> 16) {
+		uint32_t op = w[i] & 0xffff, wc = w[i] >> 16;
+#define IS(k) (w[i + (k)] < m->bound ? is[w[i + (k)]] : 0)
+		switch (op) {
+		case OpEntryPoint: eps++; break;
+		case OpExecutionMode: { uint32_t e = w[i + 2]; if (e == 6) goto out; if ((e == 9 && early > 1) || e == 4446 || (e >= 5366 && e <= 5371)) kill = 0; break; }	/* PixelCenterInteger; early tests, post-depth coverage, interlock: they come before the box */
+		case OpCapability: has_cap |= w[i + 1] == 5379; break;
+		case OpExtension: has_ext |= !strcmp((const char *)(w + i + 1), "SPV_EXT_demote_to_helper_invocation"); break;
+		case OpTypeBool: bt = w[i + 1]; break;
+		case OpTypeFloat: if (w[i + 2] == 32) f32 = w[i + 1]; break;
+		case OpTypeVector: if (f32 && w[i + 2] == f32 && w[i + 3] == 4) v4 = w[i + 1]; break;
+		case OpAccessChain: case OpInBoundsAccessChain:
+			if (IS(3) & Coord && (wc != 5 || !m->def[w[i + 4]] || const_val(m, w[i + 4]) > 2)) goto out;
+			if (IS(3) == Smooth) is[w[i + 2]] = Smooth;
+			break;
+		case OpLoad: {
+			if (IS(3) == Coord) is[w[i + 2]] = CoordV;
+			if (IS(3) != Smooth) break;
+			const uint32_t *t = W(m, w[i + 1]); uint32_t to = t[0] & 0xffff;
+			if (to == OpTypeMatrix) { t = W(m, t[2]); to = t[0] & 0xffff; }
+			if (!(w[i + 1] == f32 || (to == OpTypeVector && t[2] == f32))) goto out;
+			break;
+		}
+		/* w of gl_FragCoord is 1 now: only shaders that take the other three */
+		case OpCompositeExtract: if (IS(3) == CoordV && (wc != 5 || w[i + 4] > 2)) goto out; break;
+		case 79: if (IS(3) == CoordV || IS(4) == CoordV) for (uint32_t k = 5; k < wc; k++) if ((w[i + k] & 3) == 3) goto out; break;	/* OpVectorShuffle */
+		case OpDecorate: case OpMemberDecorate: case 5: case 6: case OpVariable: case OpConstant: case OpLine: break;
+		default:
+			if (i >= m->first_fn && op != OpLabel && op != OpBranch && op != OpFunction)
+				for (uint32_t k = 1; k < wc; k++) if (IS(k)) goto out;	/* any other use (or a literal that looks like one) */
+		}
+#undef IS
+		quad |= op == 87 || op == 89 || op == 91 || op == 93 || op == 105 || (op >= 207 && op <= 215) || op == 305 || op == 307 || op == 309 || op == 311 || (op >= 333 && op <= 366) || (op >= 4480 && op <= 4500);
+	}
+	const uint32_t *fn = NULL;
+	for (size_t i = m->first_fn; i < m->n; i += w[i] >> 16) if ((w[i] & 0xffff) == OpFunction && w[i + 2] == m->main_id) fn = w + i;
+	if (eps != 1 || !fn || (!kill && !persp)) goto out;
+	if (kill) *box_loc = loc++; else quad = 0;
+	if (persp || (kill && clip)) *ext_loc = loc;
+	uint32_t nmain = next++, box = 0, pt = next++, newfc = 0, ext = 0, one = 0, zero = 0, v3 = 0, h;
+	if (!bt) { bt = next++; EMIT(&glob, OpTypeBool, bt); }
+	if (!f32) { f32 = next++; EMIT(&glob, OpTypeFloat, f32, 32); }
+	if (!v4) { v4 = next++; EMIT(&glob, OpTypeVector, v4, f32, 4); }
+	for (size_t i = 5; i < m->first_fn; i += w[i] >> 16) if ((w[i] & 0xffff) == OpTypeVector && w[i + 2] == f32 && w[i + 3] == 3) v3 = w[i + 1];
+	EMIT(&glob, OpTypePointer, pt, ScInput, v4);
+	if (kill) { box = next++; EMIT(&glob, OpVariable, pt, box, ScInput); EMIT(&dec, OpDecorate, box, DecLocation, (uint32_t)*box_loc); EMIT(&dec, OpDecorate, box, DecFlat); }
+	if (!fc && kill) { fc = newfc = next++; EMIT(&glob, OpVariable, pt, fc, ScInput); EMIT(&dec, OpDecorate, fc, DecBuiltIn, 15); }
+	if (*ext_loc >= 0) {
+		uint32_t pf = next++, k1; float v1 = 1; memcpy(&k1, &v1, 4); if (!v3) { v3 = next++; EMIT(&glob, OpTypeVector, v3, f32, 3); }
+		ext = next++; one = next++; zero = next++; EMIT(&glob, OpTypePointer, pf, ScInput, v3); EMIT(&glob, OpVariable, pf, ext, ScInput); EMIT(&glob, OpConstant, f32, one, k1); EMIT(&glob, OpConstant, f32, zero, 0); EMIT(&dec, OpDecorate, ext, DecLocation, (uint32_t)*ext_loc);
+	}
+	if (kill) {
+	uint32_t l0 = next++, lk = next++, lm = next++, p = next++, bx = next++, c = 0;
+	EMIT(&f, OpFunction, fn[1], nmain, 0, fn[4]); EMIT(&f, OpLabel, l0); EMIT(&f, OpLoad, v4, p, fc); EMIT(&f, OpLoad, v4, bx, box);
+	for (uint32_t k = 0; k < 4; k++) {
+		uint32_t a = next++, e = next++, t = next++;
+		EMIT(&f, OpCompositeExtract, f32, a, p, k & 1); EMIT(&f, OpCompositeExtract, f32, e, bx, k); EMIT(&f, k < 2 ? OpFOrdLessThan : OpFOrdGreaterThan, bt, t, a, e);
+		if (c) { uint32_t q = next++; EMIT(&f, OpLogicalOr, bt, q, c, t); c = q; } else c = t;
+	}
+	if (clip) {
+		uint32_t e = next++; EMIT(&f, OpLoad, v3, e, ext);
+		for (uint32_t k = 0; k < 2; k++) { uint32_t a = next++, t = next++, q = next++; EMIT(&f, OpCompositeExtract, f32, a, e, k); EMIT(&f, OpFOrdLessThan, bt, t, a, zero); EMIT(&f, OpLogicalOr, bt, q, c, t); c = q; }
+	}
+	EMIT(&f, OpSelectionMerge, lm, 0); EMIT(&f, OpBranchConditional, c, lk, lm); EMIT(&f, OpLabel, lk);
+	h = (1u << 16) | (quad ? 5380 : 252); put(&f, &h, 1); if (quad) EMIT(&f, OpBranch, lm);	/* OpDemoteToHelperInvocation, OpKill */
+	EMIT(&f, OpLabel, lm); EMIT(&f, OpFunctionCall, fn[1], next, m->main_id); next++;
+	h = (1u << 16) | OpReturn; put(&f, &h, 1); h = (1u << 16) | OpFunctionEnd; put(&f, &h, 1);
+	} else nmain = m->main_id;
+
+	put(&o, w, 5); int caps = 0;
+	for (size_t i = 5; i < m->n;) {
+		uint32_t op = w[i] & 0xffff, wc = w[i] >> 16;
+		if (!caps && op != OpCapability) {
+			caps = 1; if (quad && !has_cap) EMIT(&o, OpCapability, 5379);
+			if (quad && !has_ext) { char nm[36] = "SPV_EXT_demote_to_helper_invocation"; uint32_t x[9]; memcpy(x, nm, 36); h = (10u << 16) | OpExtension; put(&o, &h, 1); put(&o, x, 9); }
+		}
+		if (i == m->first_decl) put(&o, dec.w, dec.n);
+		if (i == m->first_fn) put(&o, glob.w, glob.n);
+		if (i == m->ep) {
+			uint32_t add[3], k = 0; if (box) add[k++] = box; if (newfc) add[k++] = newfc; if (ext) add[k++] = ext; h = (wc + k) << 16 | OpEntryPoint;
+			put(&o, &h, 1); put(&o, w + i + 1, 1); put(&o, &nmain, 1); put(&o, w + i + 3, wc - 3); put(&o, add, k);
+		} else if (op == OpExecutionMode && w[i + 2] == 9 && kill && !early) { ;	/* or the box would come too late for sample counts */
+		} else if ((op == OpExecutionMode || op == 331) && w[i + 1] == m->main_id) { put(&o, w + i, 1); put(&o, &nmain, 1); put(&o, w + i + 2, wc - 2); }
+		else if (op == OpLoad && w[i + 3] < m->bound && is[w[i + 3]] == Smooth) {
+			uint32_t a = next++, x = next++, q = next++, s = next++, to = W(m, w[i + 1])[0] & 0xffff;
+			put(&o, w + i, 2); put(&o, &a, 1); put(&o, w + i + 3, wc - 3); EMIT(&o, OpLoad, v3, x, ext); EMIT(&o, OpCompositeExtract, f32, q, x, 2); EMIT(&o, OpFDiv, f32, s, one, q);
+			EMIT(&o, to == OpTypeMatrix ? 143 : to == OpTypeVector ? OpVectorTimesScalar : OpFMul, w[i + 1], w[i + 2], a, s);
+		} else put(&o, w + i, wc);
+		i += wc;
+	}
+	put(&o, f.w, f.n);
+	if (!(o.bad || dec.bad || glob.bad || f.bad)) { o.w[3] = next; *out = o.w; *outn = o.n; o.w = NULL; r = 0; }
+out:
+	free(o.w); free(dec.w); free(glob.w); free(f.w); free(is);
+	return r;
+}
+
+int xpvk_conservative(const uint32_t *vs, size_t vsn, const char *vs_entry, const uint32_t *fs, size_t fsn, const char *fs_entry,
+		      const float *viewport, float extra, int prov_last, int change_fs, int early, int cull, int *clip, uint32_t **gs_out, size_t *gs_outn, uint32_t **fs_out, size_t *fs_outn)
+{
+	*fs_out = NULL;
 	mod vm, fm; int r = -1;
 	memset(&vm, 0, sizeof(vm)); memset(&fm, 0, sizeof(fm));
 	fsinfo *fi = calloc(1, sizeof(*fi));
@@ -956,7 +1121,9 @@ int xpvk_conservative(const uint32_t *vs, size_t vsn, const char *vs_entry, cons
 	if (vi.bad || vi.clip > 6 || vi.cull > 6) goto done;
 	scan_inputs(&fm, fi);
 	if (fi->npv || fi->bary >= 0 || fi->bary_np >= 0) goto done;
-	if (make_cons_gs(&fm, fi, &vi, viewport, extra, prov_last, gs_out, gs_outn)) goto done;
+	int box = -1, ext = -1; if (!change_fs || fi->base >= 28 || cons_fs(&fm, fi, fi->base, *clip, early, &box, &ext, fs_out, fs_outn)) box = ext = -1;
+	int c = *clip; if (box < 0) *clip = 0;
+	if (make_cons_gs(&fm, fi, &vi, viewport, extra, prov_last, box, ext, c, cull, gs_out, gs_outn)) { free(*fs_out); *fs_out = NULL; goto done; }
 	r = 0;
 done:
 	free(vm.def); free(fm.def); free(fi);

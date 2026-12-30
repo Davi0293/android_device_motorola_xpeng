@@ -3,16 +3,17 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include "spv_caps.h"
 
 enum {
 	SpvOpName = 5, SpvOpMemberName = 6, SpvOpExtension = 10, SpvOpCapability = 17, SpvOpEntryPoint = 15,
 	SpvOpTypeVoid = 19, SpvOpTypeBool = 20, SpvOpTypeInt = 21, SpvOpTypeFloat = 22, SpvOpTypeVector = 23,
 	SpvOpTypeMatrix = 24, SpvOpTypeImage = 25, SpvOpTypeArray = 28, SpvOpTypeRuntimeArray = 29, SpvOpTypeStruct = 30,
-	SpvOpTypePointer = 32, SpvOpTypeFunction = 33, SpvOpTypeForwardPointer = 39, SpvOpConstant = 43,
+	SpvOpTypePointer = 32, SpvOpTypeFunction = 33, SpvOpTypeForwardPointer = 39, SpvOpConstant = 43, SpvOpConstantComposite = 44, SpvOpConstantNull = 46,
 	SpvOpFunction = 54, SpvOpFunctionParameter = 55, SpvOpVariable = 59, SpvOpLoad = 61, SpvOpStore = 62,
 	SpvOpCopyMemory = 63, SpvOpAccessChain = 65, SpvOpInBoundsAccessChain = 66, SpvOpPtrAccessChain = 67,
 	SpvOpDecorate = 71, SpvOpMemberDecorate = 72, SpvOpCompositeConstruct = 80, SpvOpCompositeExtract = 81,
-	SpvOpCopyObject = 83, SpvOpUConvert = 113, SpvOpSConvert = 114, SpvOpBitcast = 124, SpvOpIAdd = 128,
+	SpvOpCopyObject = 83, SpvOpUConvert = 113, SpvOpSConvert = 114, SpvOpBitcast = 124, SpvOpIAdd = 128, SpvOpISub = 130,
 	SpvOpIMul = 132, SpvOpShiftRightLogical = 194, SpvOpShiftLeftLogical = 196, SpvOpBitwiseOr = 197,
 	SpvOpBitwiseAnd = 199, SpvOpNot = 200, SpvOpAtomicAnd = 240, SpvOpAtomicOr = 241, SpvOpLabel = 248,
 	SpvOpDecorateId = 332, SpvOpCopyLogical = 400, SpvOpExecutionMode = 16, SpvOpExecutionModeId = 331,
@@ -30,6 +31,7 @@ typedef struct {
 
 typedef struct {
 	uint32_t hdr[5];
+	uint32_t *buf;	/* the code; ins point into it */
 	spv_inst *ins; int nins, cap;
 	int *def;	/* id -> instruction index (-1) */
 	uint32_t def_cap;
@@ -58,7 +60,7 @@ void spv_buf_free(spv_buf *b);
 typedef struct {
 	spv_buf *repl;	/* per instruction, NULL entries keep the original */
 	char *drop;	/* per instruction: 1 = drop */
-	spv_buf globals, annots, caps;
+	spv_buf globals, annots, caps, early;	/* early: before the module's own types */
 	uint32_t iface[64]; int niface;
 } spv_edit;
 
@@ -73,4 +75,13 @@ uint32_t spv_const_u32(spv_mod *m, spv_edit *e, uint32_t v);
 
 /* Passes. Each returns 1 if it changed the module (out/outn set, malloc'd), 0 if nothing to do, <0 on error. */
 int xpvk_lower_8bit(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_atomic64(const uint32_t *code, size_t nwords, uint64_t locks, uint32_t **out, size_t *outn);	/* spv_at64.c */
+int xpvk_lower_small(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
 int xpvk_strip_hints(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_coord(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_lane(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);	/* spv_lane.c */
+int xpvk_int64(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_matorder(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);
+int xpvk_rq_early(const uint32_t *code, size_t nwords, uint32_t **out, size_t *outn);	/* spv_early.c: before xpvk_ray_query() */
+/* have: a bit per vertex attribute location that is given; other vertex inputs become the constant (0, 0, 0, 1) */
+int xpvk_vattr(const uint32_t *code, size_t nwords, uint64_t have, uint32_t **out, size_t *outn);
