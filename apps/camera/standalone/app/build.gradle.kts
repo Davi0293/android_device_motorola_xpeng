@@ -5,7 +5,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 // camera uses from there, which run inside this app under names of its own. The NPU libraries come from
 // apps/parts/nn-bundle (stage-npu.py); the models stay on the ROM side, /system_ext/etc/xpeng/nn.
 // Environment: XPENG_CAMERA_OUT = build folder, XPENG_CAMERA_KEY = properties file with storeFile, storePassword, keyAlias,
-// XPENG_CAMERA_ICON = res folder with another launcher icon.
+// XPENG_CAMERA_ICON = res folder with another launcher icon, XPENG_CAMERA_PARTS=1: for a ROM that has org.xpeng.parts
+// (AOSPA), so without its services inside.
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -13,11 +14,13 @@ plugins {
 
 val camera = file("../../app/src/main")
 val parts = file("../../../parts")
+val inRom = System.getenv("XPENG_CAMERA_PARTS") == "1"
 System.getenv("XPENG_CAMERA_OUT")?.let { layout.buildDirectory = file(it) }
 
 /** Copies the sources and gives the two providers this app's names (they are strings; the class names stay). */
 abstract class StandaloneSources : DefaultTask() {
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
+    @get:Input abstract val partsInRom: Property<Boolean>
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction fun run() {
@@ -27,7 +30,7 @@ abstract class StandaloneSources : DefaultTask() {
         sources.asFileTree.visit {
             if (isDirectory) return@visit
             val old = file.readText()
-            val new = old.replace("\"org.xpeng.parts.nn\"", "\"org.xpeng.camera.nn\"")
+            val new = if (partsInRom.get()) old else old.replace("\"org.xpeng.parts.nn\"", "\"org.xpeng.camera.nn\"")
                 .replace("\"org.xpeng.parts.torch\"", "\"org.xpeng.camera.torch\"")
                 .replace("\"content://org.xpeng.parts.torch\"", "\"content://org.xpeng.camera.torch\"")
             if (new != old) renamed++
@@ -37,13 +40,15 @@ abstract class StandaloneSources : DefaultTask() {
             // the name in Material 3 1.5 (Gradle); AOSPA's tree has an earlier one
             to.writeText(new.replace("ToggleButtonDefaults.toggleButtonColors(", "ToggleButtonDefaults.colors("))
         }
-        check(renamed == 4) { "expected the provider names in 4 files, found them in $renamed" }
+        val expected = if (partsInRom.get()) 0 else 4
+        check(renamed == expected) { "expected the provider names in $expected files, found them in $renamed" }
     }
 }
 
 val standaloneSources = tasks.register<StandaloneSources>("standaloneSources") {
     sources.from(fileTree(camera.resolve("java")))
-    sources.from(fileTree(parts.resolve("app/src/main/java")) {
+    partsInRom.set(inRom)
+    if (!inRom) sources.from(fileTree(parts.resolve("app/src/main/java")) {
         include("org/xpeng/parts/nn/*.kt", "org/xpeng/parts/TorchProvider.kt", "org/xpeng/parts/TorchStrength.kt",
                 "org/xpeng/parts/SysProp.kt")
     })
@@ -85,7 +90,7 @@ android {
             cmake {
                 // NDK r28 supports up to API 35; nothing newer is needed by the native code
                 arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_PLATFORM=android-35")
-                targets += listOf("xpcam", "xpnn")
+                targets += if (inRom) listOf("xpcam") else listOf("xpcam", "xpnn")
             }
         }
     }
@@ -143,8 +148,10 @@ android {
 
 androidComponents.onVariants { variant ->
     variant.sources.kotlin!!.addGeneratedSourceDirectory(standaloneSources, StandaloneSources::output)
-    variant.sources.jniLibs!!.addGeneratedSourceDirectory(npuLibraries, NpuLibraries::output)
-    variant.sources.manifests.addStaticManifestFile("src-manifest.xml")
+    if (!inRom) {
+        variant.sources.jniLibs!!.addGeneratedSourceDirectory(npuLibraries, NpuLibraries::output)
+        variant.sources.manifests.addStaticManifestFile("src-manifest.xml")
+    }
 }
 
 kotlin {
