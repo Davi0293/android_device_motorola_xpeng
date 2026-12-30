@@ -6,7 +6,9 @@
 //     depth clamp is on, once the driver no longer clamps that range to [0, 1] itself (blob patch vk863-zclamp,
 //     blob-patches/xpeng_blob_patches.py): gl_FragDepth = gl_FragCoord.z with clamp on stores 1.5;
 //   - depth clears (load op, vkCmdClearAttachments) store values outside [0, 1] as they are.
-// So a draw whose viewport depth range leaves [0, 1] uses a variant of its pipeline: depth clamp on, clipping as
+//   - (2026-12-24, probe drange / zraw) with a clamp range that starts below 0 every depth becomes that lower end, so the
+//     patch leaves the lower end at 0: negative depth is stored as 0, by the variants as by the app's own pipelines.
+// So a draw into float depth whose viewport depth range goes above 1 uses a variant of its pipeline: depth clamp on, clipping as
 // the app had it (VkPipelineRasterizationDepthClipStateCreateInfoEXT), and the fragment shader writing
 // gl_FragCoord.z to gl_FragDepth unless it writes depth itself. The variant runs late Z, so it is made (and bound)
 // only when such a viewport is in use; every other draw keeps the app's pipeline. Pipelines that might need a
@@ -37,10 +39,10 @@ static void *dup(struct xp_dru *x, const void *p, size_t n)
 }
 
 /* deep copy of a pNext chain; skip_smci leaves out inline shader module code */
-static const void *chain(struct xp_dru *x, const void *in, int skip_smci)
+static const void *chain_n(struct xp_dru *x, const void *in, int skip_smci, int max)
 {
 	const void *head = NULL; VkBaseOutStructure **tail = (VkBaseOutStructure **)&head;
-	for (const VkBaseInStructure *s = in; s; s = s->pNext) {
+	for (const VkBaseInStructure *s = in; s && max--; s = s->pNext) {
 		size_t sz;
 		switch (s->sType) {
 		case VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO: sz = sizeof(VkPipelineRenderingCreateInfo); break;
@@ -61,7 +63,10 @@ static const void *chain(struct xp_dru *x, const void *in, int skip_smci)
 		case VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR: sz = sizeof(VkPipelineFragmentShadingRateStateCreateInfoKHR); break;
 		case VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_CONSERVATIVE_STATE_CREATE_INFO_EXT: sz = sizeof(VkPipelineRasterizationConservativeStateCreateInfoEXT); break;
 		case VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO: if (skip_smci) continue; sz = sizeof(VkShaderModuleCreateInfo); break;
+		case VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT: sz = sizeof(VkPipelineSampleLocationsStateCreateInfoEXT); break;
+		case VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_AMD: sz = sizeof(VkAttachmentSampleCountInfoAMD); break;
 		case VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO: continue;	/* output only */
+		case VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT: case VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR: continue;	/* gpl.c */
 		default: x->bad = 1; return NULL;
 		}
 		VkBaseOutStructure *c = dup(x, s, sz);
@@ -94,6 +99,16 @@ static const void *chain(struct xp_dru *x, const void *in, int skip_smci)
 			r->pColorWriteEnables = dup(x, r->pColorWriteEnables, r->attachmentCount * sizeof(VkBool32));
 			break;
 		}
+		case VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT: {
+			VkPipelineSampleLocationsStateCreateInfoEXT *r = (void *)c;
+			r->sampleLocationsInfo.pSampleLocations = dup(x, r->sampleLocationsInfo.pSampleLocations, r->sampleLocationsInfo.sampleLocationsCount * sizeof(VkSampleLocationEXT));
+			break;
+		}
+		case VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_AMD: {
+			VkAttachmentSampleCountInfoAMD *r = (void *)c;
+			r->pColorAttachmentSamples = dup(x, r->pColorAttachmentSamples, r->colorAttachmentCount * sizeof(*r->pColorAttachmentSamples));
+			break;
+		}
 		case VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO: {
 			VkShaderModuleCreateInfo *r = (void *)c;
 			r->pCode = dup(x, r->pCode, r->codeSize);
@@ -105,10 +120,14 @@ static const void *chain(struct xp_dru *x, const void *in, int skip_smci)
 	}
 	return head;
 }
+static const void *chain(struct xp_dru *x, const void *in, int skip_smci) { return chain_n(x, in, skip_smci, -1); }
+xp_dru *xp_arena(void) { return calloc(1, sizeof(struct xp_dru)); }
+const void *xp_chain_one(xp_dru *x, const VkBaseInStructure *s) { return chain_n(x, s, 0, 1); }
 
 #define DUPS(field, type) do { if (ci->field) { type *t = dup(x, ci->field, sizeof(type)); if (t) t->pNext = chain(x, ci->field->pNext, 0); x->ci.field = t; } } while (0)
 
-static int out01(float v) { return !(v >= 0.0f && v <= 1.0f); }
+/* below 0 the hardware clamps to 0 whatever it is told, with the variant and without (drange probe): only depth above 1 needs it */
+int xp_dru_out(const VkViewport *v) { return v->minDepth > 1.0f || v->maxDepth > 1.0f; }
 
 xp_dru *xp_dru_clone(const xp_device *d, const VkGraphicsPipelineCreateInfo *ci)
 {
@@ -129,8 +148,9 @@ xp_dru *xp_dru_clone(const xp_device *d, const VkGraphicsPipelineCreateInfo *ci)
 	if (ci->pRasterizationState->rasterizerDiscardEnable && !dyn_discard) return NULL;
 	/* depthClampZeroOne: a clamping pipeline clamps to [0, 1] anyway (ext.c) */
 	if (d->zero_one && ci->pRasterizationState->depthClampEnable) return NULL;
-	/* only float depth keeps values outside [0, 1]; render passes are not tracked, so those always qualify */
-	if (!ci->renderPass) {
+	/* only float depth keeps values outside [0, 1] */
+	if (ci->renderPass) { if (!xp_rp_float_depth(ci->renderPass, ci->subpass)) return NULL; }
+	else {
 		VkFormat df = VK_FORMAT_UNDEFINED;
 		for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext)
 			if (s->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) df = ((const VkPipelineRenderingCreateInfo *)s)->depthAttachmentFormat;
@@ -141,7 +161,7 @@ xp_dru *xp_dru_clone(const xp_device *d, const VkGraphicsPipelineCreateInfo *ci)
 	if (!dyn_vp) {
 		const VkPipelineViewportStateCreateInfo *v = ci->pViewportState;
 		for (uint32_t i = 0; v && v->pViewports && i < v->viewportCount; i++)
-			static_out |= out01(v->pViewports[i].minDepth) || out01(v->pViewports[i].maxDepth);
+			static_out |= xp_dru_out(&v->pViewports[i]);
 		if (!static_out) return NULL;
 	}
 	(void)tess;
@@ -151,7 +171,7 @@ xp_dru *xp_dru_clone(const xp_device *d, const VkGraphicsPipelineCreateInfo *ci)
 }
 
 /* a deep copy of a graphics pipeline's create info (known structures only, else NULL); it must have a fragment stage */
-xp_dru *xp_ci_clone(const VkGraphicsPipelineCreateInfo *ci)
+static xp_dru *clone(const VkGraphicsPipelineCreateInfo *ci, int need_fs)
 {
 	if (ci->stageCount > 8) return NULL;
 	int fs = -1, tess = 0;
@@ -159,7 +179,7 @@ xp_dru *xp_ci_clone(const VkGraphicsPipelineCreateInfo *ci)
 		if (ci->pStages[i].stage == VK_SHADER_STAGE_FRAGMENT_BIT) fs = i;
 		tess |= ci->pStages[i].stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT);
 	}
-	if (fs < 0) return NULL;
+	if (fs < 0 && need_fs) return NULL;
 	struct xp_dru *x = calloc(1, sizeof(*x));
 	if (!x) return NULL;
 	x->ci = *ci; x->fs = fs;
@@ -223,6 +243,51 @@ xp_dru *xp_ci_clone(const VkGraphicsPipelineCreateInfo *ci)
 		x->ci.pDynamicState = t;
 	}
 	if (x->bad) { xp_dru_free(x); return NULL; }
+	return x;
+}
+xp_dru *xp_ci_clone(const VkGraphicsPipelineCreateInfo *ci) { return clone(ci, 1); }
+
+/* Only what the parts use: every other pointer of ci may be garbage. Dynamic states of other parts are ignored too. */
+xp_dru *xp_ci_clone_parts(const VkGraphicsPipelineCreateInfo *ci, uint32_t parts)
+{
+	int vi = !!(parts & VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT), pr = !!(parts & VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT),
+	    fs = !!(parts & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT), fo = !!(parts & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT);
+	VkGraphicsPipelineCreateInfo c = *ci; VkPipelineShaderStageCreateInfo st[8]; uint32_t n = 0;
+	for (uint32_t i = 0; (pr || fs) && i < ci->stageCount; i++) {
+		if (n == 8) return NULL;
+		if (ci->pStages[i].stage == VK_SHADER_STAGE_FRAGMENT_BIT ? fs : pr) st[n++] = ci->pStages[i];
+	}
+	c.stageCount = n; c.pStages = st;
+	if (!vi) { c.pVertexInputState = NULL; c.pInputAssemblyState = NULL; }
+	if (!pr) { c.pTessellationState = NULL; c.pViewportState = NULL; c.pRasterizationState = NULL; }
+	if (!fs) c.pDepthStencilState = NULL;
+	if (!fs && !fo) c.pMultisampleState = NULL;
+	if (!fo) c.pColorBlendState = NULL;
+	if (!pr && !fs) c.layout = VK_NULL_HANDLE;
+	if (!pr && !fs && !fo) c.renderPass = VK_NULL_HANDLE;
+	/* sample mask, viewports: read only where they are not dynamic */
+	VkPipelineViewportStateCreateInfo vp; VkPipelineMultisampleStateCreateInfo ms;
+	for (uint32_t i = 0; c.pDynamicState && i < c.pDynamicState->dynamicStateCount; i++) {
+		VkDynamicState d = c.pDynamicState->pDynamicStates[i];
+		if (c.pViewportState && (d == VK_DYNAMIC_STATE_VIEWPORT || d == VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT || d == VK_DYNAMIC_STATE_SCISSOR || d == VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT)) {
+			if (c.pViewportState != &vp) { vp = *c.pViewportState; c.pViewportState = &vp; }
+			if (d == VK_DYNAMIC_STATE_VIEWPORT || d == VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT) vp.pViewports = NULL; else vp.pScissors = NULL;
+		}
+		if (c.pMultisampleState && d == VK_DYNAMIC_STATE_SAMPLE_MASK_EXT) { ms = *c.pMultisampleState; ms.pSampleMask = NULL; c.pMultisampleState = &ms; }
+	}
+	/* formats belong to the fragment output (a rendering info elsewhere gives the view mask only, its pointers may be garbage) */
+	VkPipelineRenderingCreateInfo ri; VkBaseOutStructure *link = NULL, *old = NULL;
+	if (!fo) {
+		const VkBaseInStructure *s = ci->pNext, *prev = NULL;
+		for (; s && s->sType != VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO; s = s->pNext) prev = s;
+		if (s) {
+			uint32_t vm = ((const VkPipelineRenderingCreateInfo *)s)->viewMask;
+			ri = (VkPipelineRenderingCreateInfo){ VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, s->pNext, vm };
+			if (prev) { link = (void *)prev; old = (void *)s; link->pNext = (void *)&ri; } else c.pNext = &ri;
+		}
+	}
+	xp_dru *x = clone(&c, 0);
+	if (link) link->pNext = old;
 	return x;
 }
 

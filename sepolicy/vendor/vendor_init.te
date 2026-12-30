@@ -5,6 +5,7 @@ get_prop(vendor_init, vendor_xpeng_charging_prop)
 get_prop(vendor_init, vendor_xpeng_torch_prop)
 set_prop(vendor_init, vendor_xpeng_touch_prop)
 set_prop(vendor_init, vendor_xpeng_hw_prop)
+set_prop(vendor_init, vendor_xpeng_xpvk_prop)
 set_prop(vendor_init, vendor_ims_prop)
 set_prop(vendor_init, vendor_camera_prop)
 # bypass charging: the mmi_charger node

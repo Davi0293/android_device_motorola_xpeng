@@ -3,10 +3,12 @@
 // OpExpectKHR (measured 2026-12-16). Both are pure optimisation hints, so they are removed: OpAssumeTrueKHR is
 // dropped, OpExpectKHR becomes OpCopyObject of its value, and the capability and extension go.
 // VK_EXT_fragment_shader_interlock: the same compiler fails any shader with an interlock execution mode
-// (VK_ERROR_UNKNOWN for pixel/sample, ordered/unordered). The A660 already keeps overlapping fragments of one pixel in
-// primitive order for image read-modify-write: 4096 overlapping draws doing load/add/store without interlock lost no
-// update on 64x64, 1024x1024 and 2048x2048 targets (vkexttest fragment_shader_interlock, 2026-12-16). So the interlock
-// capability, extension, execution modes and Begin/End instructions are removed.
+// (VK_ERROR_UNKNOWN for pixel/sample, ordered/unordered). So the interlock capability, extension, execution
+// modes and Begin/End instructions are removed, and virt.c sets the primitive order mode (a6xx.c) for the pipeline:
+// the hardware then waits where primitives overlap. Without it small overlapping primitives lose most of each other's
+// writes (bench3d blend, SMALL=1, 2026-12-24: up to 97 % of the pixels; large ones hide it, 5 to 17 of 11485).
+// The mode empties the shader's cache at every wait, and the A6xx can't do that to compressed images it reads and writes:
+// neighbours in a block lose writes. So devices with the extension get uncompressed storage images (lr.c, plain_image).
 #include "spv.h"
 #include <stdlib.h>
 #include <string.h>

@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ---------------- memory budget ---------------- */
 
@@ -20,13 +21,18 @@ static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static xp_map g_pgq;
 static void init(void) { xp_map_init(&g_mem); xp_map_init(&g_pgq); }
 
+/* read at most every 20 ms: it takes the kernel 4 us, and some engines ask every frame or more often */
 static uint64_t mem_available(void)
 {
+	static _Atomic uint64_t when, last; struct timespec t; clock_gettime(CLOCK_MONOTONIC_COARSE, &t);
+	uint64_t now = t.tv_sec * 1000ull + t.tv_nsec / 1000000 + 1, w = atomic_load_explicit(&when, memory_order_acquire);
+	if (w && now - w < 20) return atomic_load_explicit(&last, memory_order_relaxed);
 	FILE *f = fopen("/proc/meminfo", "re");
 	if (!f) return 0;
 	char line[128]; unsigned long long kb = 0;
 	while (fgets(line, sizeof(line), f)) if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) break;
 	fclose(f);
+	atomic_store_explicit(&last, (uint64_t)kb * 1024, memory_order_relaxed); atomic_store_explicit(&when, now, memory_order_release);
 	return (uint64_t)kb * 1024;
 }
 
@@ -48,9 +54,12 @@ static void fill_budget(const VkPhysicalDeviceMemoryProperties *mp, VkPhysicalDe
 static VKAPI_ATTR void VKAPI_CALL xp_GetPhysicalDeviceMemoryProperties2(VkPhysicalDevice pd, VkPhysicalDeviceMemoryProperties2 *p)
 {
 	xp_instance *in = xp_inst_of_pd(pd);
+	/* the budget is ours alone: the driver need not work one out */
+	VkBaseOutStructure *l = (VkBaseOutStructure *)p, *b = NULL;
+	while (l->pNext && l->pNext->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT) l = l->pNext;
+	if ((b = l->pNext)) l->pNext = b->pNext;
 	in->GetPhysicalDeviceMemoryProperties2(pd, p);
-	for (VkBaseOutStructure *s = p->pNext; s; s = s->pNext)
-		if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT) fill_budget(&p->memoryProperties, (void *)s);
+	if (b) { l->pNext = b; fill_budget(&p->memoryProperties, (void *)b); }
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL xp_AllocateMemory(VkDevice dev, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *a, VkDeviceMemory *out)
@@ -253,6 +262,27 @@ void xp_cwe_blend(const VkPipelineColorBlendStateCreateInfo *in, uint32_t mask, 
 	out->pAttachments = att;
 }
 
+/* VK_EXT_multi_draw. The driver gives every draw of the list its DrawIndex, and that makes the list slower than the
+ * same draws one by one (bench3d multi, 8000 draws, 2026-12-24: 3.9 against 2.7 ms on the GPU, 0.81 against 0.61 ms to
+ * record). While no shader of the device reads DrawIndex, single draws they are, and most of a long list is written into
+ * the command buffer without the driver (xp_a6xx_list; debug.vendor.xpvk.lists, 0: all of them through the driver). */
+int xp_lists;
+enum { LIST = 6 };	/* shorter ones are not worth it: the first two or three draws of a list always go through the driver */
+static VKAPI_ATTR void VKAPI_CALL xp_CmdDrawMultiEXT(VkCommandBuffer c, uint32_t n, const VkMultiDrawInfoEXT *i, uint32_t inst, uint32_t first, uint32_t stride)
+{
+	xp_device *d = xp_dev_of_cmd(c); const char *p = (const char *)i;
+	if (atomic_load_explicit(&d->draw_index, memory_order_relaxed)) { d->CmdDrawMultiEXT(c, n, i, inst, first, stride); return; }
+	for (uint32_t k; xp_lists && n >= LIST && (k = xp_a6xx_list(d, c, n, p, stride, inst, first, 0, NULL)); p += (size_t)k * stride) n -= k;
+	for (; n; n--, p += stride) { i = (const void *)p; d->CmdDraw(c, i->vertexCount, inst, i->firstVertex, first); }
+}
+static VKAPI_ATTR void VKAPI_CALL xp_CmdDrawMultiIndexedEXT(VkCommandBuffer c, uint32_t n, const VkMultiDrawIndexedInfoEXT *i, uint32_t inst, uint32_t first, uint32_t stride, const int32_t *off)
+{
+	xp_device *d = xp_dev_of_cmd(c); const char *p = (const char *)i;
+	if (atomic_load_explicit(&d->draw_index, memory_order_relaxed)) { d->CmdDrawMultiIndexedEXT(c, n, i, inst, first, stride, off); return; }
+	for (uint32_t k; xp_lists && n >= LIST && (k = xp_a6xx_list(d, c, n, p, stride, inst, first, 1, off)); p += (size_t)k * stride) n -= k;
+	for (; n; n--, p += stride) { i = (const void *)p; d->CmdDrawIndexed(c, i->indexCount, inst, i->firstIndex, off ? *off : i->vertexOffset, first); }
+}
+
 PFN_vkVoidFunction xp_ext_instance_proc(const char *n)
 {
 	if (!strcmp(n, "vkGetPhysicalDeviceMemoryProperties2") || !strcmp(n, "vkGetPhysicalDeviceMemoryProperties2KHR"))
@@ -262,6 +292,8 @@ PFN_vkVoidFunction xp_ext_instance_proc(const char *n)
 
 PFN_vkVoidFunction xp_ext_device_proc(const char *n)
 {
+	if (!strcmp(n, "vkCmdDrawMultiEXT")) return (PFN_vkVoidFunction)xp_CmdDrawMultiEXT;
+	if (!strcmp(n, "vkCmdDrawMultiIndexedEXT")) return (PFN_vkVoidFunction)xp_CmdDrawMultiIndexedEXT;
 	if (!strcmp(n, "vkAllocateMemory")) return (PFN_vkVoidFunction)xp_AllocateMemory;
 	if (!strcmp(n, "vkFreeMemory")) return (PFN_vkVoidFunction)xp_FreeMemory;
 	if (!strcmp(n, "vkCreateQueryPool")) return (PFN_vkVoidFunction)xp_CreateQueryPool;
