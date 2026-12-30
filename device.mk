@@ -184,6 +184,10 @@ PRODUCT_PACKAGES += \
     gps.conf \
     izat.conf
 
+# Fastbootd
+PRODUCT_PACKAGES += \
+    fastbootd
+
 # Health
 PRODUCT_PACKAGES += \
     android.hardware.health-service.qti \
