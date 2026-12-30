@@ -576,7 +576,7 @@ vendor/etc/init/dataadpl.rc
 vendor/etc/init/dataqti.rc
 vendor/etc/init/init-qcril-data.rc
 vendor/etc/init/ipa_fws.rc
-vendor/etc/init/netmgrd.rc|5c592bd2cf775462e147d3def97e99abbac4631e|20fb8cc5a43a7f7e26203c960b025c95c8725a40
+vendor/etc/init/netmgrd.rc|5c592bd2cf775462e147d3def97e99abbac4631e|b74bbe8f8243698a5113d5a3fe37472835905a42
 vendor/etc/init/port-bridge.rc
 vendor/etc/init/qcrilNrd.rc
 vendor/etc/init/shsusrd.rc

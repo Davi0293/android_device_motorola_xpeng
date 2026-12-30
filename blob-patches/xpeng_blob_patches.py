@@ -129,15 +129,18 @@ def qc2_v4l2_ts_underflow(b: bytearray) -> None:
 # When the driver packs the viewport (+0x292920..), it clamps each viewport's min/max depth to [0, 1]
 # (fminnm v31.2s, v26.2s, v6.2s; fmax v20.2s, v31.2s, v7.2s with v6 = 1.0, v7 = 0.0) before storing the
 # GRAS_CL_VIEWPORT_ZCLAMP range at [x14 + 0x80]. That range is what depth clamping clamps to on the A6xx (Turnip: zclamp
-# = min/max of the viewport depths, the clamp itself = depthClampEnable). The fix moves the values unclamped
-# (mov v31.8b, v26.8b; mov v20.8b, v31.8b), so a clamping pipeline clamps to the viewport range as the spec asks
-# (it is [0, 1] for every viewport inside [0, 1], so nothing changes for them). The wrapper (xpvk/dru.c) relies on it:
+# = min/max of the viewport depths, the clamp itself = depthClampEnable). The fix leaves out the first of the two
+# (mov v31.8b, v26.8b), so a clamping pipeline clamps to the viewport range up to its own upper end as the spec asks
+# (it is [0, 1] for every viewport inside [0, 1], so nothing changes for them). The lower end stays at 0: with one below
+# it the A660 stores that lower end for every depth (2026-12-24, xpvk-test probe zraw), so a range such as [-1, 2] lost
+# its whole picture when the second instruction was left out too. The wrapper (xpvk/dru.c) relies on it:
 # its depth-range variants write gl_FragCoord.z (not clamped by the hardware) as fragment depth with clamping on.
 # Measured on xpeng (2026-12-17, vkexttest depth_range_unrestricted, D32_SFLOAT, viewport [0, 2]): unpatched, depth
 # written by the fragment shader is clamped to 1.0 with depth clamp on; patched, 1.5 for NDC z 0.75, 0.5 for 0.25,
 # and z 1.2 still clipped; a [0, 1] viewport gives the same results as unpatched.
 VK863_SHA256 = '6198ae003ba124fcfef223a94b6b81fa593638c655e342e9d18fd1897f70aae9'
-VK863_SITES = ((0x292938, '5fc7a60e', '5f1fba0e'), (0x292944, 'f4f7270e', 'f41fbf0e'))
+VK863_ZCLAMP_SHA256 = '352efdcc0829beb5ad45e1ba6a162e9eaa5071136bd703f8b354e7d10966e751'
+VK863_SITES = ((0x292938, '5fc7a60e', '5f1fba0e'),)
 
 
 def vk863_zclamp(b: bytearray) -> None:
@@ -149,6 +152,117 @@ def vk863_zclamp(b: bytearray) -> None:
             raise ValueError(f'vk863-zclamp: original bytes differ at {off:#x}')
     for off, old, new in VK863_SITES:
         b[off:off + 4] = bytes.fromhex(new)
+
+
+# ---- vk863-lrz-flush: flush/invalidate on-chip LRZ cache after read-only LRZ passes in Adreno 863.1 (vulkan.adreno.so)
+# On A650/A660 (gen3+ GPU direction tracking + LRZ fast-clear), CP_EVENT_WRITE(LRZ_FLUSH) both flushes dirty fast-clear
+# cache lines and invalidates the on-chip FC/direction/view cache. In ValidateLrzState (+0x281cf8..+0x281d34), the
+# per-pass LRZ flags word [rp+0x60] tracks bit 3 (0x08: any draw had GRAS_LRZ_CNTL.ENABLE=1, ORed across secondaries at
+# +0x2d6ba8) and bit 6 (0x40: any draw had GRAS_LRZ_CNTL.DIR_WRITE=1, i.e. depth write). All four end-of-pass LRZ_FLUSH
+# emitters (direct +0x27b558, GMEM +0x294634, bin-dir +0x295330, vis +0x29d6bc) only test bit 6 (tbz wR, #6), skipping
+# LRZ_FLUSH at the end of read-only depth passes (Z_WRITE=0, LRZ_ENABLE=1). When a read-only pass on depth buffer A is
+# followed in the same submit by a pass on a different depth buffer B whose LRZ was invalidated via GRAS_LRZ_VIEW_INFO=
+# 0xffffffff (e.g. Super Mario Odyssey Cascade Kingdom half-res 720x405 mist after depth downsample), the A660 reuses
+# buffer A's stale on-chip cache (view=0, dir=LESS, fc1=1) instead of reloading buffer B's 0xffffffff view from RAM,
+# culling ~99% of buffer B's fragments against B's stale/zeroed Z16 LRZ buffer. Changing the four guards from bit 6 to
+# bit 3 (tbz wR, #6 -> #3) matches Turnip's tu_lrz_tiling_end() policy while preserving both HW LRZ fast-clear and full
+# cross-pass LRZ culling (lrz_probe4/5: 3600/291600 -> 291600/291600; lrz_probe2 300-quad cross-pass: 3.45 ms vs 3.35 ms
+# stock and 15.10 ms without cross-pass LRZ; bench3d 32-pass GPU: 6.463 ms vs 6.475 ms stock).
+VK863_LRZ_FLUSH_SHA256 = 'c53b399417281c5e1f3df97911ac3f8b087084e66193ca9ce00bfa2aa1eb4379'
+VK863_LRZ_FLUSH_SITES = (
+    ('direct_end',  0x27b558, '280c3036', '280c1836'),  # tbz w8,  #6 -> #3
+    ('gmem_end',    0x294634, '590c3036', '590c1836'),  # tbz w25, #6 -> #3
+    ('bindir_end',  0x295330, '7c0c3036', '7c0c1836'),  # tbz w28, #6 -> #3
+    ('vis_end',     0x29d6bc, '370c3036', '370c1836'),  # tbz w23, #6 -> #3
+)
+
+
+def vk863_lrz_flush(b: bytearray) -> None:
+    h = sha256(b).hexdigest()
+    if h not in (VK863_SHA256, VK863_ZCLAMP_SHA256):
+        raise ValueError(f'vk863-lrz-flush: input sha256 {h} is not the 863.1 arm64 vulkan.adreno.so')
+    for name, off, old, new in VK863_LRZ_FLUSH_SITES:
+        if bytes(b[off:off + 4]) != bytes.fromhex(old):
+            raise ValueError(f'vk863-lrz-flush: {name} at {off:#x}: original bytes differ')
+    for name, off, old, new in VK863_LRZ_FLUSH_SITES:
+        b[off:off + 4] = bytes.fromhex(new)
+
+
+# ---- vk863-gs-pc-cntl6: emit PC_PRIMITIVE_CNTL_6 (0x9b06) in Adreno 863.1 GS pipelines (vulkan.adreno.so)
+# On A6XX (Adreno 660), PC_PRIMITIVE_CNTL_6.STRIDE_IN_VPC (0x9b06, bits [10:0]) tells the Primitive Collector the
+# per-primitive GS Local Memory stride in 16-byte vec4s so it caps primitives/wave to fit the 16 KB SP LM budget
+# (Mesa a6xx.xml / Turnip tu_pipeline.cc). Qualcomm's A6x driver computes STRIDE_IN_VPC = (primSizeBytes + 15) >> 4
+# into both A6xGraphicsPipeline+0x524 (+0x2ba1d4..+0x2ba22c) and A6xGraphicsPipelineLibrary+0x55c (+0x32c1f4..+0x32c22c),
+# right after PC_GS_PARAM_0 (0x9b05) at +0x520 / +0x558, but both WriteGsRegs emitters (+0x2c6c1c and +0x32cc78) emit
+# 0x9b05 with count=1 (0x409b0501) and never emit 0x9b06 anywhere in the binary. With 0x9b06=0, PC always packs the max
+# floor(64/vertices_in)=21 triangles/wave; whenever 21*primSize > 16384 B (primSize > 780 B, e.g. Azahar's 7-vec4 + pos
+# + clip[2] VS->GS shader at 840 B/tri under 863.1's 32 B/slot linker stride, or any >=14-vec4 GS even on 819.0), LM
+# wraps/overflows across primitives in the wave, causing stretched geometry explosions and varying corruption.
+# Zero-size-delta in-place fix at both sites: merge consecutive SP_GS_CNTL_0 (0xa870) + SP_GS_CNTL_1 (0xa871) into one
+# count=2 Type4 packet (0x48a87002, saving 1 dword) and expand PC_GS_PARAM_0 (0x9b05) to count=2 (0x409b0502, using that
+# dword to also write +0x524 / +0x55c as 0x9b06). Exact instruction fit (23 and 27 insns, all 8-byte aligned stp), same
+# IB length (+0x38 / +0x30) and preserved callee-saved regs. Verified on A660: Azahar br_ubo (bare & xpvk barycentric)
+# and edge/v7..v28 + vsparse go from 20/20 FAIL to 0/20 FAIL (border=0 inside=0), emitting reg 9b06 = 0x35 on br_ubo.
+VK863_GS_PC_CNTL6_SITES = (
+    ('gfx_pipe_gs', 0x2c6c1c,
+     '25008e5231208e520515a9721115a872f50100b922a09252f54100fc0215a872f90d00b927609252981245b90715a872'
+     '21a080526113a872e56102298b1645b9f12d0329831a45b9e20d0429881e45b9e7210529862245b9e1190629',
+     '45008e520515a972f50100b9f54100fcf90d00b9981245b98b1645b9e561022922a092520215a872eb090329831a45b9'
+     '276092520715a872e31d0429881e45b941a080526113a872e8050529862245b9912645b9e64506291f2003d5'),
+    ('gpl_pipe_gs', 0x32cc78,
+     '603645b9228091520215a97224008e520415a97226208e520615a8722aa09252020100290a15a872634245b92b609252'
+     '0b15a87229a080526913a87201c10091e00313aa62008052040d0129654645b906150229674e45b90a1d0329755245b9'
+     '0b5504296c5a45b909310529',
+     '603645b9228091520215a9720201002944008e520415a972634245b9654645b9040d01292aa092520a15a87205290229'
+     '674e45b92b6092520b15a872072d0329755245b949a080526913a872152504296c5a45b96d5e45b90c35052901c10091'
+     'e00313aa620080521f2003d5'),
+)
+
+
+def vk863_gs_pc_cntl6(b: bytearray) -> None:
+    h = sha256(b).hexdigest()
+    if h not in (VK863_SHA256, VK863_ZCLAMP_SHA256, VK863_LRZ_FLUSH_SHA256):
+        raise ValueError(f'vk863-gs-pc-cntl6: input sha256 {h} is not the 863.1 arm64 vulkan.adreno.so')
+    for name, off, old_hex, new_hex in VK863_GS_PC_CNTL6_SITES:
+        old, new = bytes.fromhex(old_hex), bytes.fromhex(new_hex)
+        assert len(old) == len(new), name
+        if bytes(b[off:off + len(old)]) != old:
+            raise ValueError(f'vk863-gs-pc-cntl6: {name} at {off:#x}: original bytes differ')
+    for name, off, old_hex, new_hex in VK863_GS_PC_CNTL6_SITES:
+        new = bytes.fromhex(new_hex)
+        b[off:off + len(new)] = new
+
+
+# ---- vk863-vtx-order: rebuild the vertex attribute list for a new shader in Adreno 863.1 (vulkan.adreno.so)
+# With VK_DYNAMIC_STATE_VERTEX_INPUT_EXT the driver keeps VFD_DECODE (0xa090..) in a per-command-buffer copy (+0xe10), in
+# the order in which the bound vertex shader lists its inputs; VFD_DEST_CNTL (0xa0d0..) comes from the pipeline in the same
+# order. ValidateDraw (+0x28450c) builds that copy again only when dirty bit 12 is set (vkCmdSetVertexInputEXT with other
+# contents), not when another pipeline was bound (bit 3, +0x2efde8). Two shaders with the same vertex input state but
+# another input order, or reading other parts of it, then get each other's attributes. The shader object path in the same
+# driver (+0x2ebd14) tests both: bit 12 and its own "shader changed" bit 51.
+# Seen in Super Mario Odyssey (Cascade Kingdom, two-Chain-Chomp arena): grass lists its inputs 0,2,1,3,4 and the sand pit
+# drawn next 0,1,2,3,4, so the pit took its normal (0, 1, 0) for its colour and turned neon green.
+# The count is already in [sp, #0x98] (+0x284360), so its two loads make room for the second test:
+#   tbnz w17, #12, +8; tbz w17, #3, 0x28493c (keep the list); ldr w5, [sp, #0x98]
+# Verified on A660: tools vtxorder (one vertex input state, 576 shader pairs) 290 wrong -> 0.
+VK863_GS_PC_CNTL6_SHA256 = '35752438a70ee0cf33eeeb6c6cca31e7ac23b354ed58077fa36c7b0565e38a5b'
+VK863_VTX_ORDER_SITES = (
+    ('validate_draw', 0x28450c, '91216036d84640f905f341b9', '5100603771211836e59b40b9'),
+)
+
+
+def vk863_vtx_order(b: bytearray) -> None:
+    h = sha256(b).hexdigest()
+    if h not in (VK863_SHA256, VK863_ZCLAMP_SHA256, VK863_LRZ_FLUSH_SHA256, VK863_GS_PC_CNTL6_SHA256):
+        raise ValueError(f'vk863-vtx-order: input sha256 {h} is not the 863.1 arm64 vulkan.adreno.so')
+    for name, off, old_hex, new_hex in VK863_VTX_ORDER_SITES:
+        old, new = bytes.fromhex(old_hex), bytes.fromhex(new_hex)
+        assert len(old) == len(new), name
+        if bytes(b[off:off + len(old)]) != old:
+            raise ValueError(f'vk863-vtx-order: {name} at {off:#x}: original bytes differ')
+    for name, off, old_hex, new_hex in VK863_VTX_ORDER_SITES:
+        new = bytes.fromhex(new_hex)
+        b[off:off + len(new)] = new
 
 
 # ---- c2-store-size: heap overflow in the 64-bit codec service (vendor.qti.media.c2@1.0-service)
@@ -178,6 +292,9 @@ def c2_store_size(b: bytearray) -> None:
 FIXES = {
     'gles863-fsr': lambda b, f: gles863_fsr(b),
     'vk863-zclamp': lambda b, f: vk863_zclamp(b),
+    'vk863-lrz-flush': lambda b, f: vk863_lrz_flush(b),
+    'vk863-gs-pc-cntl6': lambda b, f: vk863_gs_pc_cntl6(b),
+    'vk863-vtx-order': lambda b, f: vk863_vtx_order(b),
     'adreno-utils-align128': lambda b, f: adreno_utils_align128(b),
     'camera-cl-nv12-512': lambda b, f: camera_cl_nv12_512(b, f.split('/')[-1]),
     'qc2-v4l2-ts-underflow': lambda b, f: qc2_v4l2_ts_underflow(b),
