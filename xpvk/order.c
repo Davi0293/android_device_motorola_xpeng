@@ -1748,15 +1748,16 @@ int xpvk_order(uint64_t *c, int n, int room, const uint32_t *table, int32_t *bef
 	int32_t was = 0, now = 0, then[3] = { 0, 0, 0 }; int r = 0, all = 0, got = -1, f[3], h[3]; const int waves = full && xpvk_order_steps & (64 | 128), copies_ = full && xpvk_order_steps & 256; if (room < n) room = n; const size_t R = (size_t)room;
 	given v; memset(&v, 0, sizeof v); less few[3]; memset(few, 0, sizeof few); uint64_t *w = waves || copies_ ? malloc(R * 24) : NULL;
 #define FRESH(d) do { memcpy(d, c, (size_t)n * 8); memset((d) + n, 0, (R - (size_t)n) * 8); } while (0)
-#define TRY(res, d, now_, few_, f_, h_) for (int steps = xpvk_order_steps, without; !res; steps &= ~without) { without = 0; res = better(&v, d, n, room, table, &was, now_, steps, &without, few_, f_, h_); if (!(steps & without)) break; }
+#define TRY(res, d, now_, few_, f_, h_) for (int steps = xpvk_order_steps, without; !res; steps &= ~without) { without = 0; res = better(&v, d, n, room, table, &was, now_, steps, &without, few_, f_, h_); if ((few_) != NULL || !(steps & without)) break; }	/* fewer registers that did not work out once hardly ever do with less (1 of 57), and each time costs a whole run */
 	/* with registers chosen anew. k: 0: fewer of them; 1: also without the copies from one to another, another try for long shaders that got little out of the first; 2: as many as now, without the copies */
 	for (int k = 0; w && k < 3; k++) {
 		uint64_t *const to = w + R * (size_t)k; int ok = 0; if (k ? !copies_ : !waves) continue; if (k == 1 ? got < 0 || then[0] < BIG || then[0] * 100ll < was * (int64_t)SOSO : got >= 0) continue;
 		few[k].keep = k == 2; few[k].saved = k > 0; f[k] = *full; h[k] = *half; FRESH(to); TRY(ok, to, &then[k], &few[k], &f[k], &h[k]) if (!ok) continue;
 		if (k == 1) { if (then[1] < then[0]) got = 1; continue; }
 		/* most shaders lose next to nothing by fewer registers, and hardly any does without the copies: then the order with the registers of the compiler need not be looked for. But if this did not
-		 * leave a shader as much better than the compiler's order as most are, see what that gives */
-		const int64_t more = 100 + (k ? 0 : worth_(few[0].limit, xpvk_order_steps)); if (!all && then[k] * 10000ll > was * USUAL * more) { all = 1; FRESH(w + R); TRY(r, w + R, &now, NULL, NULL, NULL) }
+		 * leave a shader as much better than the compiler's order as most are, see what that gives. Not for the copies: without them it is better in all but 3 of 100 cases, and in some games
+		 * no shader is as much better as most (Super Mario Odyssey: 11 % on average), so that each was ordered twice */
+		const int64_t more = 100 + (k ? 0 : worth_(few[0].limit, xpvk_order_steps)); if (!all && !k && then[k] * 10000ll > was * USUAL * more) { all = 1; FRESH(w + R); TRY(r, w + R, &now, NULL, NULL, NULL) }
 		if (!all || !r || then[k] * 100ll <= now * more) got = k;
 	}
 	if (got < 0 && !all) TRY(r, c, &now, NULL, NULL, NULL) else if (got >= 0 || r) memcpy(c, w + R * (size_t)(got < 0 ? 1 : got), R * 8), r = 1;
