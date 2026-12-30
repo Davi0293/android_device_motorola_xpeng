@@ -36,6 +36,7 @@ import androidx.graphics.shapes.circle
 import androidx.graphics.shapes.rectangle
 import androidx.graphics.shapes.star
 import androidx.graphics.shapes.toPath
+import org.xpeng.camera.ui.theme.LocalChrome
 
 private val Circle = RoundedPolygon.circle(numVertices = 12)
 private val Cookie = RoundedPolygon.star(
@@ -53,7 +54,7 @@ val RecordRed = Color(0xFFE5484D)
 val ShutterDiameter = 84.dp
 
 /**
- * Shutter: photo = white disc that morphs into a cookie when pressed and spins while a capture is processed;
+ * Shutter: photo = white disc (black while the screen is the light) that morphs into a cookie when pressed and spins while a capture is processed;
  * video = red disc that morphs into a rounded square while recording.
  */
 @Composable
@@ -82,8 +83,9 @@ fun ShutterButton(
         },
         motion.fastSpatialSpec(), label = "scale",
     )
+    val ink = LocalChrome.current.ink
     val innerColor by animateColorAsState(
-        if (video) RecordRed else Color.White, motion.defaultEffectsSpec(), label = "color",
+        if (video) RecordRed else ink, motion.defaultEffectsSpec(), label = "color",
     )
     val spin = rememberInfiniteTransition(label = "spin")
     val spinAngle by spin.animateFloat(
@@ -99,7 +101,7 @@ fun ShutterButton(
         val r = size.minDimension / 2f
         // dark halo and gap fill: keeps the white shutter readable over bright scenes
         drawCircle(Color.Black.copy(alpha = 0.22f), radius = r)
-        drawCircle(Color.White.copy(alpha = 0.95f), radius = r - 3.dp.toPx(), style = Stroke(width = 4.dp.toPx()))
+        drawCircle(ink.copy(alpha = 0.95f), radius = r - 3.dp.toPx(), style = Stroke(width = 4.dp.toPx()))
         val morph = if (video) RecordMorph else PressMorph
         val progress = if (video) recordProgress else pressProgress
         morph.toPath(progress, androidPath)
