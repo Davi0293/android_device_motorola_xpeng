@@ -15,9 +15,17 @@ layout(local_size_x_id = 0) in;
 layout(buffer_reference, scalar, buffer_reference_align = 4) buffer U32 { uint v[]; };
 layout(buffer_reference, scalar, buffer_reference_align = 4) coherent buffer U32c { uint v[]; };
 layout(buffer_reference, scalar, buffer_reference_align = 16) buffer Slots { uvec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) coherent buffer U64c { uvec2 v[]; };
+#ifndef PAIRS
+#define PAIRS U32c	// what b is to a shader: single words, or pairs
+#endif
 
-struct Bin { vec3 lo; uint kid0; vec3 hi; uint kid1; };	// inner node of the two-way tree, 32 bytes
-layout(buffer_reference, scalar, buffer_reference_align = 16) coherent buffer Bins { Bin v[]; };
+struct Bin {		// inner node of the two-way tree, 88 bytes
+	vec3 box[4];		// of its first kid from and to, of its second
+	uvec3 kids;		// the two; how to spread the leaves below over wide nodes: 3 bits for each number n of places from 8 down to 2 (n * 3 - 6: where): how many of them the first kid gets; and from bit 21 on how many leaves there are, 8 at most
+	vec3 cost; vec4 more;	// for 1 to 7 places: what the wide nodes at and below this one cost a ray, the sum of their areas
+};
+layout(buffer_reference, scalar, buffer_reference_align = 8) coherent buffer Bins { Bin v[]; };
 layout(buffer_reference, scalar, buffer_reference_align = 16) coherent buffer Work {	// head of the scratch memory
 	ivec3 lo, hi;		// bounds as ordered integers
 	uint inner;		// two-way nodes made
@@ -29,7 +37,7 @@ layout(push_constant) uniform Pc {
 	Work work;
 	Slots leaf;		// leaves, 64 bytes each. Triangles: v0 v1 v2 v3, the second is v2 v1 v3; w: number, geometry, number of the second or ~0, how both were turned. LIVE in the last word
 	Bins bins;
-	U32c a, b;		// key/id pairs; b also: ranges (n words), then tasks (n pairs), all ones when their pass starts
+	U32c a; PAIRS b;		// key/id pairs; b also: ranges (n words), then tasks (n pairs), all ones when their pass starts
 	uvec2 src, idx, xf;	// one geometry: vertices, indices, transform
 	uint n;			// primitives in all
 	uint first, count;	// of this geometry
@@ -53,10 +61,6 @@ void leaf_box(uint i, out vec3 lo, out vec3 hi)
 {
 	vec3 a = uintBitsToFloat(pc.leaf.v[i * 4u].xyz), b = uintBitsToFloat(pc.leaf.v[i * 4u + 1u].xyz); if (pc.kind != 0u) { lo = a; hi = b; return; }
 	vec3 c = uintBitsToFloat(pc.leaf.v[i * 4u + 2u].xyz), d = uintBitsToFloat(pc.leaf.v[i * 4u + 3u].xyz); lo = min(min(a, b), min(c, d)); hi = max(max(a, b), max(c, d));
-}
-void node_box(uint id, out vec3 lo, out vec3 hi)
-{
-	if ((id & INNER) == 0u) leaf_box(id, lo, hi); else { Bin b = pc.bins.v[id & ~INNER]; lo = b.lo; hi = b.hi; }
 }
 // The grid of a tree: 16 bits per axis over its bounds, steps are powers of two.
 void grid(out vec3 org, out vec3 scl)

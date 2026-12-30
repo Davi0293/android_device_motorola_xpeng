@@ -1,49 +1,104 @@
 #version 460
+#define PAIRS U64c
 #include "build.glsl"
 // The two-way tree becomes the tree of trace.glsl. Task i = (two-way node, slot of its wide node). Every thread takes the next number, does that task once
 // it is there, and goes on until all leaves are placed. The work must stay inside the waiting loop: threads run in lockstep, and one that has left the loop
 // would wait for the others, who may be waiting for the children it makes. MODE 1 first: task 0 and the header.
 void put(uint slot, uint i, uvec4 v) { Slots(pc.dst).v[8u + slot * 4u + i] = v; }
-void expand(uint bn, uint slot, vec3 org, vec3 scl)
+#define EACH(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)
+#define SWAP(i, j) { uint a = key[i], b = key[j]; key[i] = max(a, b); key[j] = min(a, b); }
+// All loops over the eight places are written out: the arrays then stay in registers of their own, and reads of all places wait together. Many threads share one stream of instructions
+// here and a level of the tree waits for the one above it, so that every step taken eight times in turn makes the whole tree late.
+void expand(uint mine, uint bn, uint slot, vec3 org, vec3 scl)
 {
-	uint kid[8]; vec3 lo[8], hi[8]; uint nk = 0u;
-	if ((bn & INNER) == 0u) { kid[0] = bn; nk = 1u; } else { Bin b = pc.bins.v[bn & ~INNER]; kid[0] = b.kid0; kid[1] = b.kid1; nk = 2u; }
-	for (uint i = 0u; i < nk; i++) node_box(kid[i], lo[i], hi[i]);
-	while (nk < 8u) {	// open the largest inner child
-		int big = -1; float most = -1.0; for (uint i = 0u; i < nk; i++) if ((kid[i] & INNER) != 0u) { float a = area(lo[i], hi[i]); if (a > most) { most = a; big = int(i); } }
-		if (big < 0) break; Bin b = pc.bins.v[kid[big] & ~INNER]; kid[big] = b.kid0; kid[nk] = b.kid1; node_box(b.kid0, lo[big], hi[big]); node_box(b.kid1, lo[nk], hi[nk]); nk++;
+	/* 1: who gets the eight places, as the split of each two-way node says (ploc.comp). Place p belongs to node kid[p], which has num[p] places from beg[p] on */
+	uint kid[8], beg[8], num[8], box[8]; bool more = (bn & INNER) != 0u;	// box: where the node's box is: two-way node * 2 + which kid
+#define X(p) kid[p] = bn; beg[p] = box[p] = 0u; num[p] = 8u;
+	EACH(X)
+#undef X
+	for (uint deep = 0u; deep < 8u && more; deep++) {	// (a leaf reads node 0 for nothing. With a choice between two numbers as the index the compiler gives up)
+		more = false;
+#define X(p) const bool on##p = (kid[p] & INNER) != 0u && num[p] > 1u; const uvec3 k##p = pc.bins.v[kid[p] & ~INNER & uint(int(kid[p]) >> 31)].kids;
+		EACH(X)
+#undef X
+#define X(p) { const uint w = k##p.z >> 3u * num[p] - 6u & 7u, b = beg[p] + w, two = uint(p) < b ? 0u : 1u; const uint gk = two == 0u ? k##p.x : k##p.y, gn = two == 0u ? w : num[p] - w, gb = two == 0u ? beg[p] : b, gx = kid[p] << 1 | two; \
+			box[p] = on##p ? gx : box[p]; kid[p] = on##p ? gk : kid[p]; num[p] = on##p ? gn : num[p]; beg[p] = on##p ? gb : beg[p]; more = more || ((kid[p] & INNER) != 0u && num[p] > 1u); }
+		EACH(X)
+#undef X
 	}
-	vec3 l = lo[0], h = hi[0]; for (uint i = 1u; i < nk; i++) { l = min(l, lo[i]); h = max(h, hi[i]); }
-	uint of[8]; for (uint s = 0u; s < 8u; s++) of[s] = NONE;
-	uint left = (1u << nk) - 1u; while (left != 0u) {	// the child furthest towards a corner gets the slot that corner's rays visit last
-		float best = 1e38; uint bk = uint(findLSB(left)), bs = 8u; for (uint k = 0u; k < nk; k++) if ((left >> k & 1u) != 0u) { vec3 d = lo[k] + hi[k] - l - h; for (uint s = 0u; s < 8u; s++) if (of[s] == NONE) { float c = ((s & 1u) != 0u ? -d.x : d.x) + ((s & 2u) != 0u ? -d.y : d.y) + ((s & 4u) != 0u ? -d.z : d.z); if (c < best || bs == 8u) { best = c; bk = k; bs = s; } } }
-		of[bs] = bk; left &= ~(1u << bk);
+	/* a leaf may have more places than it needs: only the first counts, the others have the same box */
+	vec3 lo[8], hi[8];
+#define X(p) lo[p] = pc.bins.v[box[p] >> 1].box[(box[p] & 1u) * 2u]; hi[p] = pc.bins.v[box[p] >> 1].box[(box[p] & 1u) * 2u + 1u];
+	if ((bn & INNER) != 0u) { EACH(X) }
+#undef X
+#define X(p) lo[p] = dec3(pc.work.lo); hi[p] = dec3(pc.work.hi);
+	else { EACH(X) }	// the only leaf
+#undef X
+	vec3 l = min(min(min(lo[0], lo[1]), min(lo[2], lo[3])), min(min(lo[4], lo[5]), min(lo[6], lo[7]))), h = max(max(max(hi[0], hi[1]), max(hi[2], hi[3])), max(max(hi[4], hi[5]), max(hi[6], hi[7])));
+	/* 2: slots. The child furthest towards a corner gets the slot that corner's rays visit last: the one furthest out chooses first. A key holds how far out (8 bits), where (3 times 7 bits)
+	 * and the place; 0: no child */
+	vec3 mid = l + h, e3 = h - l; float far = max(max(e3.x, e3.y), e3.z), fine = far > 0.0 ? 63.0 / far : 0.0; uint key[8];
+#define X(p) { const ivec3 d = clamp(ivec3((lo[p] + hi[p] - mid) * fine), ivec3(-63), ivec3(63)), a = abs(d); const uvec3 u = uvec3(d + 64); key[p] = beg[p] == uint(p) ? uint(a.x + a.y + a.z + 1) << 24 | u.x << 17 | u.y << 10 | u.z << 3 | uint(p) : 0u; }
+	EACH(X)
+#undef X
+	SWAP(0, 2) SWAP(1, 3) SWAP(4, 6) SWAP(5, 7) SWAP(0, 4) SWAP(1, 5) SWAP(2, 6) SWAP(3, 7) SWAP(0, 1) SWAP(2, 3) SWAP(4, 5) SWAP(6, 7) SWAP(2, 4) SWAP(3, 5) SWAP(1, 4) SWAP(3, 6) SWAP(1, 2) SWAP(3, 4) SWAP(5, 6)
+	uint vm = 0u, im = 0u, at = 0u, nl = 0u;	// slots with a child, with an inner one; three bits a place: its slot; leaves
+#define FREE(s, c) (uint((c) + 192) << 3 | uint(s) | (vm << 12 - (s) & 4096u))
+#define X(i) { const uint k = key[i], is = min(k, 1u); const ivec3 d = ivec3(k >> 17 & 127u, k >> 10 & 127u, k >> 3 & 127u) - 64; const int a = d.x + d.y + d.z, b = a - 2 * d.x, c = a - 2 * d.y, e = a - 2 * d.z; \
+		const uint s = min(min(min(FREE(0, a), FREE(1, b)), min(FREE(2, c), FREE(3, -e))), min(min(FREE(4, e), FREE(5, -c)), min(FREE(6, -b), FREE(7, -a)))) & 7u; vm |= is << s; const uint to = s << 3u * (k & 7u); at |= is != 0u ? to : 0u; }
+	EACH(X)
+#undef X
+#define X(p) const uint s##p = at >> 3 * p & 7u; const bool in##p = beg[p] == uint(p) && (kid[p] & INNER) != 0u; im |= in##p ? 1u << s##p : 0u;
+	EACH(X)
+#undef X
+	const uint nk = uint(bitCount(vm)), ni = uint(bitCount(im)); nl = nk - ni; const uint first = atomicAdd(pc.work.slots, nk);
+	/* 3: the inner ones can be worked on from here on */
+	if (ni != 0u) {	// (without a branch for each: a place with none writes the task that is being done here once more)
+		const uint task = atomicAdd(pc.work.tasks, ni);
+#define X(p) const uint below##p = (1u << s##p) - 1u, t##p = task + uint(bitCount(im & below##p)), u##p = first + uint(bitCount(vm & below##p)); pc.b.v[in##p ? t##p : mine] = uvec2(in##p ? kid[p] : bn, in##p ? u##p : slot);
+		EACH(X)
+#undef X
 	}
-	ivec3 qb = ivec3(1 << 30), qt = ivec3(0), ql[8], qh[8]; uint im = 0u, vm = 0u, nl = 0u;
-	for (uint s = 0u; s < 8u; s++) if (of[s] != NONE) { uint k = of[s]; vm |= 1u << s; if ((kid[k] & INNER) != 0u) im |= 1u << s; else nl++; ql[s] = max(ivec3(floor((lo[k] - org) * scl - 0.125)), ivec3(0)); qh[s] = ivec3(ceil((hi[k] - org) * scl + 0.125)); qb = min(qb, ql[s]); qt = max(qt, qh[s]); }
-	uvec3 e = uvec3(0); for (int a = 0; a < 3; a++) while (((qt[a] - qb[a] + (1 << e[a]) - 1) >> e[a]) > 255) e[a]++;
-	uint first = atomicAdd(pc.work.slots, nk), w[12]; for (int i = 0; i < 12; i++) w[i] = i < 6 ? ~0u : 0u;
-	for (uint s = 0u; s < 8u; s++) if (of[s] != NONE) for (uint a = 0u; a < 3u; a++) { uint lq = uint(ql[s][a] - qb[a]) >> e[a], hq = uint(qh[s][a] - qb[a] + (1 << e[a]) - 1) >> e[a], sh = (s & 3u) * 8u, at = a * 2u + (s >> 2); w[at] = w[at] & ~(255u << sh) | lq << sh; w[6u + at] |= hq << sh; }
-	if (pc.kind != 2u) for (uint s = 0u; s < 8u; s++) if (of[s] != NONE && (kid[of[s]] & INNER) == 0u) vm |= (pc.leaf.v[kid[of[s]] * 4u + 1u].w >> 31) << (8u + s);	// opaque leaves
-	put(slot, 0u, uvec4(uint(qb.x) | uint(qb.y) << 16, uint(qb.z) | e.x << 16 | e.y << 20 | e.z << 24, first | im << 24, vm)); put(slot, 1u, uvec4(w[0], w[1], w[2], w[3])); put(slot, 2u, uvec4(w[4], w[5], w[6], w[7])); put(slot, 3u, uvec4(w[8], w[9], w[10], w[11]));
-	uint ni = nk - nl, task = ni != 0u ? atomicAdd(pc.work.tasks, ni) : 0u, at = first;
-	for (uint s = 0u; s < 8u; s++) if (of[s] != NONE) {
-		uint id = kid[of[s]], to = at++;
-		if ((id & INNER) != 0u) { pc.b.v[2u * task + 1u] = to; pc.b.v[2u * task] = id; task++; continue; }
-		uvec4 a = pc.leaf.v[id * 4u], b = pc.leaf.v[id * 4u + 1u], c = pc.leaf.v[id * 4u + 2u];
+	/* 4: the node */
+	ivec3 ql[8], qh[8];
+#define X(p) ql[p] = max(ivec3(floor((lo[p] - org) * scl - 0.125)), ivec3(0)); qh[p] = ivec3(ceil((hi[p] - org) * scl + 0.125));
+	EACH(X)
+#undef X
+	const ivec3 qb = min(min(min(ql[0], ql[1]), min(ql[2], ql[3])), min(min(ql[4], ql[5]), min(ql[6], ql[7]))), qt = max(max(max(qh[0], qh[1]), max(qh[2], qh[3])), max(max(qh[4], qh[5]), max(qh[6], qh[7])));
+	uvec3 e = uvec3(max(findMSB(qt - qb) - 7, ivec3(0))); e += uvec3(greaterThan(qt - qb, ivec3(255) << e));	// the smallest steps with which 255 of them reach across
+	const ivec3 up = (ivec3(1) << e) - 1; uvec3 l0 = uvec3(0), l1 = uvec3(0), h0 = uvec3(0), h1 = uvec3(0);	// a byte a slot: slots 0 to 3, 4 to 7
+#define X(p) { const uint sh = (s##p & 3u) << 3, is = beg[p] == uint(p) ? ~0u : 0u, m1 = (s##p & 4u) != 0u ? is : 0u, m0 = is ^ m1; const uvec3 a = uvec3(ql[p] - qb) >> e << sh, b = uvec3(qh[p] - qb + up) >> e << sh; l0 |= a & m0; h0 |= b & m0; l1 |= a & m1; h1 |= b & m1; }
+	EACH(X)
+#undef X
+	const uvec2 no = uvec2(~vm & 15u, ~vm >> 4 & 15u), by = (no & 1u | (no & 2u) << 7 | (no & 4u) << 14 | (no & 8u) << 21) * 255u;	// an empty slot goes from 255 to 0: nothing meets that
+	l0 |= by.x; l1 |= by.y;
+	put(slot, 1u, uvec4(l0.x, l1.x, l0.y, l1.y)); put(slot, 2u, uvec4(l0.z, l1.z, h0.x, h1.x)); put(slot, 3u, uvec4(h0.y, h1.y, h0.z, h1.z));
+	/* 5: its leaves */
+	uint todo = 0u;
+#define X(p) todo |= beg[p] == uint(p) && !in##p ? 1u << p : 0u;
+	EACH(X)
+#undef X
+	while (todo != 0u) {
+		const uint i = uint(findLSB(todo)), id = kid[i], s = at >> 3u * i & 7u, to = first + uint(bitCount(vm & 255u & (1u << s) - 1u)); todo &= todo - 1u;
+		uvec4 a = pc.leaf.v[id * 4u], b = pc.leaf.v[id * 4u + 1u], c = pc.leaf.v[id * 4u + 2u]; if (pc.kind != 2u) vm |= (b.w >> 31) << 8u + s;	// opaque
 		vec3 p = (uintBitsToFloat(a.xyz) - org) * scl, q = (uintBitsToFloat(b.xyz) - org) * scl;
 		if (pc.kind == 0u) {	// by axis: all x, all y, all z of the four corners
 			uvec4 g = pc.leaf.v[id * 4u + 3u]; vec3 r = (uintBitsToFloat(c.xyz) - org) * scl, u = (uintBitsToFloat(g.xyz) - org) * scl;
-			for (uint k = 0u; k < 3u; k++) put(to, k, floatBitsToUint(vec4(p[k], q[k], r[k], u[k]))); put(to, 3u, uvec4(a.w, b.w & 0xffffffu, c.w, g.w & ~LIVE));
-		} else if (pc.kind == 1u) { for (uint k = 0u; k < 3u; k++) put(to, k, uvec4(floatBitsToUint(vec2(p[k], q[k])), 0u, 0u)); put(to, 3u, uvec4(a.w, b.w & 0xffffffu, NONE, 0u)); }
+			put(to, 0u, floatBitsToUint(vec4(p.x, q.x, r.x, u.x))); put(to, 1u, floatBitsToUint(vec4(p.y, q.y, r.y, u.y))); put(to, 2u, floatBitsToUint(vec4(p.z, q.z, r.z, u.z))); put(to, 3u, uvec4(a.w, b.w & 0xffffffu, c.w, g.w & ~LIVE));
+		} else if (pc.kind == 1u) { put(to, 0u, uvec4(floatBitsToUint(vec2(p.x, q.x)), 0u, 0u)); put(to, 1u, uvec4(floatBitsToUint(vec2(p.y, q.y)), 0u, 0u)); put(to, 2u, uvec4(floatBitsToUint(vec2(p.z, q.z)), 0u, 0u)); put(to, 3u, uvec4(a.w, b.w & 0xffffffu, NONE, 0u)); }
 		else {	// world -> grid of the bottom level
 			U32 v = U32(c.xy); uvec2 as = uvec2(v.v[14], v.v[15]); Slots bh = Slots(as); vec3 bo = uintBitsToFloat(bh.v[0].xyz), bs = uintBitsToFloat(bh.v[1].xyz);
-			mat3 m; vec3 t; for (int r = 0; r < 3; r++) { for (int q = 0; q < 3; q++) m[q][r] = uintBitsToFloat(v.v[r * 4 + q]); t[r] = uintBitsToFloat(v.v[r * 4 + 3]); }
+
+#define ROW(r) vec4(uintBitsToFloat(uvec4(v.v[r * 4], v.v[r * 4 + 1], v.v[r * 4 + 2], v.v[r * 4 + 3])))
+			const vec4 r0 = ROW(0), r1 = ROW(1), r2 = ROW(2); const mat3 m = transpose(mat3(r0.xyz, r1.xyz, r2.xyz)); const vec3 t = vec3(r0.w, r1.w, r2.w);
 			mat3 inv = inverse(m); vec3 it = -(inv * t);
-			for (uint r = 0u; r < 3u; r++) put(to, r, floatBitsToUint(vec4(inv[0][r], inv[1][r], inv[2][r], it[r] - bo[r]) * bs[r]));
+
+#define ROW3(r) put(to, r, floatBitsToUint(vec4(inv[0][r], inv[1][r], inv[2][r], it[r] - bo[r]) * bs[r]));
+			ROW3(0) ROW3(1) ROW3(2)
 			put(to, 3u, uvec4(as.x >> 6 | as.y << 26, v.v[12], v.v[13] & 0x0fffffffu | c.z << 28, a.w | (as.y >> 6 & 127u | (as.y >> 31 != 0u ? 128u : 0u) | as.y >> 6 & 128u) << 24));
 		}
 	}
+	put(slot, 0u, uvec4(uint(qb.x) | uint(qb.y) << 16, uint(qb.z) | e.x << 16 | e.y << 20 | e.z << 24, first | im << 24, vm));
 	if (nl != 0u) { memoryBarrierBuffer(); if (atomicAdd(pc.work.leaves, nl) + nl == pc.work.live) Slots(pc.dst).v[4].z = pc.work.slots; }	// all nodes are made by then
 }
 
@@ -54,13 +109,13 @@ void main()
 		if (me != 0u) return; Slots h = Slots(pc.dst); uint n = pc.work.live; bool none = n == 0u; vec3 lo = none ? vec3(0) : dec3(pc.work.lo), hi = none ? vec3(0) : dec3(pc.work.hi);
 		h.v[0] = uvec4(floatBitsToUint(org), 0u); h.v[1] = uvec4(floatBitsToUint(scl), pc.kind); h.v[2] = uvec4(floatBitsToUint(lo), n); h.v[3] = uvec4(floatBitsToUint(hi), 0u); h.v[4] = uvec4(pc.dst, 1u, 0u);	// 4: its own address and the slots in use, for shaders that get it through a descriptor
 		if (none) { put(0u, 0u, uvec4(0)); put(0u, 1u, uvec4(~0u)); put(0u, 2u, uvec4(~0u, ~0u, 0u, 0u)); put(0u, 3u, uvec4(0)); return; }
-		pc.b.v[0] = n > 1u ? (pc.work.inner - 1u) | INNER : pc.a.v[1]; pc.b.v[1] = 0u; pc.work.slots = 1u; pc.work.tasks = 1u; pc.work.leaves = 0u; pc.work.next = 0u; return;
+		pc.b.v[0] = uvec2(n > 1u ? (pc.work.inner - 1u) | INNER : pc.a.v[1], 0u); pc.work.slots = 1u; pc.work.tasks = 1u; pc.work.leaves = 0u; pc.work.next = 0u; return;
 	}
 	uint n = pc.work.live, mine = atomicAdd(pc.work.next, 1u);
 	for (uint spin = 0u; spin < SPIN; spin++) {
 		memoryBarrierBuffer(); if (pc.work.leaves >= n) break;
 		if (mine >= n) continue;
-		uint bn = pc.b.v[2u * mine], slot = pc.b.v[2u * mine + 1u]; if (bn == NONE || slot == NONE) continue;
-		expand(bn, slot, org, scl); spin = 0u; mine = atomicAdd(pc.work.next, 1u);
+		uvec2 job = pc.b.v[mine]; if (job.x == NONE || job.y == NONE) continue;
+		expand(mine, job.x, job.y, org, scl); spin = 0u; mine = atomicAdd(pc.work.next, 1u);
 	}
 }

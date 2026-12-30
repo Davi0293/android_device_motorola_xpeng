@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "as_spv.inc"
+#include "as_old.inc"
 enum { P_INIT, P_COPY, P_PROP, P_LEAF, P_OTHER, P_KEYS, P_COUNT, P_SUM, P_MOVE, P_SMALL, P_PLOC, P_ROOT, P_WIDE, P_N };
 enum { HEADER = 128, SLOT = 64, BLOCK = 4096, WORK = 256, MAXLEAVES = 65535 * 64 };
 #define NEXT(X) X(CreateBuffer) X(CreateDescriptorPool) X(CreateDescriptorSetLayout) X(GetDescriptorSetLayoutSupport) X(UpdateDescriptorSets) \
@@ -54,11 +55,12 @@ static int ready(xp_device *d)
 		static const struct { const uint32_t *code; size_t bytes; uint32_t mode; } k[P_N] = {
 			{ g_misc, sizeof(g_misc), 0 }, { g_misc, sizeof(g_misc), 1 }, { g_misc, sizeof(g_misc), 2 }, { g_leaf, sizeof(g_leaf), 0 }, { g_leaf, sizeof(g_leaf), 1 }, { g_sort, sizeof(g_sort), 0 }, { g_sort, sizeof(g_sort), 1 },
 			{ g_sort, sizeof(g_sort), 2 }, { g_sort, sizeof(g_sort), 3 }, { g_sort, sizeof(g_sort), 4 }, { g_ploc, sizeof(g_ploc), 0 }, { g_wide, sizeof(g_wide), 1 }, { g_wide, sizeof(g_wide), 0 } };
+		const int old = !!(g_rt & 8);	/* debug.vendor.xpvk.rt_tree=0 */
 		VkPushConstantRange r = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push) }; int ok;
 		VkPipelineLayoutCreateInfo li = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &r };
 		ok = !d->CreatePipelineLayout(d->dev, &li, NULL, &x->layout);
 		for (int i = 0; ok && i < P_N; i++) {
-			VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, k[i].bytes, k[i].code }; VkShaderModule m = VK_NULL_HANDLE;
+			const int ploc = old && k[i].code == g_ploc, wide = old && k[i].code == g_wide; VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, ploc ? sizeof(g_ploc_old) : wide ? sizeof(g_wide_old) : k[i].bytes, ploc ? g_ploc_old : wide ? g_wide_old : k[i].code }; VkShaderModule m = VK_NULL_HANDLE;
 			uint32_t v[2] = { x->wave, k[i].mode }; VkSpecializationMapEntry e[2] = { { 0, 0, 4 }, { 1, 4, 4 } }; VkSpecializationInfo si = { 2, e, 8, v };
 			VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rq = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, NULL, x->wave };
 			ok = !d->CreateShaderModule(d->dev, &mi, NULL, &m);
@@ -83,7 +85,7 @@ static uint64_t top_leaves(uint64_t n) { return n + (7 * n < 16384 ? 7 * n : 163
 typedef struct { uint64_t leaf, bins, a, b, ones, cnt, end; uint32_t blocks; } parts;	/* of the scratch memory */
 static parts split(uint64_t n)
 {
-	parts p; p.blocks = (uint32_t)((n + BLOCK - 1) / BLOCK); p.leaf = WORK; p.bins = p.leaf + 64 * n; p.a = p.bins + 32 * n; p.b = p.a + 8 * n + 64; p.ones = p.b + 8 * n + 64;
+	parts p; p.blocks = (uint32_t)((n + BLOCK - 1) / BLOCK); p.leaf = WORK; p.bins = p.leaf + 64 * n; p.a = p.bins + 88 * n; p.b = p.a + 8 * n + 64; p.ones = p.b + 8 * n + 64;
 	p.cnt = (p.ones + 12 * n + 63) & ~63ull; p.end = p.cnt + 1024ull * p.blocks; return p;
 }
 static VKAPI_ATTR void VKAPI_CALL as_GetAccelerationStructureBuildSizesKHR(VkDevice dev, VkAccelerationStructureBuildTypeKHR t, const VkAccelerationStructureBuildGeometryInfoKHR *i, const uint32_t *max, VkAccelerationStructureBuildSizesInfoKHR *o)

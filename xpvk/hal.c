@@ -925,6 +925,7 @@ static int xp_open(const struct hw_module_t *mod, const char *id, struct hw_devi
 	g_rt = xp_a6xx_ok && (property_get_bool("persist.vendor.xpvk.rt", 0) || property_get_bool("debug.vendor.xpvk.rt", 0));
 	if (g_rt && property_get_bool("debug.vendor.xpvk.rt_empty", 0)) g_rt |= 2;
 	if (g_rt && property_get_bool("debug.vendor.xpvk.rt_far", 0)) g_rt |= 4;	/* always through addresses */
+	if (g_rt && !property_get_bool("debug.vendor.xpvk.rt_tree", 1)) g_rt |= 8;	/* the builder's last steps as they were (as_old.inc) */
 	if (g_rt) xp_rq_pad = property_get_int32("debug.vendor.xpvk.rt_pad", 0), xp_rq_early = property_get_bool("debug.vendor.xpvk.rq_early", 1), xp_rq_lib = property_get_bool("debug.vendor.xpvk.rq_lib", 1);
 	g_prof = g_prof ? 1 + property_get_int32("debug.vendor.xpvk.prof_all", 0) : 0;
 	xp_dev = *real_dev;

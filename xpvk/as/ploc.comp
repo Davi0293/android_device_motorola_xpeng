@@ -4,9 +4,33 @@
 #include "build.glsl"
 #extension GL_EXT_shader_atomic_int64 : disable
 // a = sorted key/id pairs (ids are overwritten with the nodes of a range), b = ranges, all ones before
-#define RADIUS 8u	// 16 builds slower, and its trees are worse in most scenes
+void node_box(uint id, out vec3 lo, out vec3 hi)
+{
+	if ((id & INNER) == 0u) leaf_box(id, lo, hi); else { Bin b = pc.bins.v[id & ~INNER]; lo = min(b.box[0], b.box[2]); hi = max(b.box[1], b.box[3]); }
+}
+// Looks at 8 neighbours on each side: 16 builds slower, and its trees are worse in most scenes
 shared uint ids[S]; shared vec3 blo[S], bhi[S]; shared uint cand[S];
 uint delta(uint i) { uint l = pc.a.v[2u * i], r = pc.a.v[2u * i + 2u]; return l != r ? 32u + uint(findMSB(l ^ r)) : uint(findMSB(i ^ (i + 1u))); }
+/* A new node, with the best way to fill wide nodes with what is below it (Ylitie, Karras, Laine 2017), as long as no place stays free next to an inner child: the room for the tree counts on
+ * that. So a kid never gets more places than it has leaves, which the costs say and SHARE() makes sure of, whatever numbers a scene has. A split and its cost are one number, the split in
+ * the last three bits. Leaves count nothing: each is there once anyway. */
+#define NEVER 1e38
+void below(uint id, out float c[8], out int leaves)	// c[n]: with n places
+{
+	vec3 a = vec3(0, NEVER, NEVER); vec4 b = vec4(NEVER); leaves = 1; if ((id & INNER) != 0u) { uint i = id & ~INNER; a = pc.bins.v[i].cost; b = pc.bins.v[i].more; leaves = int(pc.bins.v[i].kids.z >> 21); }
+	c = float[8](NEVER, a.x, a.y, a.z, b.x, b.y, b.z, b.w);
+}
+Bin merged(vec3 lo0, vec3 hi0, uint kid0, vec3 lo1, vec3 hi1, uint kid1)
+{
+	float l[8], r[8]; int nl, nr; below(kid0, l, nl); below(kid1, r, nr);
+#define SPLIT(n, k) ((floatBitsToUint(l[k] + r[n - k]) & ~7u) | uint(k))
+#define SHARE(n, m) uint(min(max(int(m & 7u), n - nr), nl)) << (3 * n - 6)
+	uint m2 = SPLIT(2, 1), m3 = min(SPLIT(3, 1), SPLIT(3, 2)), m4 = min(min(SPLIT(4, 1), SPLIT(4, 2)), SPLIT(4, 3)), m5 = min(min(SPLIT(5, 1), SPLIT(5, 2)), min(SPLIT(5, 3), SPLIT(5, 4))),
+		m6 = min(min(min(SPLIT(6, 1), SPLIT(6, 2)), min(SPLIT(6, 3), SPLIT(6, 4))), SPLIT(6, 5)), m7 = min(min(min(SPLIT(7, 1), SPLIT(7, 2)), min(SPLIT(7, 3), SPLIT(7, 4))), min(SPLIT(7, 5), SPLIT(7, 6))),
+		m8 = min(min(min(SPLIT(8, 1), SPLIT(8, 2)), min(SPLIT(8, 3), SPLIT(8, 4))), min(min(SPLIT(8, 5), SPLIT(8, 6)), SPLIT(8, 7)));
+	Bin b; b.box = vec3[4](lo0, hi0, lo1, hi1); int n = min(nl + nr, 8); b.kids = uvec3(kid0, kid1, SHARE(2, m2) | SHARE(3, m3) | SHARE(4, m4) | SHARE(5, m5) | SHARE(6, m6) | SHARE(7, m7) | SHARE(8, m8) | uint(n) << 21);
+	b.cost = vec3(area(min(lo0, lo1), max(hi0, hi1)) + (n < 8 ? 0.0 : uintBitsToFloat(m8)), uintBitsToFloat(m2), uintBitsToFloat(m3)); b.more = uintBitsToFloat(uvec4(m4, m5, m6, m7)); return b;
+}
 void main()
 {
 	uint me = gl_SubgroupInvocationID, from = gl_GlobalInvocationID.x, to = from, n = pc.work.live, last = n - 1u; bool on = from < n && n > 1u;
@@ -21,7 +45,7 @@ void main()
 		uint size = to - from + 1u; bool top = subgroupAny(on && size == n);
 		uvec4 todo = subgroupBallot(on && (top || size > S / 2u));
 		while (any(notEqual(todo, uvec4(0)))) {
-			uint who = subgroupBallotFindLSB(todo); todo[who >> 5] &= ~(1u << (who & 31u));
+			uint who = subgroupBallotFindLSB(todo); todo &= ~mix(uvec4(0), uvec4(1u << (who & 31u)), equal(uvec4(who >> 5), uvec4(0, 1, 2, 3)));
 			uint beg = subgroupShuffle(from, who), mid = subgroupShuffle(parent, who), end = subgroupShuffle(to, who);
 			bool hi = me >= S / 2u; uint k = hi ? me - S / 2u : me, base = hi ? mid + 1u : beg, len = hi ? end - mid : mid + 1u - beg;
 			uint id = k < len ? pc.a.v[2u * (base + k) + 1u] : NONE;
@@ -31,12 +55,18 @@ void main()
 			for (uint g2 = 0u; g2 < 2u * S && cnt > (top ? 1u : S / 2u); g2++) {
 				id = NONE; vec3 l = blo[me], h = bhi[me]; cand[me] = NONE; barrier();
 				uint best = NONE;
-				if (me < cnt) for (uint i = 1u; i <= min(RADIUS, me); i++) { uint j = me - i; uint sa = (floatBitsToUint(area(min(l, blo[j]), max(h, bhi[j]))) << 1) & ~(S - 1u); best = min(best, sa | j); atomicMin(cand[j], sa | me); }
+				if (me < cnt) {	// the 8 in front of it, all at once: the reads wait together
+#define EACH(X) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8)
+#define READ(i) const uint j##i = uint(max(int(me) - i, 0)), no##i = uint(int(me) - i >> 31); const vec3 l##i = blo[j##i], h##i = bhi[j##i];
+#define LOOK(i) const uint a##i = (floatBitsToUint(area(min(l, l##i), max(h, h##i))) << 1) & ~(S - 1u) | no##i; best = min(best, a##i | j##i);
+#define TELL(i) atomicMin(cand[j##i], a##i | me);
+					EACH(READ) EACH(LOOK) EACH(TELL)
+				}
 				barrier(); best = min(best, cand[me]); uint other = best & (S - 1u);
 				bool pair = subgroupShuffle(other, other) == me && me < cnt && best != NONE && other < cnt;
 				if (me < cnt) id = ids[me];
 				if (pair) {
-					if (me < other) { l = min(l, blo[other]); h = max(h, bhi[other]); uint in_ = atomicAdd(pc.work.inner, 1u); pc.bins.v[in_] = Bin(l, id, h, ids[other]); id = in_ | INNER; }
+					if (me < other) { uint in_ = atomicAdd(pc.work.inner, 1u); vec3 ol = blo[other], oh = bhi[other]; pc.bins.v[in_] = merged(l, h, id, ol, oh, ids[other]); id = in_ | INNER; l = min(l, ol); h = max(h, oh); }
 					else id = NONE;
 				}
 				barrier(); have = subgroupBallot(id != NONE); cnt = subgroupBallotBitCount(have); at = subgroupBallotExclusiveBitCount(have);
