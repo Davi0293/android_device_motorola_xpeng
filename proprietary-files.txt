@@ -347,7 +347,7 @@ vendor/gpu/kbc/unified_kbcs_64.bin
 vendor/gpu/kbc/unified_ksqs.bin
 
 # Graphics - Vulkan
-vendor/lib64/hw/vulkan.adreno.so|83ae766b143a90f29b33424a020867865e539eac|f4c74796d422e7595fabd4a605a02b3437458c7d
+vendor/lib64/hw/vulkan.adreno.so|83ae766b143a90f29b33424a020867865e539eac|c48bf7614106d888a4fc1cfdfddf23f97efae62c
 
 # IRQ balance
 vendor/etc/msm_irqbalance.conf
