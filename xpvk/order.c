@@ -48,7 +48,11 @@ static inline void add(set *s, unsigned u, unsigned n)
 	if (n - 1 < 63 && u % 64 + n <= 64 && u < UNITS) { s->w[u / 64] |= ((1ull << n) - 1) << u % 64; return; }	/* nearly always */
 	for (; n && u < UNITS; ) { unsigned b = u % 64, k = 64 - b < n ? 64 - b : n; s->w[u / 64] |= bits(k) << b; u += k; n -= k; }
 }
-static inline void del(set *s, unsigned u, unsigned n) { for (; n--; u++) s->w[u / 64] &= ~(1ull << (u % 64)); }
+static inline void del(set *s, unsigned u, unsigned n)
+{
+	if (n - 1 < 63 && u % 64 + n <= 64) { s->w[u / 64] &= ~(((1ull << n) - 1) << u % 64); return; }
+	for (; n--; u++) s->w[u / 64] &= ~(1ull << (u % 64));
+}
 static inline int any(const set *s, unsigned u, unsigned n)
 {
 	if (n - 1 < 63 && u % 64 + n <= 64 && u < UNITS) return (s->w[u / 64] >> u % 64 & ((1ull << n) - 1)) != 0;
@@ -263,9 +267,13 @@ static int32_t later(const state *s, const ins *x, int32_t now)
 static int sync(const state *s, const ins *x)
 {
 	int f = 0; if (!s->on) return 0;
-	for (int i = 0; i < x->ns; i++) { if (any(&s->ss, x->s[i].u, x->s[i].n)) f |= 1; if (any(&s->sy, x->s[i].u, x->s[i].n)) f |= 2; }
+	for (int i = 0; i < x->ns; i++) {
+		const unsigned u = x->s[i].u, n = x->s[i].n, c = u / 64; if (u >= UNITS || !n) continue; const uint64_t m = bits(n) << u % 64;	/* nearly always all in one word */
+		if (s->ss.w[c] & m || (u % 64 + n > 64 && any(&s->ss, u, n))) f |= 1; if (s->sy.w[c] & m || (u % 64 + n > 64 && any(&s->sy, u, n))) f |= 2;
+	}
 	for (int i = 0; i < x->nd - x->lost; i++) {
-		unsigned u = x->d[i].u, n = x->d[i].n; if (any(&s->ss, u, n)) f |= 1; if (any(&s->sy, u, n)) f |= 2;
+		const unsigned u = x->d[i].u, n = x->d[i].n, c = u / 64; if (u >= UNITS || !n) continue; const uint64_t m = bits(n) << u % 64;
+		if (u % 64 + n <= 64 && !((s->ss.w[c] | s->sy.w[c] | s->sswar.w[c] | s->stwar.w[c] | s->lwar.w[c] | s->war.w[c]) & m)) continue; if (any(&s->ss, u, n)) f |= 1; if (any(&s->sy, u, n)) f |= 2;
 		/* a register that a special function, texture read or memory access may not have read yet; those of the same kind read theirs in order */
 		if ((!x->sfu && any(&s->sswar, u, n)) || (!x->lost && any(&s->stwar, u, n)) || (!(x->local && x->mem == 1) && any(&s->lwar, u, n))) f |= 1; if (!x->tex && (!x->ldst || x->local) && any(&s->war, u, n)) f |= 1;
 	}
@@ -765,10 +773,10 @@ static int arrange(const prog *p, int *id, int n, state *S, dag *g, int *out, ta
 typedef struct { int32_t def, end; int32_t up, ring; uint16_t u, was; } val;	/* one unit of a result: written at def, read for the last time at end (twice the position in the block; odd: behind the reads of
 				 * the instruction there); up: the results it can only move with; ring: all of those, in a circle */
 typedef struct { val *v; int32_t *q; int nv; } vals;
-enum { FAROFF = 48 };
+enum { FAROFF = 48, PARTS = 16 };
 
 static int32_t top_(vals *k, int32_t v) { while (k->v[v].up != v) v = k->v[v].up = k->v[k->v[v].up].up; return v; }
-static void tie(vals *k, int32_t a, int32_t b) { a = top_(k, a); b = top_(k, b); if (a == b) return; if (a > b) { int32_t t = a; a = b; b = t; } k->v[b].up = a; int32_t t = k->v[a].ring; k->v[a].ring = k->v[b].ring; k->v[b].ring = t; }
+static void tie(vals *k, int32_t a, int32_t b) { if (a == b) return; a = top_(k, a); b = top_(k, b); if (a == b) return; if (a > b) { int32_t t = a; a = b; b = t; } k->v[b].up = a; int32_t t = k->v[a].ring; k->v[a].ring = k->v[b].ring; k->v[b].ring = t; }
 
 /* Sets of registers as a group of values sees them, W words long. fit loses the places where the part that lies by units behind the group's start would meet a unit that is not in idle */
 static inline void narrow(set *fit, const set *idle, unsigned by, int W)
@@ -836,7 +844,10 @@ static int spread(ins *x, const int *id, int n, const set *out, unsigned limit, 
 		int best = 0, step = gk & 2 ? 2 : 1; int32_t bv = -1; const int max = gk == 1 ? (int)htop : gk == 2 ? (int)ftop : (int)limit;
 		/* where lo may go: all it takes there is idle. Only for those whose parts are all made at the same time */
 		const int W = (G + 63) / 64; set fit; align(&fit, lo, step, W); if (one) do { narrow(&fit, &idle, (unsigned)(k.v[v].u - lo), W); v = k.v[v].ring; } while (v != g);
-		for (int z = lo, here = 1; here || hi + z - lo < max; z = onward(&fit, here ? 0 : z + 1, W), here = 0) {	/* where it is now first */
+		/* its parts, how far behind lo each lies and until when it is needed; most: the first place that is too far up for one of them */
+		int np = 0, off[PARTS], most = max - (hi - lo); int32_t end[PARTS]; if (one) do { const val *a = &k.v[v]; if (np == PARTS) { np = 0; break; } off[np] = a->u - lo; end[np] = a->end; const int up = (full[v] & 2 && ftop < limit ? (int)ftop : (int)limit), uh = full[v] & 1 && (int)htop < up ? (int)htop : up; if (uh - off[np] < most) most = uh - off[np]; np++; v = a->ring; } while (v != g);
+		v = g;
+		for (int z = lo, here = 1; here || (!np && hi + z - lo < max); z = onward(&fit, here ? 0 : z + 1, W), here = 0) {	/* where it is now first */
 			const int s = z - lo; if (!here && !s) continue; int32_t sum = 0; int ok = 1; v = g;
 			do {
 				const val *a = &k.v[v]; const int u = a->u + s; if ((full[v] & 2 && u >= (int)ftop) || (full[v] & 1 && u >= (int)htop)) { ok = 0; break; }
@@ -847,6 +858,12 @@ static int spread(ins *x, const int *id, int n, const set *out, unsigned limit, 
 			} while (v != g);
 			if (here && !ok) sum = 1 << 24, ok = 1;	/* writes over its own sources, with repeat: any other place is better */
 			if (ok) bv = sum, best = s; if (!bv) break;	/* nothing is better */
+		}
+		/* the same as the loop above for nearly all of them, who were made at one time: from there on until and next say it all */
+		for (int c = 0; np && bv && c < W; c++) for (uint64_t w = fit.w[c]; w; w &= w - 1) {
+			const int z = c * 64 + __builtin_ctzll(w); if (z >= most) { c = W; break; } if (z == lo) continue; int32_t sum = 0; int j = 0;
+			for (; j < np; j++) { const int u = z + off[j]; const int32_t then = next[u]; if (then <= end[j] || no[u] >= at[u]) break; sum += pinch(born - until[u]) + pinch(then - end[j]); if (sum >= bv) break; }
+			if (j == np) { bv = sum; best = z - lo; if (!sum) { c = W; break; } }
 		}
 		done |= best; v = g;
 		do {
@@ -907,10 +924,10 @@ static int32_t place(loom *m, dag *g, const ins *y, const state *S, int32_t t, i
 	const vals *k = &m->k; int lo = m->limit, hi = 0, gk = 0; int32_t v = t; do { int u = k->v[v].was; if (u - m->low[v] < lo) lo = u - m->low[v]; if (u > hi) hi = u; gk |= m->full[v]; v = k->v[v].ring; } while (v != t);
 	int step = gk & 2 ? 2 : 1, max = gk == 1 ? m->htop : gk == 2 ? m->ftop : m->limit;
 	int32_t best = NEVER, bs = 1 << 30;
-	const int W = (m->limit + 63) / 64; set fit, all; for (int j = 0; j < W; j++) all.w[j] = borrow ? m->idle.w[j] : m->idle.w[j] & m->open.w[j]; align(&fit, lo, step, W); do narrow(&fit, &all, (unsigned)(k->v[v].was - lo), W); while ((v = k->v[v].ring) != t);
+	const int W = (m->limit + 63) / 64; set fit, all, waits; for (int j = 0; j < W; j++) all.w[j] = borrow ? m->idle.w[j] : m->idle.w[j] & m->open.w[j], waits.w[j] = S->sswar.w[j] | S->war.w[j] | S->ss.w[j] | S->sy.w[j] | S->stwar.w[j]; align(&fit, lo, step, W); do narrow(&fit, &all, (unsigned)(k->v[v].was - lo), W); while ((v = k->v[v].ring) != t);
 	for (int z = onward(&fit, 0, W); hi + z - lo < max; z = onward(&fit, z + 1, W)) {
 		const int s = z - lo; int32_t c = 0; int ok = 1; v = t;
-		do { int u = k->v[v].was + s; if ((m->full[v] & 2 && u >= m->ftop) || (m->full[v] & 1 && u >= m->htop)) { ok = 0; break; } int32_t d = 12 - (now - m->seen[u]); if (has(&S->sswar, (unsigned)u) || has(&S->war, (unsigned)u) || has(&S->ss, (unsigned)u) || has(&S->sy, (unsigned)u) || has(&S->stwar, (unsigned)u)) d = 24; if (m->due[u] >= 0) d += 12; if (d > c) c = d; v = k->v[v].ring; } while (v != t);
+		do { int u = k->v[v].was + s; if ((m->full[v] & 2 && u >= m->ftop) || (m->full[v] & 1 && u >= m->htop)) { ok = 0; break; } int32_t d = 12 - (now - m->seen[u]); if (has(&waits, (unsigned)u)) d = 24; if (m->due[u] >= 0) d += 12; if (d > c) c = d; v = k->v[v].ring; } while (v != t);
 		if (!ok) continue; c = 4 * c + (lo + s > 0 && !m->taken[lo + s - 1]) + (hi + s + 1 < m->limit && !m->taken[hi + s + 1]); if (c >= bs) continue;
 		if (borrow) { v = t; do { int u = k->v[v].was + s; if (m->due[u] >= 0 && !lend(m, g, y, v, m->due[u], i, 0)) { ok = 0; break; } v = k->v[v].ring; } while (v != t); if (!ok) continue; }
 		bs = c, best = s;
@@ -1605,9 +1622,9 @@ end:
 static int settle_in(tight *t, int tries, int16_t *by, uint64_t *l)
 {
 	const prog *p = t->p; const int nw = t->nw, whole = (int)p->ftop < t->lim ? (int)p->ftop : t->lim, half = t->half; int points = 0, cap = nw * 3 + 1024, ok = 0, nt = 0, ng = 0; for (int k = 0; k < p->nb; k++) points += t->cnt[k] + 1;
-	room R; R.W = (points + 63) / 64; R.r = malloc((size_t)cap * sizeof *R.r); R.of = malloc((size_t)nw * 6 * 4); R.at = malloc(GPRS * 4); R.occ = malloc(GPRS * (size_t)R.W * 8); knot *g = malloc((size_t)nw * sizeof *g); uint8_t *kind_ = malloc((size_t)nw * 3); if (!R.r || !R.of || !R.at || !R.occ || !g || !kind_) goto end;
-	R.nx = R.of + nw; R.lo = R.nx + nw; R.hi = R.lo + nw; int32_t *till = R.hi + nw, *todo = till + nw; uint8_t *fix0 = kind_ + nw, *full0 = fix0 + nw; memcpy(fix0, t->fix, (size_t)nw); memcpy(full0, t->full, (size_t)nw);
-	if (!spans(t, &R, cap, till, l, 0)) goto end;
+	room R; R.W = (points + 63) / 64; R.r = malloc((size_t)cap * sizeof *R.r); R.of = malloc((size_t)nw * 7 * 4); R.at = malloc(GPRS * 4); R.occ = malloc(GPRS * (size_t)R.W * 8); knot *g = malloc((size_t)nw * sizeof *g); uint8_t *kind_ = malloc((size_t)nw * 3); if (!R.r || !R.of || !R.at || !R.occ || !g || !kind_) goto end;
+	R.nx = R.of + nw; R.lo = R.nx + nw; R.hi = R.lo + nw; int32_t *till = R.hi + nw, *todo = till + nw, *met = todo + nw, mark = 0; uint8_t *fix0 = kind_ + nw, *full0 = fix0 + nw; memcpy(fix0, t->fix, (size_t)nw); memcpy(full0, t->full, (size_t)nw);
+	if (!spans(t, &R, cap, till, l, 0)) goto end; memset(met, 0, (size_t)nw * 4);	/* met: seen in the round mark */
 	together(t, g);
 	bounds(&R, nw, points); const int whole_only = !p->htop;	/* no half registers at all: then the lower halves speak for both */
 	for (int32_t v = nw - 1; v >= 0; v--) { const int32_t a = knot_(g, v); ng += a == v; if (whole_only && t->un[v] & 1) continue; g[v].next = g[a].first; g[a].first = v; g[a].size++; int n = 0; for (int32_t s = R.of[v]; s >= 0; s = R.r[s].next) n += R.r[s].e - R.r[s].s + 1; g[a].back += n; }
@@ -1618,12 +1635,12 @@ static int settle_in(tight *t, int tries, int16_t *by, uint64_t *l)
 		for (int32_t a = 0; a < nw; a++) if (kind_[a] == 1) { int bad = 0; for (int32_t v = g[a].first; v >= 0 && !bad; v = g[v].next) bad = meets(&R, t->un[v], v); if (bad) todo[nt++] = a; else lay(&R, t, g, a, 1); }	/* a new order may have brought some together */
 		for (int steps = tries > 1 || ng > 600 ? 300 + ng / 2 : 200 + ng / 3; nt; steps--) {
 			if (nt < few) few = nt; if (!steps) { ok = 0; break; } int b = 0; for (int z = 1; z < nt; z++) { const knot *x = &g[todo[z]], *y = &g[todo[b]]; if (x->size > y->size || (x->size == y->size && x->back > y->back)) b = z; } const int32_t a = todo[b]; todo[b] = todo[--nt];	/* the big ones first */
-			int lo = GPRS, hi = 0, best = GPRS, max = t->lim; int64_t bc = 1ll << 60; for (int32_t v = g[a].first; v >= 0; v = g[v].next) { const int u = t->un[v]; if (u < lo) lo = u; if (u > hi) hi = u; } const int step = t->full[a] & 2 ? 2 : 1;
-			for (int pass = 0; pass < 2 && best == GPRS; pass++) for (int s = -(lo / step) * step; hi + s < max; s += step) {	/* first where it is free */
-				int fine = 1; for (int32_t v = g[a].first; v >= 0 && fine; v = g[v].next) { const int u = t->un[v] + s; fine = allowed(full0[v], u, whole, half) && !has(&t->taken, (unsigned)u) && (pass || !meets(&R, u, v)); } if (!fine) continue;
+			int lo = GPRS, hi = 0, best = GPRS, max = t->lim; int64_t bc = 1ll << 60; int up = t->lim; for (int32_t v = g[a].first; v >= 0; v = g[v].next) { const int u = t->un[v]; if (u < lo) lo = u; if (u > hi) hi = u; if (full0[v] & 2 && whole - u < up) up = whole - u; if (full0[v] & 1 && half - u < up) up = half - u; } const int step = t->full[a] & 2 ? 2 : 1;	/* up: from there on one of them is too far up */
+			for (int pass = 0; pass < 2 && best == GPRS; pass++) for (int s = -(lo / step) * step; hi + s < max && s < up; s += step) {	/* first where it is free */
+				int fine = 1; for (int32_t v = g[a].first; v >= 0 && fine; v = g[v].next) { const int u = t->un[v] + s; fine = !has(&t->taken, (unsigned)u) && (pass || !meets(&R, u, v)); } if (!fine) continue;
 				if (!pass) { int64_t c = s != 0; if (lo + s > 0) c += !meets(&R, lo + s - 1, g[a].first); if (hi + s + 1 < max) c += !meets(&R, hi + s + 1, g[a].first); if (c < bc) bc = c, best = s; continue; }	/* where it leaves the smallest gaps */
-				int32_t who[32]; int nw_ = 0; int64_t c = 1000 + dice(t) % 500;	/* else where it costs least to take out those who are there */
-				for (int32_t v = g[a].first; v >= 0 && c < bc; v = g[v].next) for (int32_t q = R.at[t->un[v] + s]; q >= 0 && c < bc; q = R.nx[q]) { if (!both(&R, q, v)) continue; const int32_t y = knot_(g, q); if (among(who, nw_, y)) continue; if (t->fix[y] || nw_ == 32) { c = 1ll << 60; break; } who[nw_++] = y; c += g[y].cost + 10000 * (int64_t)g[y].back; }
+				int nw_ = 0; mark++; int64_t c = 1000 + dice(t) % 500;	/* else where it costs least to take out those who are there */
+				for (int32_t v = g[a].first; v >= 0 && c < bc; v = g[v].next) for (int32_t q = R.at[t->un[v] + s]; q >= 0 && c < bc; q = R.nx[q]) { if (!both(&R, q, v)) continue; const int32_t y = knot_(g, q); if (met[y] == mark) continue; if (t->fix[y] || nw_ == 32) { c = 1ll << 60; break; } met[y] = mark; nw_++; c += g[y].cost + 10000 * (int64_t)g[y].back; }
 				if (c < bc) bc = c, best = s;
 			}
 			if (best == GPRS) { ok = 0; goto end; } g[a].by = best;
