@@ -1295,8 +1295,8 @@ static int total(const prog *p, const lists *l, int *id)
  *  - settle_in(): a register for every web, below the limit; webs that have to lie next to each other move together. Those the outside knows (inputs, results, arrays) stay where they are
  * Nothing is spilled; the only instructions added are the cheap ones of afresh(), at most AFRESH of them. All the other steps follow as usual, inside the new limit, and same() compares the end with what the compiler wrote. */
 static const uint8_t LIMITS[] = { 8, 9, 10, 12, 16, 21, 32 };	/* 16, 14, 12, 10, 8, 6 and 4 waves; below that there are enough */
-enum { TRIES = 2, ORDERS = 6, AFRESH = 24, HOPE = 32, USUAL = 85, GLUE = 50, GROUP = 64, BIG = 400, SOSO = 90 };	/* AFRESH: how many instructions may run again; HOPE: how many units too much are worth a try; USUAL: cycles left of 100 after ordering, for most shaders;
-						 * GLUE: one instruction of so many saved is worth it; GROUP: how many units may have to lie next to each other; BIG, SOSO: from so many cycles on, and with so many left of 100, a second try is worth its time */
+enum { TRIES = 2, ORDERS = 6, AFRESH = 24, HOPE = 32, USUAL = 85, GLUE = 50, GROUP = 64, POOR = 95 };	/* AFRESH: how many instructions may run again; HOPE: how many units too much are worth a try; USUAL: cycles left of 100 after ordering, for most shaders;
+						 * GLUE: one instruction of so many saved is worth it; GROUP: how many units may have to lie next to each other; POOR: with fewer registers and up to so many cycles left of 100 the order with those of the compiler is not looked for */
 typedef struct {
 	const prog *p; int nw, W, lim, half; int32_t *at, *res, *us, *node; uint16_t *un; uint8_t *fix, *full, *from1; int **L, *cnt; uint64_t *in, *out; set taken; uint32_t seed; void *m[8]; int nm, again[AFRESH], na;
 } tight;	/* nw: webs; W: words of a set of them; lim, half: units they may use, and those that are read as half registers; us: the webs of all units of all operands, those that instruction i reads from at[i] on, those it writes from
@@ -1689,7 +1689,8 @@ static int better(given *v, uint64_t *c, int n, int room, const uint32_t *table,
 	if (!limit) most_ = was - 1, v->state = 0;	/* what follows writes into p, too */
 	if (limit) {
 		if (!few->limit) {	/* only if the compiler counts as this does: then nobody else uses registers that this does not know of */
-			few->limit = few->keep ? (int)(p->top + 7) / 8 : below_(p); few->front = front(c, p->first); if ((*full >= 0 && (*full != (int)(p->ftop + 7) / 8 || *half != (int)(p->htop + 3) / 4)) || !few->limit || few->front > few->limit * 8 || !inside(table, (unsigned)few->limit, (p->top + 7) / 8) || !fewer(p, few->limit, few->keep, &few->saved, &few->s, &few->org, &few->map, &few->redo, &few->nredo)) few->limit = -1;
+			int far = few->keep; for (int i = p->first; !far && i < n; i++) far = p->x[i].tex || p->x[i].ldst;	/* who never waits for memory gets nothing from more waves */
+			few->limit = few->keep ? (int)(p->top + 7) / 8 : far ? below_(p) : 0; few->front = front(c, p->first); if ((*full >= 0 && (*full != (int)(p->ftop + 7) / 8 || *half != (int)(p->htop + 3) / 4)) || !few->limit || few->front > few->limit * 8 || !inside(table, (unsigned)few->limit, (p->top + 7) / 8) || !fewer(p, few->limit, few->keep, &few->saved, &few->s, &few->org, &few->map, &few->redo, &few->nredo)) few->limit = -1;
 		}
 		if (few->limit < 0) goto end; most_ = few->keep ? was - 1 : was + (int32_t)((int64_t)was * worth_(few->limit, steps) / 100); h = &few->s; org = few->org; map = few->map;
 	}
@@ -1758,24 +1759,24 @@ end:
 }
 int xpvk_order(uint64_t *c, int n, int room, const uint32_t *table, int32_t *before, int32_t *after, int *full, int *half)
 {
-	int32_t was = 0, now = 0, then[3] = { 0, 0, 0 }; int r = 0, all = 0, got = -1, f[3], h[3]; const int waves = full && xpvk_order_steps & (64 | 128), copies_ = full && xpvk_order_steps & 256; if (room < n) room = n; const size_t R = (size_t)room;
-	given v; memset(&v, 0, sizeof v); less few[3]; memset(few, 0, sizeof few); uint64_t *w = waves || copies_ ? malloc(R * 24) : NULL;
+	int32_t was = 0, now = 0, then[2] = { 0, 0 }; int r = 0, all = 0, got = -1, f[2], h[2]; const int waves = full && xpvk_order_steps & (64 | 128), copies_ = full && xpvk_order_steps & 256; if (room < n) room = n; const size_t R = (size_t)room;
+	given v; memset(&v, 0, sizeof v); less few[2]; memset(few, 0, sizeof few); uint64_t *w = waves || copies_ ? malloc(R * 24) : NULL;
 #define FRESH(d) do { memcpy(d, c, (size_t)n * 8); memset((d) + n, 0, (R - (size_t)n) * 8); } while (0)
 #define TRY(res, d, now_, few_, f_, h_) for (int steps = xpvk_order_steps, without; !res; steps &= ~without) { without = 0; res = better(&v, d, n, room, table, &was, now_, steps, &without, few_, f_, h_); if ((few_) != NULL || !(steps & without)) break; }	/* fewer registers that did not work out once hardly ever do with less (1 of 57), and each time costs a whole run */
-	/* with registers chosen anew. k: 0: fewer of them; 1: also without the copies from one to another, another try for long shaders that got little out of the first; 2: as many as now, without the copies */
-	for (int k = 0; w && k < 3; k++) {
-		uint64_t *const to = w + R * (size_t)k; int ok = 0; if (k ? !copies_ : !waves) continue; if (k == 1 ? got < 0 || then[0] < BIG || then[0] * 100ll < was * (int64_t)SOSO : got >= 0) continue;
-		few[k].keep = k == 2; few[k].saved = k > 0; f[k] = *full; h[k] = *half; FRESH(to); TRY(ok, to, &then[k], &few[k], &f[k], &h[k]) if (!ok) continue;
-		if (k == 1) { if (then[1] < then[0]) got = 1; continue; }
-		/* most shaders lose next to nothing by fewer registers, and hardly any does without the copies: then the order with the registers of the compiler need not be looked for. But if this did not
-		 * leave a shader as much better than the compiler's order as most are, see what that gives. Not for the copies: without them it is better in all but 3 of 100 cases, and in some games
-		 * no shader is as much better as most (Super Mario Odyssey: 11 % on average), so that each was ordered twice */
-		const int64_t more = 100 + (k ? 0 : worth_(few[0].limit, xpvk_order_steps)); if (!all && !k && then[k] * 10000ll > was * USUAL * more) { all = 1; FRESH(w + R); TRY(r, w + R, &now, NULL, NULL, NULL) }
+	/* with registers chosen anew. k: 0: fewer of them; 1: as many as now, without the copies from one to another. Fewer of them and no copies was a third way, for shaders that got little out of the first: that
+	 * took as long as the first, brought 0.07 % of the cycles, and in Super Mario Odyssey nearly every shader went through it (2026-12-30) */
+	for (int k = 0; w && k < 2 && got < 0; k++) {
+		uint64_t *const to = w + R * 2 * (size_t)k; int ok = 0; if (k ? !copies_ : !waves) continue;
+		few[k].keep = few[k].saved = k; f[k] = *full; h[k] = *half; FRESH(to); TRY(ok, to, &then[k], &few[k], &f[k], &h[k]) if (!ok) continue;
+		/* most shaders lose next to nothing by fewer registers, and hardly any does without the copies: then the order with the registers of the compiler need not be looked for. That is only worth
+		 * its time where fewer registers leave a shader hardly better than the compiler's order: of 47 that were left with 85 to 95 % of the cycles it won for one, by 2 %. Not for the copies:
+		 * without them it is better in all but 3 of 100 cases */
+		const int64_t more = 100 + (k ? 0 : worth_(few[0].limit, xpvk_order_steps)), poor = USUAL * more > POOR * 100 ? USUAL * more : POOR * 100; if (!k && then[k] * 10000ll > was * poor) { all = 1; FRESH(w + R); TRY(r, w + R, &now, NULL, NULL, NULL) }
 		if (!all || !r || then[k] * 100ll <= now * more) got = k;
 	}
-	if (got < 0 && !all) TRY(r, c, &now, NULL, NULL, NULL) else if (got >= 0 || r) memcpy(c, w + R * (size_t)(got < 0 ? 1 : got), R * 8), r = 1;
+	if (got < 0 && !all) TRY(r, c, &now, NULL, NULL, NULL) else if (got >= 0 || r) memcpy(c, w + R * (size_t)(got < 0 ? 1 : 2 * got), R * 8), r = 1;
 	if (full) *full = got < 0 ? 0 : f[got], *half = got < 0 ? 0 : h[got]; if (before) *before = was; if (after) *after = got < 0 ? now : then[got];
-	free(w); drop(&v.p); for (int k = 0; k < 3; k++) { drop(&few[k].s); free(few[k].org); free(few[k].map); free(few[k].redo); } return r;
+	free(w); drop(&v.p); for (int k = 0; k < 2; k++) { drop(&few[k].s); free(few[k].org); free(few[k].map); free(few[k].redo); } return r;
 #undef FRESH
 #undef TRY
 }
