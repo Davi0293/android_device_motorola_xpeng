@@ -4,7 +4,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 // XpengCamera without org.xpeng.parts (RedMagic OS port): the same sources as the AOSPA app, plus the two services the
 // camera uses from there, which run inside this app under names of its own. The NPU libraries come from
 // apps/parts/nn-bundle (stage-npu.py); the models stay on the ROM side, /system_ext/etc/xpeng/nn.
-// Environment: XPENG_CAMERA_OUT = build folder, XPENG_CAMERA_KEY = properties file with storeFile, storePassword, keyAlias.
+// Environment: XPENG_CAMERA_OUT = build folder, XPENG_CAMERA_KEY = properties file with storeFile, storePassword, keyAlias,
+// XPENG_CAMERA_ICON = res folder with another launcher icon.
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -77,8 +78,8 @@ android {
         applicationId = "org.xpeng.camera"
         minSdk = 36
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake {
@@ -94,6 +95,8 @@ android {
         res.setSrcDirs(listOf(camera.resolve("res")))
         java.setSrcDirs(emptyList<File>())
     }
+    // another launcher icon (a res folder), over the app's own
+    System.getenv("XPENG_CAMERA_ICON")?.let { sourceSets["release"].res.srcDir(it) }
 
     val key = System.getenv("XPENG_CAMERA_KEY")?.let { f -> Properties().apply { file(f).inputStream().use { load(it) } } }
     if (key != null) {
