@@ -310,6 +310,7 @@ PFN_vkVoidFunction xp_prof_proc(xp_device *d, const char *name, PFN_vkVoidFuncti
 void xp_compute_restore(VkCommandBuffer c);	/* the app's compute pipeline and push constants again, after work of our own */
 
 /* accel.c, spv_rq.c: VK_KHR_acceleration_structure, VK_KHR_ray_query */
+extern uint32_t xp_rt_level;	/* accel.c */
 extern int g_rt;	/* they are offered (hal.c) */
 int xp_as_device_init(xp_device *d, int on, PFN_vkGetDeviceProcAddr gdpa);
 void xp_as_device_destroy(xp_device *d);

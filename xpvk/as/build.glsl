@@ -30,7 +30,7 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) coherent buffer Wo
 	ivec3 lo, hi;		// bounds as ordered integers
 	uint inner;		// two-way nodes made
 	uint slots, tasks, leaves, next;	// wide tree: slots given out, nodes to do, leaves placed, next node to take
-	uint live, fill, extra;	// extra: leaves behind those of the instances, for objects in parts; leaves that count: not the inactive ones, and two triangles that share an edge are one; how many are in the list
+	uint live, fill, extra, no; uvec2 part[2];	// part: wide.comp level by level: from which task to which, for this level and the next; extra: leaves behind those of the instances, for objects in parts; leaves that count: not the inactive ones, and two triangles that share an edge are one; how many are in the list
 };
 layout(push_constant) uniform Pc {
 	uvec2 dst;		// the acceleration structure (no pointer: the compiler refuses casts between pointers)

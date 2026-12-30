@@ -4,12 +4,16 @@
 // The two-way tree becomes the tree of trace.glsl. Task i = (two-way node, slot of its wide node). Every thread takes the next number, does that task once
 // it is there, and goes on until all leaves are placed. The work must stay inside the waiting loop: threads run in lockstep, and one that has left the loop
 // would wait for the others, who may be waiting for the children it makes. MODE 1 first: task 0 and the header.
+// On the 660 threads of another wave can wait for good (accel.c), so that one wave does a tree alone. Big ones go level by level first, MODE 2: as many threads as the level has tasks, and
+// nobody waits. pc.shift is the level. The tasks of a level lie behind those of the one before, and what makes them also says how many groups the next level needs: the tree's own header
+// holds that for the indirect dispatch, for even and odd levels apart. One wave as above then takes over at pc.shift, for what is deeper than the levels that were recorded.
+#define GROUPS(l) Slots(pc.dst).v[5u + ((l) & 1u)].x
 void put(uint slot, uint i, uvec4 v) { Slots(pc.dst).v[8u + slot * 4u + i] = v; }
 #define EACH(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)
 #define SWAP(i, j) { uint a = key[i], b = key[j]; key[i] = max(a, b); key[j] = min(a, b); }
 // All loops over the eight places are written out: the arrays then stay in registers of their own, and reads of all places wait together. Many threads share one stream of instructions
 // here and a level of the tree waits for the one above it, so that every step taken eight times in turn makes the whole tree late.
-void expand(uint mine, uint bn, uint slot, vec3 org, vec3 scl)
+void expand(uint mine, uint bn, uint slot, vec3 org, vec3 scl, uint end)
 {
 	/* 1: who gets the eight places, as the split of each two-way node says (ploc.comp). Place p belongs to node kid[p], which has num[p] places from beg[p] on */
 	uint kid[8], beg[8], num[8], box[8]; bool more = (bn & INNER) != 0u;	// box: where the node's box is: two-way node * 2 + which kid
@@ -55,6 +59,7 @@ void expand(uint mine, uint bn, uint slot, vec3 org, vec3 scl)
 	/* 3: the inner ones can be worked on from here on */
 	if (ni != 0u) {	// (without a branch for each: a place with none writes the task that is being done here once more)
 		const uint task = atomicAdd(pc.work.tasks, ni);
+		if (MODE == 2u) { atomicMax(pc.work.part[pc.shift + 1u & 1u].y, task + ni); atomicMax(GROUPS(pc.shift + 1u), (task + ni - end + S - 1u) / S); }
 #define X(p) const uint below##p = (1u << s##p) - 1u, t##p = task + uint(bitCount(im & below##p)), u##p = first + uint(bitCount(vm & below##p)); pc.b.v[in##p ? t##p : mine] = uvec2(in##p ? kid[p] : bn, in##p ? u##p : slot);
 		EACH(X)
 #undef X
@@ -105,17 +110,22 @@ void expand(uint mine, uint bn, uint slot, vec3 org, vec3 scl)
 void main()
 {
 	uint me = gl_GlobalInvocationID.x; vec3 org, scl; grid(org, scl);
+	if (MODE == 2u) {	// its number of groups is read by now, and has to be 0 when the level after the next adds to it; so do those that stay without work
+		const uvec2 part = pc.work.part[pc.shift & 1u]; const uint i = part.x + me; if (me == 0u) { GROUPS(pc.shift) = 0u; pc.work.part[pc.shift + 1u & 1u].x = max(part.x, part.y); }
+		if (i < part.y) { const uvec2 job = pc.b.v[i]; expand(i, job.x, job.y, org, scl, part.y); } return;
+	}
 	if (MODE == 1u) {
 		if (me != 0u) return; Slots h = Slots(pc.dst); uint n = pc.work.live; bool none = n == 0u; vec3 lo = none ? vec3(0) : dec3(pc.work.lo), hi = none ? vec3(0) : dec3(pc.work.hi);
 		h.v[0] = uvec4(floatBitsToUint(org), 0u); h.v[1] = uvec4(floatBitsToUint(scl), pc.kind); h.v[2] = uvec4(floatBitsToUint(lo), n); h.v[3] = uvec4(floatBitsToUint(hi), 0u); h.v[4] = uvec4(pc.dst, 1u, 0u);	// 4: its own address and the slots in use, for shaders that get it through a descriptor
+		pc.work.part[0] = uvec2(0u, none ? 0u : 1u); pc.work.part[1] = uvec2(0u); h.v[5] = h.v[6] = uvec4(0u, 1u, 1u, 0u);
 		if (none) { put(0u, 0u, uvec4(0)); put(0u, 1u, uvec4(~0u)); put(0u, 2u, uvec4(~0u, ~0u, 0u, 0u)); put(0u, 3u, uvec4(0)); return; }
 		pc.b.v[0] = uvec2(n > 1u ? (pc.work.inner - 1u) | INNER : pc.a.v[1], 0u); pc.work.slots = 1u; pc.work.tasks = 1u; pc.work.leaves = 0u; pc.work.next = 0u; return;
 	}
-	uint n = pc.work.live, mine = atomicAdd(pc.work.next, 1u);
+	uint n = pc.work.live, from = pc.work.part[pc.shift & 1u].x, mine = from + atomicAdd(pc.work.next, 1u);
 	for (uint spin = 0u; spin < SPIN; spin++) {
 		memoryBarrierBuffer(); if (pc.work.leaves >= n) break;
 		if (mine >= n) continue;
 		uvec2 job = pc.b.v[mine]; if (job.x == NONE || job.y == NONE) continue;
-		expand(mine, job.x, job.y, org, scl); spin = 0u; mine = atomicAdd(pc.work.next, 1u);
+		expand(mine, job.x, job.y, org, scl, 0u); spin = 0u; mine = from + atomicAdd(pc.work.next, 1u);
 	}
 }

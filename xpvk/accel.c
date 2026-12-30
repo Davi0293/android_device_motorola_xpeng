@@ -21,7 +21,7 @@
 
 #include "as_spv.inc"
 #include "as_old.inc"
-enum { P_INIT, P_COPY, P_PROP, P_LEAF, P_OTHER, P_KEYS, P_COUNT, P_SUM, P_MOVE, P_SMALL, P_PLOC, P_ROOT, P_WIDE, P_N };
+enum { P_INIT, P_COPY, P_PROP, P_LEAF, P_OTHER, P_KEYS, P_COUNT, P_SUM, P_MOVE, P_SMALL, P_PLOC, P_ROOT, P_WIDE, P_LEVEL, P_N };
 enum { HEADER = 128, SLOT = 64, BLOCK = 4096, WORK = 256, MAXLEAVES = 65535 * 64 };
 #define NEXT(X) X(CreateBuffer) X(CreateDescriptorPool) X(CreateDescriptorSetLayout) X(GetDescriptorSetLayoutSupport) X(UpdateDescriptorSets) \
 	X(CreateDescriptorUpdateTemplate) X(DestroyDescriptorUpdateTemplate) X(UpdateDescriptorSetWithTemplate) X(CmdPushDescriptorSet) X(CmdPushDescriptorSet2) \
@@ -54,12 +54,13 @@ static int ready(xp_device *d)
 	if (!x->state) {
 		static const struct { const uint32_t *code; size_t bytes; uint32_t mode; } k[P_N] = {
 			{ g_misc, sizeof(g_misc), 0 }, { g_misc, sizeof(g_misc), 1 }, { g_misc, sizeof(g_misc), 2 }, { g_leaf, sizeof(g_leaf), 0 }, { g_leaf, sizeof(g_leaf), 1 }, { g_sort, sizeof(g_sort), 0 }, { g_sort, sizeof(g_sort), 1 },
-			{ g_sort, sizeof(g_sort), 2 }, { g_sort, sizeof(g_sort), 3 }, { g_sort, sizeof(g_sort), 4 }, { g_ploc, sizeof(g_ploc), 0 }, { g_wide, sizeof(g_wide), 1 }, { g_wide, sizeof(g_wide), 0 } };
+			{ g_sort, sizeof(g_sort), 2 }, { g_sort, sizeof(g_sort), 3 }, { g_sort, sizeof(g_sort), 4 }, { g_ploc, sizeof(g_ploc), 0 }, { g_wide, sizeof(g_wide), 1 }, { g_wide, sizeof(g_wide), 0 }, { g_wide, sizeof(g_wide), 2 } };
 		const int old = !!(g_rt & 8);	/* debug.vendor.xpvk.rt_tree=0 */
 		VkPushConstantRange r = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push) }; int ok;
 		VkPipelineLayoutCreateInfo li = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &r };
 		ok = !d->CreatePipelineLayout(d->dev, &li, NULL, &x->layout);
 		for (int i = 0; ok && i < P_N; i++) {
+			if (old && i == P_LEVEL) continue;	/* it has none */
 			const int ploc = old && k[i].code == g_ploc, wide = old && k[i].code == g_wide; VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, ploc ? sizeof(g_ploc_old) : wide ? sizeof(g_wide_old) : k[i].bytes, ploc ? g_ploc_old : wide ? g_wide_old : k[i].code }; VkShaderModule m = VK_NULL_HANDLE;
 			uint32_t v[2] = { x->wave, k[i].mode }; VkSpecializationMapEntry e[2] = { { 0, 0, 4 }, { 1, 4, 4 } }; VkSpecializationInfo si = { 2, e, 8, v };
 			VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rq = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, NULL, x->wave };
@@ -169,6 +170,7 @@ static VKAPI_ATTR VkDeviceAddress VKAPI_CALL as_GetAccelerationStructureDeviceAd
 static VKAPI_ATTR void VKAPI_CALL as_GetDeviceAccelerationStructureCompatibilityKHR(VkDevice dev, const VkAccelerationStructureVersionInfoKHR *i, VkAccelerationStructureCompatibilityKHR *c) { *c = VK_ACCELERATION_STRUCTURE_COMPATIBILITY_INCOMPATIBLE_KHR; }
 
 /* ---- builds ---- */
+uint32_t xp_rt_level = 4096;	/* trees with this many primitives or more: the last step level by level (debug.vendor.xpvk.rt_level; 0: never) */
 static int vertex_format(VkFormat f)	/* as/leaf.comp */
 {
 	switch (f) {
@@ -190,11 +192,12 @@ static int vertex_format(VkFormat f)	/* as/leaf.comp */
 }
 int xp_as_vertex_format(VkFormat f) { return vertex_format(f) >= 0; }
 
-static void barrier(xp_device *d, VkCommandBuffer c)
+static void barrier_to(xp_device *d, VkCommandBuffer c, VkPipelineStageFlags also, VkAccessFlags by)
 {
-	VkMemoryBarrier b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
-	d->CmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, NULL, 0, NULL);
+	VkMemoryBarrier b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | by };
+	d->CmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | also, 0, 1, &b, 0, NULL, 0, NULL);
 }
+static void barrier(xp_device *d, VkCommandBuffer c) { barrier_to(d, c, 0, 0); }
 static void run(xp_device *d, VkCommandBuffer c, const push *p, uint32_t groups)
 {
 	d->CmdPushConstants(c, d->as->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(*p), p); d->CmdDispatch(c, groups, 1, 1);
@@ -205,7 +208,7 @@ static void end(xp_device *d, VkCommandBuffer c) { xp_compute_restore(c); xp_con
 static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommandBuffer c, uint32_t ni, const VkAccelerationStructureBuildGeometryInfoKHR *info, const VkAccelerationStructureBuildRangeInfoKHR *const *range)
 {
 	xp_device *d = xp_dev_of_cmd(c); struct xp_as *x = d->as; uint32_t w = x->wave, most = 0, few = 0; if (!ni || ready(d) < 0) return;
-	struct { push p; parts s; } *b = calloc(ni, sizeof(*b)); if (!b) return;
+	struct { push p; parts s; uint32_t levels; } *b = calloc(ni, sizeof(*b)); if (!b) return;
 	for (uint32_t i = 0; i < ni; i++) {
 		uint64_t n = 0, at = info[i].scratchData.deviceAddress; for (uint32_t g = 0; g < info[i].geometryCount; g++) n += range[i][g].primitiveCount;
 		if ((g_rt & 2) && info[i].type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR) n = 0;	/* debug.vendor.xpvk.rt_empty: what do the rays cost? */
@@ -259,12 +262,25 @@ static VKAPI_ATTR void VKAPI_CALL as_CmdBuildAccelerationStructuresKHR(VkCommand
 	}
 	/* wide.comp: threads wait for the tasks of others. With 64 waves the new one leaves tasks undone on the 660 until the waiting ones give up (2026-12-30: up to 1 s and half a tree;
 	 * seen with 3 waves too). Why is not proven: it needs 32 registers and not 48, so more waves share a core, and those that wait may keep the one with work from running. One wave never
-	 * waits for another: always right, 2 to 3 times faster than 64 of the old ones up to 2,500 triangles, the same at 10,000, slower for one mesh of 344,000 (38 ms, not 23) */
-	const uint32_t waves = g_rt & 8 ? 64 : 1;
-	for (uint32_t i = 0; i < ni; i++) b[i].p.b += 4ull * ((b[i].p.n + 1ull) & ~1ull);	/* pairs: at a multiple of 8. There is room: end of the ones rounded up to 64 */
+	 * waits for another: always right, 2 to 3 times faster than 64 of the old ones up to 2,500 triangles, the same at 10,000, slower for one mesh of 344,000 (38 ms, not 23).
+	 * So big trees go level by level: each level is a dispatch with as many threads as it has nodes, and nobody waits. How many groups that takes stands in the tree's header. The first three
+	 * levels have 64 nodes at most. What is deeper than the levels recorded here goes to one wave at the end; there is nothing left for it nearly always */
+	const uint32_t waves = g_rt & 8 ? 64 : 1; uint32_t deep = 0, small = 0;
+	for (uint32_t i = 0; i < ni; i++) {
+		push *p = &b[i].p; p->b += 4ull * ((p->n + 1ull) & ~1ull);	/* pairs: at a multiple of 8. There is room: end of the ones rounded up to 64 */
+		p->shift = 0; b[i].levels = p->n >= xp_rt_level && xp_rt_level && waves == 1 ? 4 + (33 - (uint32_t)__builtin_clz(p->n)) / 2 : 0; if (b[i].levels > deep) deep = b[i].levels; small |= p->n && !b[i].levels;
+	}
 	PASS(P_ROOT) run(d, c, &b[i].p, 1);
 	DONE(P_ROOT);
-	PASS(P_WIDE) if (b[i].p.n) run(d, c, &b[i].p, GROUPS(b[i].p.n) < waves ? GROUPS(b[i].p.n) : waves);
+	if (small) { PASS(P_WIDE) if (b[i].p.n && !b[i].levels) run(d, c, &b[i].p, GROUPS(b[i].p.n) < waves ? GROUPS(b[i].p.n) : waves); }
+	for (uint32_t l = 0; l < deep; l++) {
+		PASS(P_LEVEL) if (l < b[i].levels) {
+			push *p = &b[i].p; p->shift = l; if (l < 3) { run(d, c, p, GROUPS(1u << 3 * l)); continue; }
+			const accel *t = ACCEL(info[i].dstAccelerationStructure); d->CmdPushConstants(c, x->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(*p), p); d->CmdDispatchIndirect(c, t->buf, t->off + 80 + 16 * (l & 1));
+		}
+		barrier_to(d, c, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+	}
+	if (deep) { PASS(P_WIDE) if (b[i].levels) { b[i].p.shift = b[i].levels; run(d, c, &b[i].p, 1); } }
 	AS_MARK(c, P_WIDE);
 	end(d, c); free(b);
 }
