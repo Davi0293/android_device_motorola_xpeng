@@ -19,7 +19,11 @@ public class SERIES_ZteRedMagicXpeng {
         "DocumentMode", "MultiRecordMode", "CartoonMode", "SunsetMode", "VideoAntiShake", "1080p_60fpsVideo", "4k_60fps",
         "VideoPretty", "VideoEffect", "EffectMultiSelect", "BokehEffect", "HighQualitySize4Pano", "QRcodeScan", "NewWatermarkStyle",
         "LivePhoto", "MultiPointFocus", "SmartComposition", "HistogramWarning", "FocalLenInfo", "IsForceOnlyShowZoomX",
-        "GestureControl", "QuickStreetModeLaunch", "QcfaMode", "VideoWatermark", "StarTrackAutoE",
+        "GestureControl", "QuickStreetModeLaunch", "QcfaMode", "VideoWatermark", "StarTrackAutoE", "StarrySkyRaw", "StarrySkyTimelapse", "NightSceneRawCapture",
+        "SportCapture",         // Motion capture, see Lenses.MOTION
+        // RedMagic's camera driver does these, here com.xpeng.camera.Finish does
+        "HALEffect", "HALPretty", "HALMirror",
+        "Normal_AI",            // scene recognition, with the model below
     };
 
     private static final String[] VALUES = {
@@ -40,8 +44,12 @@ public class SERIES_ZteRedMagicXpeng {
         "MicroCameraId", "wide", "IsMicroZoom", "true", "MircoShortcutMap", "main+1,street+2",
         "memberDefaultZoom", "33-1",     // without it Macro starts at 0.7, which is below its range: the camera driver stops
         "UseArcSoftBeautifyTwoInOne", "2",
+        "PortraitSingleBokeh", "halArc",        // also done in Finish
+        "SceneClassifyModel", "0",              // MultiScenePictureClassifier.tflite, on the GPU; the newer one (1) needs a newer NPU
+        "AutoFocusTrack", "1-18",               // Photo and Video: Qualcomm's tracker, press and hold
+        "SupportChangeVideoSoundSource", "18-51",
         // Done by the app itself: this phone's camera driver has none of RedMagic's processing
-        "HALWaterMark", "false", "HALEffect", "false", "HALHdr", "false", "HALMirror", "false", "HALPretty", "false",
+        "HALWaterMark", "false", "HALHdr", "false",
         "SensorUnSupportedVideoQuality", "wide/8-120&8k-30&6-60",
     };
 

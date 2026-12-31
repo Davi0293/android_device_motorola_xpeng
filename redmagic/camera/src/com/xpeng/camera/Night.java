@@ -22,6 +22,7 @@ import cn.nubia.camera.devicecontroller.IPictureCallback;
 import cn.nubia.camera.devicecontroller.IShutterCallback;
 import cn.nubia.camera.devicecontroller.MetadataCallback;
 import cn.nubia.camera.nightscene.NightSceneStreamController;
+import cn.nubia.camera.pro.DngTake;
 import cn.nubia.cameraframework.CameraDeviceProxy;
 import cn.nubia.cameraframework.ImageReaderProxy;
 import cn.nubia.cameraframework.async.ImageProxy;
@@ -110,6 +111,17 @@ public final class Night implements ByteArrayPictureCallback {
             waiting = null;
         }
         return ok;
+    }
+
+    /** The shutter with RAW on: the app's raw file, and our merge for the photo next to it */
+    public static void take(DngTake raw, IPictureCallback picture, MetadataCallback data) {
+        if (reader == null || !(picture instanceof ByteArrayPictureCallback)) {
+            raw.take(picture, data);
+            return;
+        }
+        Night n = new Night(picture);
+        waiting = n;
+        raw.take(n, data);
     }
 
     /** The app has sent a request of its own: ours follow it. */
@@ -231,7 +243,7 @@ public final class Night implements ByteArrayPictureCallback {
             if (deliver) {
                 byte[] out = picture == null ? first : picture;
                 int[] wh = Jpeg.size(out);
-                caller.post(() -> app.onPictureTaken(new ByteArrayProxy(out, wh[0], wh[1], firstTime), device));
+                caller.post(() -> Finish.deliver(app, new ByteArrayProxy(out, wh[0], wh[1], firstTime), device));
             }
         });
     }
