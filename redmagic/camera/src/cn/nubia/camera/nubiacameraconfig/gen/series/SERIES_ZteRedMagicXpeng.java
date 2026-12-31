@@ -20,6 +20,7 @@ public class SERIES_ZteRedMagicXpeng {
         "VideoPretty", "VideoEffect", "EffectMultiSelect", "BokehEffect", "HighQualitySize4Pano", "QRcodeScan", "NewWatermarkStyle",
         "LivePhoto", "MultiPointFocus", "SmartComposition", "HistogramWarning", "FocalLenInfo", "IsForceOnlyShowZoomX",
         "GestureControl", "QuickStreetModeLaunch", "QcfaMode", "VideoWatermark", "StarTrackAutoE", "StarrySkyRaw", "StarrySkyTimelapse", "NightSceneRawCapture",
+        "SuperPanorama", "ProSurroundEffectSupport",    // 12 pictures joined; one press, three exposures or white balances
         "SportCapture",         // Motion capture, see Lenses.MOTION
         // RedMagic's camera driver does these, here com.xpeng.camera.Finish does
         "HALEffect", "HALPretty", "HALMirror",
@@ -48,8 +49,10 @@ public class SERIES_ZteRedMagicXpeng {
         "SceneClassifyModel", "0",              // MultiScenePictureClassifier.tflite, on the GPU; the newer one (1) needs a newer NPU
         "AutoFocusTrack", "1-18",               // Photo and Video: Qualcomm's tracker, press and hold
         "SupportChangeVideoSoundSource", "18-51",
+        "ImmersionMode", "1",                   // double tap for a full screen preview; 1: without RedMagic's voice assistant
         // Done by the app itself: this phone's camera driver has none of RedMagic's processing
         "HALWaterMark", "false", "HALHdr", "false",
+        "PortraitLight", "false",               // off on all RedMagic phones too: the app comes without the library for it
         "SensorUnSupportedVideoQuality", "wide/8-120&8k-30&6-60",
     };
 

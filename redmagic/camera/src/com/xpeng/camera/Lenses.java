@@ -12,6 +12,8 @@ import android.util.Size;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ShortBuffer;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * This phone's cameras for RedMagic's camera app, which asks its own vendor tags what each one is.
@@ -98,12 +100,18 @@ public final class Lenses {
         return new Range<>(30, 30);
     }
 
+    private static final Set<String> UNKNOWN = ConcurrentHashMap.newKeySet();
+
     /** A value of RedMagic's driver: Beauty mode asks for one with every picture of the preview, and crashed. */
     public static Object get(CaptureResult r, CaptureResult.Key<?> k) {
+        if (UNKNOWN.contains(k.getName())) {
+            return null;
+        }
         try {
             return r.get(k);
-        } catch (IllegalArgumentException e) {
-            return null;        // this phone's driver has no such value
+        } catch (IllegalArgumentException e) {      // this phone's driver has no such value
+            UNKNOWN.add(k.getName());
+            return null;
         }
     }
 
@@ -233,6 +241,9 @@ public final class Lenses {
             return;
         }
         boolean still = intent != null && intent == CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE;
+        if (still) {
+            Finish.taken(b);
+        }
         if (still && fullSize) {
             b.set(FULL_SIZE, (byte) 1);
             Byte quality = b.get(CaptureRequest.JPEG_QUALITY);

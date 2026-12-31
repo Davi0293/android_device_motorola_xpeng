@@ -1348,3 +1348,11 @@
 ; Android 17's low memory killer looks up the GPU memory of each app
 (allow lmkd_202604 vendor_sysfs_kgsl_proc (dir (search)))
 (allow lmkd_202604 vendor_sysfs_kgsl_proc (file (getattr open read)))
+
+; The camera app sharpens zoomed photos on the NPU: FastRPC to the cDSP, whose loader takes the unsigned PD shell and C++ runtime from /vendor/dsp/cdsp
+(allow platform_app_202604 vendor_qdsp_device (chr_file (getattr open)))
+(allow platform_app_202604 adsprpcd_file (dir (getattr open read search)))
+(allow platform_app_202604 adsprpcd_file (file (getattr map open read)))
+(allow platform_app_202604 adsprpcd_file (lnk_file (getattr read)))
+; FastRPC only looks for a debug file there
+(dontaudit platform_app_202604 adsprpcd_file (dir (watch)))

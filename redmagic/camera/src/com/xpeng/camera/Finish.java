@@ -1,11 +1,14 @@
 package com.xpeng.camera;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.PointF;
+import android.graphics.Rect;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CaptureRequest;
 import android.media.FaceDetector;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -26,7 +29,7 @@ import java.io.IOException;
 /**
  * What RedMagic's camera driver does to a picture before the app gets it: retouching, portrait blur, filters, and selfies as in a mirror.
  * The app asks for them with every picture in its driver's own settings, which this phone's driver does not know. So the finished picture
- * passes here on its way to the app, and the libraries the app has for the same steps do them.
+ * passes here on its way to the app, and the libraries the app has for the same steps do them. Zoomed photos go on to Zoom from here.
  */
 public final class Finish {
     private static final CaptureRequest.Key<String> FILTER = new CaptureRequest.Key<>("com.nubia.chi.nubia_effect", String.class);
@@ -54,6 +57,9 @@ public final class Finish {
     private static volatile Finish asked;
     private static int waiting;
 
+    /** Zoom, and the part of the sensor's picture it is counted from */
+    private volatile float zoom = 1;
+    private volatile Rect part;
     private final String filter;
     private final boolean mirror;
     private final int blur;
@@ -73,6 +79,28 @@ public final class Finish {
         return filter.isEmpty() && !mirror && blur == 0 && beauty == null;
     }
 
+    /** For Zoom */
+    private void taken(ByteArrayProxy picture) {
+        Rect p = part;
+        if (p != null && !p.isEmpty()) {
+            try {
+                int[] size = Jpeg.size(picture.get());
+                Zoom.taken(picture, zoom * Math.max((float) size[0] / p.width(), (float) size[1] / p.height()));
+            } catch (RuntimeException | LinkageError e) {
+                Log.e(Lenses.TAG, "finish: no zoom", e);
+            }
+        }
+    }
+
+    /** The app has stored a photo. */
+    public static void stored(Context c, Uri file) {
+        try {
+            Zoom.stored(c, file);
+        } catch (RuntimeException | LinkageError e) {
+            Log.e(Lenses.TAG, "finish: no zoom", e);
+        }
+    }
+
     /** The app's settings for a request it is about to make */
     public static void asked(RequestSettingSet settings, int template) {
         if (template == CameraDevice.TEMPLATE_PREVIEW) {
@@ -83,11 +111,21 @@ public final class Finish {
         }
     }
 
+    /** The request made of them, for a picture: Android adds the part of the sensor's picture that the app's settings leave open. */
+    static void taken(CaptureRequest.Builder b) {
+        Finish f = asked;
+        Float ratio = b.get(CaptureRequest.CONTROL_ZOOM_RATIO);
+        if (f != null) {
+            f.part = b.get(CaptureRequest.SCALER_CROP_REGION);
+            f.zoom = ratio == null ? 1 : ratio;
+        }
+    }
+
     /** A picture from the driver, on its way to the app */
     public static void deliver(IPictureCallback app, Object picture, CameraDeviceProxy camera) {
-        Finish f = asked;
-        boolean direct = f == null || f.nothing() || !(picture instanceof ByteArrayProxy)
-                || app instanceof Night;        // comes back with its merged picture
+        Finish now = asked, f = now;
+        boolean ours = f != null && picture instanceof ByteArrayProxy && !(app instanceof Night);      // that comes back with its merged picture
+        boolean direct = !ours || f.nothing();
         synchronized (Finish.class) {
             if (direct && waiting == 0) {
                 f = null;
@@ -96,6 +134,9 @@ public final class Finish {
             }
         }
         if (f == null) {
+            if (ours) {
+                now.taken((ByteArrayProxy) picture);
+            }
             app.onPictureTaken(picture, camera);
             return;
         }
@@ -109,6 +150,9 @@ public final class Finish {
                 } catch (RuntimeException | IOException | LinkageError | OutOfMemoryError e) {
                     Log.e(Lenses.TAG, "finish: the picture stays as it came", e);
                 }
+            }
+            if (ours) {
+                how.taken((ByteArrayProxy) done);
             }
             Object out = done;
             Runnable give = () -> app.onPictureTaken(out, camera);
