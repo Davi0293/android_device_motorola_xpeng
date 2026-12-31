@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The dynamic island was made for the NX819J's camera under the display. Here it has to cover a hole: centre 65 px (26dp) below the
+     top edge, 73 px (29.2dp) wide. RedMagic's pill has its centre at 21.5dp and is 30dp high, so the hole stuck out below it.
+     All of these belong together: window height = 2 x centre, content height = 2 x radius. -->
+<resources>
+    <dimen name="dynamic_island_top_margin_fullscreen">26dp</dimen>
+    <dimen name="dynamic_island_layout_height_fullscreen">52dp</dimen>
+    <dimen name="dynamic_island_big_circle_radius">17.6dp</dimen>
+    <dimen name="dynamic_island_permanent_height_fullscreen">35.2dp</dimen>
+
+    <!-- Charging: text on the left of the hole, level on the right. One width for every kind of charging, because the status icons
+         are right beside it; the longer texts are shortened below instead (also in the other languages). -->
+    <dimen name="dynamic_island_permanent_width_fullscreen">162dp</dimen>
+    <dimen name="dynamic_island_charging_island_width">160dp</dimen>
+    <dimen name="dynamic_island_charging_island_width_en">160dp</dimen>
+    <dimen name="dynamic_island_charging_island_fast_charging_width_en">160dp</dimen>
+    <dimen name="dynamic_island_charging_island_super_charging_width">160dp</dimen>
+    <dimen name="dynamic_island_charging_island_super_charging_width_en">160dp</dimen>
+    <dimen name="dynamic_island_charging_island_title_size">12dp</dimen>
+    <string name="dynamic_island_charging_text_standard">Fast</string>
+    <string name="dynamic_island_charging_text_super">Super</string>
+</resources>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Short enough for the space beside the camera hole -->
+<resources>
+    <string name="dynamic_island_charging_title_fullscreen">Заряд</string>
+    <string name="dynamic_island_charging_text_standard">Швидка</string>
+    <string name="dynamic_island_charging_text_super">Супер</string>
+    <string name="dynamic_island_charging_text_full">Готово</string>
+</resources>
